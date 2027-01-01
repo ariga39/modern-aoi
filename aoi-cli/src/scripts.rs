@@ -41,6 +41,9 @@ pub struct Audit {
     pub boxes: usize,
     pub scripts: usize,
     instructions: usize,
+    opcodes: BTreeMap<&'static str, usize>,
+    host_calls: BTreeMap<&'static str, usize>,
+    host_operands: BTreeMap<&'static str, BTreeMap<&'static str, usize>>,
     branches: usize,
     messages: usize,
     references: BTreeMap<&'static str, usize>,
@@ -48,6 +51,35 @@ pub struct Audit {
     linear_script: Option<BTreeSet<Opcode>>,
 }
 impl Audit {
+    fn record(&mut self, op: &Instruction, site: impl FnOnce() -> String) {
+        self.instructions += 1;
+        *self.opcodes.entry(op.opcode.name()).or_default() += 1;
+        if let Opcode::Host(host) = op.opcode {
+            *self.host_calls.entry(host.name).or_default() += 1;
+            let kinds = self.host_operands.entry(host.name).or_default();
+            for arg in &op.operands {
+                let kind = match arg.value {
+                    _ if !arg.indirect.is_empty() => "Indirect",
+                    Value::Integer(_) => "Integer",
+                    Value::Text(_) => "Text",
+                    Value::Omitted => "Omitted",
+                    Value::Flag(_) => "Flag",
+                    Value::Variable(_) => "Variable",
+                    Value::Expression(_) => "Expression",
+                };
+                *kinds.entry(kind).or_default() += 1;
+            }
+        }
+        if op.message_end_pc().is_some() {
+            self.messages += 1;
+        }
+        match op.target {
+            Some(Target::Computed) => self.dynamic.push(site()),
+            Some(Target::Literal(_)) => self.branches += 1,
+            None => {}
+        }
+    }
+
     pub fn scan(
         &mut self,
         m: &Mount,
@@ -76,7 +108,6 @@ impl Audit {
                 if code.is_empty() {
                     return Err("empty script".into());
                 }
-                self.instructions += code.len();
                 if Some(archive) == spec.linear_script {
                     if entries.len() != 1 {
                         return Err("unexpected linear script entry count".into());
@@ -85,14 +116,7 @@ impl Audit {
                 }
                 for op in &code {
                     let site = || format!("{archive}[{id}] PC {} {}", op.pc, op.opcode.name());
-                    if op.message_end_pc().is_some() {
-                        self.messages += 1
-                    }
-                    match op.target {
-                        Some(Target::Computed) => self.dynamic.push(site()),
-                        Some(Target::Literal(_)) => self.branches += 1,
-                        None => {}
-                    }
+                    self.record(op, site);
                     use Opcode::*;
                     let value = |i: usize| &op.operands[i].value;
                     let text = |i: usize| match value(i) {
@@ -112,6 +136,10 @@ impl Audit {
                             )
                         }
                         Evnt | Evntset => {
+                            if !op.operands[0].indirect.is_empty() {
+                                self.dynamic.push(site());
+                                continue;
+                            }
                             let Value::Integer(index) = *value(0) else {
                                 self.dynamic.push(site());
                                 continue;
@@ -155,7 +183,18 @@ impl Audit {
             "instructions={} messages={} literal branches={} references={:?}",
             self.instructions, self.messages, self.branches, self.references
         );
-        println!("computed targets={} {:?}", self.dynamic.len(), self.dynamic);
+        println!("distinct opcodes={} {:?}", self.opcodes.len(), self.opcodes);
+        for (name, calls) in &self.host_calls {
+            let kinds = &self.host_operands[name];
+            println!(
+                "host {name} calls={calls} operand kinds={} {kinds:?}",
+                kinds.len()
+            );
+        }
+        println!("unresolved dynamic targets={}", self.dynamic.len());
+        for site in &self.dynamic {
+            println!("  {site}");
+        }
         let Some(name) = spec.linear_script else {
             return Ok(());
         };
@@ -197,6 +236,46 @@ fn linear_script(code: &[Instruction], name: &str) -> Result<BTreeSet<Opcode>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decoded_inventory() {
+        let code = aoimy01::decode_with(
+            &[
+                0xff, 0x82, 0, 0, 0, 1, 0x88, 1, 65, 0, 0, 0xff, 2, 0, 1, 1, 1, 66, 0, 0, 0x15, 2,
+                0, 1, 0x15, 0x82, 0, 0, 0, 0,
+            ],
+            |byte| {
+                Some(aoimy01::HostOpcode {
+                    byte,
+                    arity: 3,
+                    name: "sample",
+                })
+            },
+        )
+        .unwrap();
+        let mut audit = Audit::default();
+        for op in &code {
+            audit.record(op, || format!("sample {}", op.pc));
+        }
+        assert_eq!(audit.instructions, 4);
+        assert_eq!(
+            audit.opcodes,
+            BTreeMap::from([("sample", 2), (Opcode::Goto.name(), 2)])
+        );
+        assert_eq!(audit.host_calls["sample"], 2);
+        assert_eq!(
+            audit.host_operands["sample"],
+            BTreeMap::from([
+                ("Integer", 1),
+                ("Text", 1),
+                ("Omitted", 2),
+                ("Variable", 1),
+                ("Expression", 1),
+            ])
+        );
+        assert_eq!(audit.branches, 1);
+        assert_eq!(audit.dynamic, ["sample 20"]);
+    }
+
     #[test]
     fn exit_stops_reachability() {
         let code = aoimy01::decode(&[0x2b, 0x78, 0x2a, 0]).unwrap();

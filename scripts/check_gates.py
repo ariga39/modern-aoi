@@ -4,8 +4,14 @@ import argparse
 import json
 import re
 import tomllib
+import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
+
+if __package__:
+    from .aoi_ssim import NAME, SETTINGS
+else:
+    from aoi_ssim import NAME, SETTINGS
 
 
 def label(value):
@@ -76,10 +82,135 @@ def rust_tests(root):
     return tests
 
 
+NARROW_SCOPES = ("static_dispatch", "name_mapping", "unit_helper", "replay_equivalence")
+SCOPES = (*NARROW_SCOPES, "transaction_diff")
+NARROW_TIERS = ("corpus_decode", "static_layout", "helper_unit", *NARROW_SCOPES)
+REVISION_KEYS = ("commit", "revision", "git_sha")
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+
+
+def check_revision(data, revision):
+    for key in REVISION_KEYS:
+        if key in data and (not label(data[key]) or revision and data[key] != revision):
+            raise ValueError(f"stale or invalid {key}: {data[key]}")
+
+
+def canonical(binary, name):
+    return binary.replace("-", "_") + "::" + name
+
+
+def nextest_tests(data, revision=None, cargo=None):
+    if (
+        not isinstance(data, dict)
+        or "rust-suites" not in data
+        or not isinstance(data["rust-suites"], dict)
+    ):
+        raise ValueError("expected nextest rust-suites")
+    check_revision(data, revision)
+    tests = set()
+    for binary, suite in data["rust-suites"].items():
+        if (
+            not label(binary)
+            or not isinstance(suite, dict)
+            or not isinstance(suite.get("testcases"), dict)
+        ):
+            raise ValueError("invalid nextest suite")
+        if suite.get("status", "listed") != "listed":
+            continue
+        for name, case in suite["testcases"].items():
+            if not label(name) or not isinstance(case, dict):
+                raise ValueError("invalid nextest testcase")
+            match = case.get("filter-match", {"status": "matches"})
+            if (
+                case.get("ignored", False) is False
+                and isinstance(match, dict)
+                and match.get("status") == "matches"
+                and (cargo is None or name in cargo)
+            ):
+                tests.add(canonical(binary, name))
+    return tests
+
+
+def cargo_tests(output):
+    # Bare libtest stdout has no crate identity. Never guess it from a suffix.
+    names = Counter(
+        line.removesuffix(": test") for line in output.splitlines() if line.endswith(": test")
+    )
+    return {name for name, n in names.items() if n == 1}
+
+
+def junit_tests(root, revision=None, cargo=None):
+    """Index passing executions, retaining failures even if another result passed."""
+    passed, rejected = set(), {}
+    revisions = set()
+    for node in root.iter():
+        for key in REVISION_KEYS:
+            if key in node.attrib:
+                revisions.add(node.get(key))
+            if node.tag == "property" and node.get("name") == key:
+                revisions.add(node.get("value", node.text))
+    if (revision is not None and revisions != {revision}) or len(revisions) > 1:
+        raise ValueError("missing or stale JUnit revision")
+    for suite in root.iter("testsuite"):
+        for case in suite.findall("testcase"):
+            name = case.get("name")
+            if not label(name):
+                raise ValueError("missing JUnit test name")
+            if cargo is not None and name not in cargo:
+                continue
+            binary = case.get("classname") or suite.get("name")
+            key = canonical(binary, name) if binary else name
+            reason = next(
+                (
+                    child.tag
+                    for child in case
+                    if child.tag in ("failure", "error", "skipped", "filtered")
+                ),
+                None,
+            )
+            for attr in ("status", "result"):
+                value = case.get(attr, "passed").lower()
+                if value not in ("run", "passed", "pass", "success", "completed"):
+                    reason = value
+            if reason is not None:
+                rejected[key] = f"JUnit {reason}"
+            else:
+                passed.add(key)
+    return passed - rejected.keys(), rejected
+
+
+def compiled_tests(args, data):
+    if not (args.cargo_test_list or args.nextest_list or args.junit):
+        return rust_tests(Path(__file__).resolve().parents[1]), {}
+    revision = next((data[k] for k in REVISION_KEYS if k in data), None)
+    check_revision(data, revision)
+    cargo = None
+    if args.cargo_test_list:
+        cargo = cargo_tests(args.cargo_test_list.read_text(encoding="utf-8-sig"))
+    tests = cargo
+    if args.nextest_list:
+        tests = nextest_tests(read_json(args.nextest_list), revision, cargo)
+    if args.junit:
+        passed, rejected = junit_tests(ET.parse(args.junit).getroot(), revision, cargo)
+        return (passed & tests if args.nextest_list else passed), rejected
+    return tests, {}
+
+
+def valid_metric(block):
+    if not isinstance(block, dict) or block.get("name") != NAME or not label(block.get("version")):
+        return False
+    settings = block.get("settings")
+    return settings == SETTINGS and all(type(settings[k]) is type(v) for k, v in SETTINGS.items())
+
+
 class Verdict:
     def __init__(self, *, allow_unverified_native=False):
         self.allow_unverified_native = allow_unverified_native
         self.exempt_native = []
+        self.coverage = []
         self.failures = []
         self.unverified = []
         self.counts = Counter(screens=0, entries=0, verified_transactions=0)
@@ -90,13 +221,86 @@ class Verdict:
             "failures": self.failures,
             "unverified": self.unverified + self.exempt_native,
             "counts": self.counts,
+            "campaigns": self.coverage,
         }
 
     def missing(self, reason):
         self.unverified.append(reason)
         self.failures.append(reason)
 
-    def screens(self, data):
+    def inventory(self, data, kind, seen, expected):
+        sources = [data[k] for k in ("expected_inventory", "manifest") if k in data]
+        if expected is not None:
+            sources.append(expected)
+        keys = (
+            ("screens", "required_screens") if kind == "screen" else ("rules", "entries", "logic")
+        )
+        inventories = []
+        for source in sources:
+            if isinstance(source, dict):
+                source = source.get("expected_inventory", source)
+            if isinstance(source, dict):
+                inventories.extend([source[k] for k in keys if k in source] or [None])
+            else:
+                inventories.append(source)
+        for source in inventories:
+            if isinstance(source, dict):
+                source = list(source)
+            if not isinstance(source, list) or not source:
+                self.missing(f"invalid expected {kind} inventory")
+                continue
+            ids = set()
+            for item in source:
+                key = item.get("id") if isinstance(item, dict) else item
+                if not label(key) or key in ids:
+                    self.missing(f"invalid or duplicate expected {kind} {key}")
+                    continue
+                ids.add(key)
+                if key not in seen:
+                    self.missing(f"missing expected {kind} {key}")
+
+    def campaigns(self, campaigns):
+        if isinstance(campaigns, dict):
+            campaigns = (
+                [campaigns]
+                if "generated" in campaigns
+                else [
+                    dict(row, id=name) if isinstance(row, dict) else row
+                    for name, row in campaigns.items()
+                ]
+            )
+        if not isinstance(campaigns, list) or not campaigns:
+            self.missing("invalid campaigns")
+            return
+        fields = ("generated", "accepted", "rejected", "completed", "cold_restarts")
+        for index, row in enumerate(campaigns):
+            if not isinstance(row, dict) or not all(count(row.get(k)) for k in fields):
+                self.missing(f"campaign {index}: invalid counters")
+                continue
+            key = row.get("id", index)
+            if (
+                row["accepted"] + row["rejected"] != row["generated"]
+                or row["completed"] > row["accepted"]
+            ):
+                self.missing(f"campaign {key}: inconsistent counters")
+            transitions = row.get("required_transitions")
+            if not isinstance(transitions, dict):
+                self.missing(f"campaign {key}: invalid required_transitions")
+                continue
+            self.coverage.append(
+                {
+                    "id": key,
+                    **{k: row[k] for k in fields},
+                    "required_transitions": transitions,
+                }
+            )
+            for name, hits in transitions.items():
+                if not label(name) or not count(hits) or hits == 0:
+                    self.missing(f"campaign {key}: required transition {name} count={hits}")
+
+    def screens(self, data, expected=None):
+        if "metric" in data and not valid_metric(data["metric"]):
+            self.missing("invalid metric")
         commit = data.get("commit")
         if not label(commit) or not re.fullmatch("[a-fA-F0-9]{4,64}", commit):
             self.missing("missing or invalid commit SHA")
@@ -121,6 +325,7 @@ class Verdict:
             self.screen(key, row, data)
             if len(self.failures) > before:
                 self.counts["failed_screens"] += 1
+        self.inventory(data, "screen", seen, expected)
         required = data.get("required_screens")
         if not isinstance(required, list) or not required:
             self.missing("expected non-empty required_screens list")
@@ -168,6 +373,32 @@ class Verdict:
         oracle = field(row, "gl_vs_oracle_ssim", "gate2a_gl_vs_unicorn_oracle_ssim")
         native = field(row, "native_ref_1x", "gate2b_native_ref_1x")
         verified = native is True or str(native).upper() == "VERIFIED"
+        if "metric" in row and not valid_metric(row["metric"]):
+            self.missing(f"{key}: invalid metric")
+        if "metric" in row and "metric" in data and row["metric"] != data["metric"]:
+            self.missing(f"{key}: conflicting metric")
+        columns = ("gate2a", "oracle", "native")
+        sources = row.get("evidence_sources", {})
+        if not isinstance(sources, dict) or set(sources) - set(columns):
+            self.missing(f"{key}: invalid evidence_sources")
+        elif "evidence_sources" in row or any(f"{c}_source" in row for c in columns):
+            seen = set()
+            for column in columns:
+                attr = f"{column}_source"
+                source = row.get(attr, sources.get(column))
+                if (
+                    column == "native"
+                    and not verified
+                    and attr not in row
+                    and column not in sources
+                ):
+                    continue
+                if not label(source) or (attr in row and column in sources):
+                    self.missing(f"{key}: missing or ambiguous {attr}")
+                elif source.strip() in seen:
+                    self.missing(f"{key}: reused evidence source for {column}")
+                else:
+                    seen.add(source.strip())
         needs_native = required("require_native_ref") or not self.allow_unverified_native
         if not verified:
             reason = f"{key}: native_ref_1x unverified ({native})"
@@ -216,7 +447,11 @@ class Verdict:
         elif any(failed):
             self.counts["failed_rois"] += max(failed)
             self.failures.append(f"{key}: {max(failed)} failed ROIs")
-        for src, name in [(row, "roi_min_ssim"), (roi, "min_ssim"), (roi, "worst_ssim")]:
+        for src, name in [
+            (row, "roi_min_ssim"),
+            (roi, "min_ssim"),
+            (roi, "worst_ssim"),
+        ]:
             if name in src:
                 metric("ROI minimum SSIM", src[name], 0.90)
 
@@ -239,11 +474,13 @@ class Verdict:
         if not ((score(orig) and score(mut) and mut < orig) or (count(hits) and hits > 0)):
             self.missing("shift_1px: no SSIM drop or ROI detection")
 
-    def logic(self, data, tests):
+    def logic(self, data, tests, expected=None, rejected=None):
+        if "campaigns" in data:
+            self.campaigns(data["campaigns"])
         groups = [data[k] for k in ("entries", "rules", "items") if k in data]
         if len(groups) != 1 or not isinstance(groups[0], list) or not groups[0]:
             self.missing("expected one non-empty entries, rules or items list")
-            return
+            groups = [[]]
         seen = set()
         for index, row in enumerate(groups[0]):
             self.counts["entries"] += 1
@@ -254,33 +491,36 @@ class Verdict:
             seen.add(key)
             tier = row.get("evidence_tier")
             status = row.get("status")
-            if tier in (
-                "corpus_decode",
-                "static_layout",
-                "helper_unit",
-                "transaction_diff",
-                "stub",
-                "unverified",
-            ):
+            scope = row.get("comparison_scope")
+            if "comparison_scope" in row:
+                if scope not in SCOPES:
+                    self.missing(f"{key}: invalid comparison_scope={scope}")
+                else:
+                    self.counts[f"scope_{scope}"] += 1
+            if tier in (*NARROW_TIERS, "transaction_diff", "stub", "unverified"):
                 self.counts[tier] += 1
             else:
                 self.counts["unknown_tier"] += 1
+            test = row.get("rust_test")
+            test_problem = None
+            if not label(test) or test not in tests:
+                reason = (rejected or {}).get(test, "unknown") if label(test) else "invalid"
+                test_problem = f"{reason} rust_test={test}"
             if status not in ("VERIFIED", "ORACLE_VERIFIED"):
-                if tier not in ("corpus_decode", "static_layout", "helper_unit") or status not in (
-                    "PASS",
-                    "PASSED",
-                    "CHECKED",
-                ):
+                if "rust_test" in row and test_problem:
+                    self.missing(f"{key}: {test_problem}")
+                if tier not in NARROW_TIERS or status not in ("PASS", "PASSED", "CHECKED"):
                     self.missing(f"{key}: unverified (status={status}, tier={tier})")
                 continue
             problems = []
+            if "comparison_scope" in row and scope != "transaction_diff":
+                problems.append(f"comparison_scope={scope}")
             if tier != "transaction_diff":
                 problems.append(f"evidence_tier={tier}")
             if not label(row.get("fixture")):
                 problems.append("fixture")
-            test = row.get("rust_test")
-            if not label(test) or test not in tests:
-                problems.append(f"unknown rust_test={test}")
+            if test_problem:
+                problems.append(test_problem)
             if row.get("state_diff_checked") is not True:
                 problems.append("state_diff_checked")
             if type(row.get("uses_prng", True)) is not bool:
@@ -291,6 +531,7 @@ class Verdict:
                 self.missing(f"{key}: unverified_claim: {', '.join(problems)}")
             else:
                 self.counts["verified_transactions"] += 1
+        self.inventory(data, "rule", seen, expected)
 
 
 def self_test():
@@ -460,6 +701,103 @@ def self_test():
         {"uses_prng": 0},
     ]:
         check(False, logic={"entries": [dict(rule, **changes)]})
+
+    check(False, dict(screens, expected_inventory=["panel", "absent"]))
+    check(False, logic={"entries": [rule], "manifest": {"rules": ["move", "absent"]}})
+    check(True, dict(screens, manifest={"screens": ["panel"]}))
+    check(True, logic={"entries": [rule], "expected_inventory": ["move"]})
+    verdict = Verdict()
+    verdict.screens(screens, ["hidden"])
+    verdict.logic({"entries": [rule]}, {test}, ["hidden"])
+    if verdict.failures != [
+        "missing expected screen hidden",
+        "missing expected rule hidden",
+    ]:
+        raise AssertionError(verdict.report())
+    cases += 1
+
+    sources = {"gate2a": "primary", "oracle": "oracle", "native": "native"}
+    metadata = {"name": NAME, "version": "1.0", "settings": SETTINGS}
+    for passed, extra in [
+        (True, {"evidence_sources": sources, "metric": metadata}),
+        (False, {"evidence_sources": dict(sources, native="primary")}),
+        (False, {"gate2a_source": "x", "oracle_source": "y", "native_source": "x"}),
+        (False, {"evidence_sources": sources, "native_source": "duplicate"}),
+        (False, {"metric": dict(metadata, version="")}),
+        (False, {"metric": dict(metadata, name="other")}),
+        (
+            False,
+            {"metric": dict(metadata, settings=dict(SETTINGS, gaussian_weights=1))},
+        ),
+    ]:
+        check(passed, dict(screens, screens={"panel": dict(screen, **extra)}))
+    try:
+        json.loads('{"metric":{"version":"1","version":"2"}}', object_pairs_hook=unique_fields)
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("duplicate field accepted")
+
+    for scope in SCOPES:
+        scoped = dict(rule, comparison_scope=scope)
+        full = scope == "transaction_diff"
+        for status in ("VERIFIED", "ORACLE_VERIFIED"):
+            report = check(full, logic={"entries": [dict(scoped, status=status)]})
+            if report["counts"]["verified_transactions"] != int(full):
+                raise AssertionError(report)
+        if not full:
+            narrow = dict(scoped, status="PASS", evidence_tier="helper_unit")
+            report = check(True, logic={"entries": [narrow]})
+            if report["counts"][f"scope_{scope}"] != 1 or report["counts"]["verified_transactions"]:
+                raise AssertionError(report)
+    check(False, logic={"entries": [dict(rule, comparison_scope=None)]})
+    campaign = {
+        "generated": 4,
+        "accepted": 3,
+        "completed": 3,
+        "rejected": 1,
+        "cold_restarts": 2,
+    }
+    for hits in (0, 1, False, -1):
+        item = dict(campaign, required_transitions={"advance": hits})
+        report = check(hits == 1, logic={"entries": [rule], "campaigns": [item]})
+        if report["campaigns"][0]["required_transitions"]["advance"] != hits:
+            raise AssertionError(report)
+
+    def evidence(expected, tests, rejected=None):
+        nonlocal cases
+        verdict = Verdict()
+        verdict.logic({"entries": [rule]}, tests, rejected=rejected)
+        if verdict.report()["passed"] != expected:
+            raise AssertionError(verdict.report())
+        cases += 1
+
+    evidence(True, cargo_tests(f"{test}: test\nother: benchmark"))
+    evidence(False, cargo_tests(f"{test}: benchmark"))
+    evidence(False, cargo_tests(f"{test}: test\n{test}: test"))
+    for case in (
+        {"ignored": False},
+        {"ignored": True},
+        {"filter-match": {"status": "mismatch"}},
+    ):
+        suite = {"testcases": {"tests::round_trip": case}}
+        evidence(
+            case == {"ignored": False},
+            nextest_tests({"rust-suites": {"sample": suite}}),
+        )
+    for child in ("", "<error/>", "<failure/>", "<skipped/>", "<filtered/>"):
+        xml = ET.fromstring(
+            f'<testsuite name="sample" commit="abc1234">'
+            f'<testcase name="tests::round_trip">{child}</testcase></testsuite>'
+        )
+        evidence(not child, *junit_tests(xml, "abc1234"))
+    evidence(False, *junit_tests(ET.fromstring("<testsuite/>")))
+    try:
+        junit_tests(xml, "def1234")
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("stale JUnit accepted")
     print(f"Passed {cases} gate cases")
 
 
@@ -467,6 +805,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screen-ledger", type=Path)
     parser.add_argument("--logic-ledger", type=Path)
+    parser.add_argument("--expected-screens", type=Path, help="Independent JSON list of screen IDs")
+    parser.add_argument("--expected-logic", type=Path, help="Independent JSON list of rule IDs")
+    parser.add_argument(
+        "--nextest-list",
+        type=Path,
+        help="Nextest JSON, using binary_id::test IDs with hyphens normalized to underscores",
+    )
+    parser.add_argument(
+        "--cargo-test-list",
+        type=Path,
+        help="Cargo --list stdout, using unique exact test names when supplied alone",
+    )
+    parser.add_argument(
+        "--junit",
+        type=Path,
+        help="Require passing classname::name results. A ledger commit requires a matching XML commit attribute or property.",
+    )
     parser.add_argument("--json-report", type=Path)
     parser.add_argument(
         "--allow-unverified-native",
@@ -479,22 +834,39 @@ def main():
         self_test()
     elif not (args.screen_ledger or args.logic_ledger):
         parser.error("provide a ledger or --self-test")
+    if args.expected_screens and not args.screen_ledger:
+        parser.error("--expected-screens requires --screen-ledger")
+    if (
+        args.expected_logic or args.nextest_list or args.cargo_test_list or args.junit
+    ) and not args.logic_ledger:
+        parser.error("logic evidence requires --logic-ledger")
+    for name, path in vars(args).items():
+        if (
+            isinstance(path, Path)
+            and name != "json_report"
+            and args.json_report
+            and args.json_report.resolve() == path.resolve()
+        ):
+            parser.error("report would overwrite input")
     verdict = Verdict(allow_unverified_native=args.allow_unverified_native)
     for path, kind in [(args.screen_ledger, "screen"), (args.logic_ledger, "logic")]:
         if path is None:
             continue
-        if args.json_report and args.json_report.resolve() == path.resolve():
-            parser.error("report would overwrite input")
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+            manifest = args.expected_logic if kind == "logic" else args.expected_screens
+            expected = read_json(manifest) if manifest else None
+            if manifest and expected is None:
+                raise ValueError("null expected inventory")
+            data = read_json(path)
             if not isinstance(data, dict):
                 verdict.missing(f"{path}: expected a JSON object")
                 continue
             if kind == "logic":
-                verdict.logic(data, rust_tests(Path(__file__).resolve().parents[1]))
+                tests, rejected = compiled_tests(args, data)
+                verdict.logic(data, tests, expected, rejected)
             else:
-                verdict.screens(data)
-        except (OSError, ValueError, RecursionError) as error:
+                verdict.screens(data, expected)
+        except (OSError, ValueError, ET.ParseError, RecursionError) as error:
             verdict.missing(f"{path}: {error}")
     report = verdict.report()
     output = json.dumps(report, indent=2)
