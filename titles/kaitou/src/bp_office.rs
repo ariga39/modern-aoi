@@ -1633,7 +1633,7 @@ mod tests {
         let bp = blueprints::screen("MessageWnd").unwrap();
         assert!(bp.nodes.iter().any(|n|matches!(n,Node::Repeated{list_key,item_template,layout:RepeatedLayout::ExplicitItems(pos),..} if list_key=="choices" && pos[..2]==[[240.,200.],[240.,260.]] && matches!(&item_template[1],Node::TextBox{text_key,font_size:22,..} if text_key=="$item_label"))));
         assert!(bp.nodes.iter().any(|n|matches!(n,Node::Variant{variants,state_key,z:13,..} if state_key=="show_message_box" && variants["off"].is_empty() && variants["on"].iter().any(|c|matches!(c,Node::SpriteButton{id,..} if id=="msg_advance")))));
-        assert!(branch(&bp.nodes,"show_message_box","on").iter().any(|n|matches!(n,Node::TimelineTrack{track_key,z:1,placement:PlacementRule::AgfOrigin,..} if track_key=="face")));
+        assert!(branch(&bp.nodes,"show_message_box","on").iter().any(|n|matches!(n,Node::TimelineTrack{track_key,z:2,placement:PlacementRule::AgfOrigin,..} if track_key=="face")));
     }
 
     fn branch<'a>(nodes: &'a [Node], key: &str, value: &str) -> &'a [Node] {
@@ -1895,7 +1895,7 @@ mod tests {
     }
 
     #[test]
-    fn slot_preview_follows_selection_and_falls_back_to_current_campaign() {
+    fn slot_preview_hides_details_on_empty_load_and_shows_current_on_save() {
         let mut r = Run::new();
         let mut saved = r.p.clone();
         let mut st = KaitouState::from_value(&saved.title_state).unwrap();
@@ -1910,7 +1910,14 @@ mod tests {
         assert_eq!(v.values["skill_lv_9"], 4);
         assert_eq!(v.values["week"], " 3");
         assert_eq!(v.values["skill_label_9"], 9);
+        assert_eq!(v.variants["campaign_details"], "on");
         r.actions(&["slot:select:3"]);
+        let empty = r.view();
+        assert_eq!(empty.variants["campaign_details"], "off");
+        assert_eq!(empty.values["filled_slot"], false);
+        assert!(!empty.values.contains_key("week"));
+        r.actions(&["back", "open:save"]);
+        assert_eq!(r.view().variants["campaign_details"], "on");
         assert_eq!(r.view().values["total_p_str"], "       0");
         assert_eq!(r.view().values["week"], " 1");
     }
@@ -1918,14 +1925,18 @@ mod tests {
     #[test]
     fn option_indicators_round_and_follow_their_controls() {
         let mut r = Run::new();
-        r.profile.settings.volumes = [0, 50, 100];
+        r.profile.settings.volumes = [0, 50, 100, 100];
         r.actions(&["open:option", "open:manual", "modal:cancel"]);
         let v = r.view();
-        for (i, n) in [0, 8, 15, 15].into_iter().enumerate() {
+        for (i, n) in [0, 5, 10, 10].into_iter().enumerate() {
             assert_eq!(v.values[&format!("opt_vol_{i}")], n);
         }
         r.actions(&["opt:vol:2:down"]);
-        assert_eq!(r.view().values["opt_vol_3"], 14);
+        assert_eq!(r.view().values["opt_vol_2"], 9);
+        assert_eq!(r.view().values["opt_vol_3"], 10);
+        r.actions(&["opt:vol:3:down", "opt:mute:3:on"]);
+        assert_eq!(r.view().values["opt_vol_3"], 9);
+        assert_eq!(r.profile.settings.muted, [false, false, false, true]);
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub struct SpriteBtn {
     hit_only: bool,
     alpha_mask: bool,
     use_item_media: bool,
+    visible_when: Option<String>,
     hover_target: Option<String>,
     z: i32,
 }
@@ -23,6 +24,7 @@ impl SpriteBtn {
             hit_only: false,
             alpha_mask: true,
             use_item_media: false,
+            visible_when: None,
             hover_target: None,
             z: 0,
         }
@@ -51,6 +53,10 @@ impl SpriteBtn {
         self.use_item_media = true;
         self
     }
+    pub fn visible_when(mut self, key: &str) -> Self {
+        self.visible_when = Some(key.into());
+        self
+    }
     pub fn hover_target(mut self, target: impl Into<String>) -> Self {
         self.hover_target = Some(target.into());
         self
@@ -69,6 +75,7 @@ impl SpriteBtn {
             alpha_mask: self.alpha_mask,
             use_item_media: self.use_item_media,
             action_target: self.target,
+            visible_when: self.visible_when,
             hover_target: self.hover_target,
             z: z + self.z,
         }

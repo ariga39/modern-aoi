@@ -141,7 +141,7 @@ pub fn project_session(
         ),
         (
             "window_alpha_opacity",
-            [0.35, 0.55, 0.75, 0.90, 1.][options.window_alpha.min(4) as usize],
+            [0.35, 0.50, 0.625, 0.80, 1.][options.window_alpha.min(4) as usize],
         ),
         (
             "cursor_hide_secs",
@@ -231,6 +231,8 @@ pub fn project_session(
         }
     };
 
+    let in_game = st.nav_stack.last() != Some(&Screen::Title);
+    let extra_unlocked = profile.global.unlocked.contains("extra");
     if modal.is_none() {
         avail.insert("tick".into());
         avail.insert("ui:fullscreen".into());
@@ -239,8 +241,12 @@ pub fn project_session(
                 avail.insert("logo:skip".into());
             }
             Screen::Title => {
-                avail.extend((0..7).map(|i| format!("title:hover:{i}")));
-                if profile.global.unlocked.contains("extra") {
+                avail.extend(
+                    (0..7)
+                        .filter(|&i| i != 4 || extra_unlocked)
+                        .map(|i| format!("title:hover:{i}")),
+                );
+                if extra_unlocked {
                     avail.insert("open:extra".into());
                 }
                 for a in [
@@ -312,6 +318,9 @@ pub fn project_session(
                 }
             }
             Screen::OptionWnd => {
+                if in_game {
+                    avail.insert("opt:tab_other".into());
+                }
                 avail.extend(option_buttons().map(|(_, _, target)| target.to_owned()));
                 for a in [
                     "back",
@@ -319,7 +328,6 @@ pub fn project_session(
                     "quit",
                     "open:manual",
                     "opt:tab_sys",
-                    "opt:tab_other",
                     "opt:tab_key",
                     "option:keyconfig",
                 ] {
@@ -334,6 +342,7 @@ pub fn project_session(
                 avail.extend(
                     [KeyAction::Back, KeyAction::Reset, KeyAction::Apply].map(|a| a.to_target()),
                 );
+                avail.extend(["opt:automouse:on", "opt:automouse:off"].map(String::from));
                 avail.extend((0..3).map(|i| KeyAction::Tab(i).to_target()));
                 for i in 0..10 {
                     avail.insert(KeyAction::Binding(i).to_target());
@@ -344,68 +353,36 @@ pub fn project_session(
         }
     }
 
-    match st.screen {
-        Screen::Title => {
-            let mut tiles = Vec::new();
-            if let Some(btn) = st.ui.title_hover {
-                for i in 0..143 {
-                    let mut tile = ListItem::new(format!("tile_{i}"), i.to_string(), "");
-                    tile.enabled = (i % 13 + 2 * (i / 13) + usize::from(btn)) % 7 < 3;
-                    tiles.push(tile);
-                }
-            }
-            lists.insert("title_tiles".into(), tiles);
-        }
-        Screen::Logo => {
-            values.insert("logo_frame".into(), (st.logo_ticks / 3).min(23).into());
-        }
-        Screen::KeyConfig => {
-            values.insert("keyconfig_listening".into(), json!(st.ui.key_row));
-            for i in 0..3 {
-                values.insert(format!("keyconfig:tab:{i}"), (st.ui.key_tab == i).into());
-            }
-            for (i, key) in st.ui.draft[st.ui.key_tab.min(2)].iter().enumerate() {
-                const DEFAULT_KEYS: [&str; 10] = [
-                    "Up", "Down", "Left", "Right", "Q", "E", "Enter", "Escape", "Ctrl", "Space",
-                ];
-                let label = key.as_deref().unwrap_or(DEFAULT_KEYS[i]);
-                values.insert(
-                    format!("binding_{i}"),
-                    if st.ui.key_row == Some(i) {
-                        format!("> {label}")
+    if matches!(
+        st.screen,
+        Screen::MessageWnd | Screen::BackLogWnd | Screen::CalendarTransition
+    ) {
+        if !p.vm.stage.bg.is_empty() {
+            tracks.insert(
+                "bg".into(),
+                MediaId {
+                    archive: if data
+                        .assets
+                        .contains(&("build".into(), p.vm.stage.bg.to_ascii_lowercase()))
+                    {
+                        "build"
                     } else {
-                        label.into()
+                        "ev"
                     }
                     .into(),
-                );
-            }
-        }
-        Screen::MessageWnd => {
-            values.insert("read_lamp_frame".into(), i32::from(p.was_read).into());
-            values.insert("auto_mode".into(), st.auto_mode.into());
-            values.insert("skip_mode".into(), st.skip_mode.into());
-            values.insert("text_speed".into(), profile.settings.text_speed.into());
-            if !p.vm.stage.bg.is_empty() {
-                tracks.insert(
-                    "bg".into(),
-                    MediaId {
-                        archive: if data
-                            .assets
-                            .contains(&("build".into(), p.vm.stage.bg.to_ascii_lowercase()))
-                        {
-                            "build"
-                        } else {
-                            "ev"
-                        }
-                        .into(),
-                        entry: p.vm.stage.bg.to_ascii_lowercase(),
-                    },
-                );
-            }
-            variants.insert(
-                "show_message_box".into(),
-                if st.hide_box { "off" } else { "on" }.into(),
+                    entry: p.vm.stage.bg.to_ascii_lowercase(),
+                },
             );
+        } else if st.screen == Screen::CalendarTransition {
+            tracks.insert(
+                "bg".into(),
+                MediaId {
+                    archive: "ev".into(),
+                    entry: "bg014a0.agf".into(),
+                },
+            );
+        }
+        if st.screen != Screen::CalendarTransition {
             const SLOT_X: [i32; 9] = [38, 188, 339, 490, 640, 790, 941, 1091, 1242];
             const X_FINE: [i32; 9] = [0, 0, -112, -74, -37, 0, 37, 74, 112];
             const Y_SHIFT: [i32; 8] = [0, 252, 173, 83, 0, -83, -173, -252];
@@ -438,6 +415,61 @@ pub fn project_session(
                     },
                 );
             }
+        }
+    }
+    match st.screen {
+        Screen::Title => {
+            values.insert("extra_unlocked".into(), extra_unlocked.into());
+            let mut tiles = Vec::new();
+            if let Some(btn) = st.ui.title_hover {
+                for i in 0..143 {
+                    let mut tile = ListItem::new(format!("tile_{i}"), i.to_string(), "");
+                    tile.enabled = (i % 13 + 2 * (i / 13) + usize::from(btn)) % 7 < 3;
+                    tiles.push(tile);
+                }
+            }
+            lists.insert("title_tiles".into(), tiles);
+        }
+        Screen::Logo => {
+            values.insert("logo_frame".into(), (st.logo_ticks / 3).min(23).into());
+        }
+        Screen::KeyConfig => {
+            values.insert("opt:automouse:on".into(), options.auto_mouse.into());
+            values.insert("opt:automouse:off".into(), (!options.auto_mouse).into());
+            values.insert("keyconfig_listening".into(), json!(st.ui.key_row));
+            for i in 0..3 {
+                values.insert(
+                    format!("keyconfig:tab:{i}"),
+                    (i != 0 && st.ui.key_tab == i).into(),
+                );
+            }
+            for (i, key) in st.ui.draft[st.ui.key_tab.min(2)].iter().enumerate() {
+                const DEFAULT_KEYS: [&str; 10] = [
+                    "Num<8>", "Num<2>", "Num<4>", "Num<6>", "Num<7>", "Num<9>", "Num<.>", "Num<0>",
+                    "Num<1>", "Num<3>",
+                ];
+                let label = key.as_deref().unwrap_or(DEFAULT_KEYS[i]);
+                values.insert(
+                    format!("binding_{i}"),
+                    if st.ui.key_row == Some(i) {
+                        format!("> {label}")
+                    } else {
+                        label.into()
+                    }
+                    .into(),
+                );
+            }
+        }
+        Screen::MessageWnd => {
+            values.insert("has_speaker".into(), false.into());
+            values.insert("read_lamp_frame".into(), i32::from(p.was_read).into());
+            values.insert("auto_mode".into(), st.auto_mode.into());
+            values.insert("skip_mode".into(), st.skip_mode.into());
+            values.insert("text_speed".into(), profile.settings.text_speed.into());
+            variants.insert(
+                "show_message_box".into(),
+                if st.hide_box { "off" } else { "on" }.into(),
+            );
             if let Boundary::Line(line) = &p.boundary {
                 let raw_speaker = translations.label(&line.path, &line.speaker);
                 let raw_text = translations.dialogue(&line.path, line.end, &line.text);
@@ -454,6 +486,7 @@ pub fn project_session(
                         policy.filter(&line.id(), raw_speaker).into()
                     },
                 );
+                values.insert("has_speaker".into(), (!raw_speaker.is_empty()).into());
                 values.insert("dialogue".into(), filtered_text.into());
                 values.insert("line_id".into(), line.id().into());
                 if let Some(kao) = data.face(&line.speaker, &p.vm.stage.portraits) {
@@ -540,7 +573,12 @@ pub fn project_session(
             };
             let mut rows = Vec::new();
             let mut selected = None;
-            let mut preview = String::from("No save selected");
+            let mut preview = if zh {
+                "当前  No Data"
+            } else {
+                "現在  No Data"
+            }
+            .to_string();
             for i in 0..10u8 {
                 let slot = base + i;
                 let name = if slot >= 100 {
@@ -581,13 +619,15 @@ pub fn project_session(
                 }
                 if row.selected {
                     selected = result.ok().flatten();
-                    preview = label.clone();
+                    if selected.is_some() {
+                        preview = label.clone();
+                    }
                     if let Some(save) = &selected
                         && !policy.notes_hidden()
                         && slot < 100
                         && !save.note.is_empty()
                     {
-                        preview = format!("{name}: {} | {}", save.progress.route, save.note);
+                        preview = format!("{name}: {} — {}", save.progress.route, save.note);
                     }
                 }
                 rows.push(row);
@@ -597,19 +637,59 @@ pub fn project_session(
             let saved = selected
                 .as_ref()
                 .and_then(|save| KaitouState::from_value(&save.progress.title_state).ok());
-            let c = &saved.as_ref().unwrap_or(&st).campaign;
-            flow_office::panel_values(c, &mut values);
-            values.insert("season_num_str".into(), format!("{:2}", c.season).into());
-            if !c.ranking_published {
-                values.insert("rank_str".into(), " 0".into());
+            let current = st.saveload_save_mode && !st.saveload_auto_mode;
+            let details = if current { Some(&st) } else { saved.as_ref() };
+            values.insert("filled_slot".into(), saved.is_some().into());
+            values.insert(
+                "deletable_slot".into(),
+                (saved.is_some() && !st.saveload_auto_mode).into(),
+            );
+            variants.insert(
+                "campaign_details".into(),
+                if details.is_some() { "on" } else { "off" }.into(),
+            );
+            let last_auto = 100 + (profile.global.next_auto % 10 + 9) % 10;
+            let summary = match data.load_slot(profile, last_auto) {
+                Ok(Some(auto)) => {
+                    let state = KaitouState::from_value(&auto.progress.title_state)
+                        .expect("validated slot");
+                    let c = &state.campaign;
+                    let date = data
+                        .tables
+                        .weeks
+                        .get(c.week)
+                        .map(|d| format!("{} / {} / {}", d.year, d.month, d.week_of_month))
+                        .unwrap_or_default();
+                    format!(
+                        "Auto {:02}\n\nSeason {}\n\n{} P\n\n{}",
+                        last_auto - 100,
+                        c.season,
+                        c.season_points,
+                        date
+                    )
+                }
+                Ok(None) => "No Data".into(),
+                Err(_) => "[Corrupt]".into(),
+            };
+            values.insert("auto_summary".into(), summary.into());
+            if current && saved.is_none() {
+                preview = if zh { "当前" } else { "現在" }.into();
             }
-            let date = data.tables.weeks.get(c.week);
-            for (key, n) in [
-                ("year", date.map_or(0, |d| d.year % 100)),
-                ("month", date.map_or(0, |d| d.month)),
-                ("week", date.map_or(0, |d| d.week_of_month)),
-            ] {
-                values.insert(key.into(), format!("{n:2}").into());
+            if let Some(state) = details {
+                let c = &state.campaign;
+                flow_office::panel_values(c, &mut values);
+                values.insert("season_num_str".into(), format!("{:2}", c.season).into());
+                if !c.ranking_published {
+                    values.insert("rank_str".into(), " 0".into());
+                }
+                let date = data.tables.weeks.get(c.week);
+                for (key, n) in [
+                    ("year", date.map_or(0, |d| d.year % 100)),
+                    ("month", date.map_or(0, |d| d.month)),
+                    ("week", date.map_or(0, |d| d.week_of_month)),
+                ] {
+                    values.insert(key.into(), format!("{n:2}").into());
+                }
             }
             values.insert("selected_slot_info".into(), preview.into());
         }
@@ -620,7 +700,7 @@ pub fn project_session(
                 }
             }
             values.insert("opt:tab_other".into(), st.ui.option_other.into());
-            values.insert("opt:tab_sys".into(), (!st.ui.option_other).into());
+            values.insert("in_game".into(), in_game.into());
             let s = &profile.settings;
 
             for (enabled, on, off) in [
@@ -682,10 +762,8 @@ pub fn project_session(
                 let state = if *muted { "on" } else { "off" };
                 values.insert(format!("opt:mute:{i}:{state}"), true.into());
             }
-            // The fourth pair of volume controls shares channel 2.
-            for (i, ch) in [0, 1, 2, 2].into_iter().enumerate() {
-                let volume = u16::from(profile.settings.volumes[ch].min(100));
-                values.insert(format!("opt_vol_{i}"), ((volume * 15 + 50) / 100).into());
+            for (i, &volume) in s.volumes.iter().enumerate() {
+                values.insert(format!("opt_vol_{i}"), volume_step(volume).into());
             }
             values.insert("settings".into(), json!(profile.settings));
         }
@@ -823,8 +901,7 @@ pub fn apply_session(
     match target {
         t if t.starts_with("keyconfig:") => {
             match KeyAction::parse(t).ok_or("invalid key action")? {
-                KeyAction::Back => st.pop_screen(),
-                KeyAction::Apply => {
+                KeyAction::Back | KeyAction::Apply => {
                     st.ui.applied_key_tab = st.ui.key_tab;
                     st.ui.bindings = st.ui.draft.clone();
                     profile.settings.key_bindings = Some(json!(st.ui.bindings));
@@ -1189,6 +1266,10 @@ pub fn apply_session(
     Ok(Some(audio))
 }
 
+pub(super) fn volume_step(volume: u8) -> u8 {
+    (volume.min(100) + 5) / 10
+}
+
 fn apply_option(s: &mut aoi_core::profile::Settings, target: &str) -> Result<()> {
     let mut options: TitleSettings = extension(&s.title_settings)?;
     match target {
@@ -1393,7 +1474,7 @@ mod tests {
     }
 
     #[test]
-    fn offscreen_face_requires_an_asset_and_yields_to_the_standing_expression() {
+    fn native_face_coexists_with_the_standing_expression_and_requires_an_asset() {
         let mut data = Data::default();
         data.faces.insert("Guest".into(), vec!["ta01".into()]);
         data.default_faces
@@ -1550,6 +1631,8 @@ mod tests {
     fn title_hover_reveals_distinct_aligned_tiles() {
         let mut r = Run::new(Screen::Title);
         assert!(r.view().lists["title_tiles"].is_empty());
+        assert!(!r.view().available_actions.contains("title:hover:4"));
+        r.profile.global.unlocked.insert("extra".into());
         let mut patterns = BTreeSet::new();
         for button in 0..7 {
             r.click(&format!("title:hover:{button}"));
@@ -1595,7 +1678,18 @@ mod tests {
     fn options_round_trip_and_gate_office_autosave() {
         let mut r = Run::new(Screen::OptionWnd);
         assert_eq!(r.view().values["opt:window"], true);
-        assert_eq!(r.view().values["opt:text_speed:0"], false);
+        for k in [
+            "opt:text_speed:0",
+            "opt:frame:off",
+            "opt:rclick:skip",
+            "opt:pagevoice:keep",
+            "opt:act:fast",
+        ] {
+            assert_eq!(r.view().values[k], true, "{k}");
+        }
+        for (i, n) in [8, 8, 8, 10].into_iter().enumerate() {
+            assert_eq!(r.view().values[&format!("opt_vol_{i}")], n);
+        }
         for (_, _, target) in option_buttons() {
             r.click(target);
             if !target.starts_with("opt:vol:") {
@@ -1698,10 +1792,10 @@ mod tests {
         r.click("slot:select:0");
         assert_eq!(
             r.view().values["selected_slot_info"],
-            "Slot 00: new_game | manual note"
+            "Slot 00: new_game — manual note"
         );
         r.click("saveload:toggle_auto");
-        assert_eq!(r.view().values["selected_slot_info"], "No save selected");
+        assert_eq!(r.view().values["selected_slot_info"], "現在  No Data");
         r.click("slot:select:0");
         assert_eq!(r.p.title_state["selected_slot"], 100);
         for key in ["selected_slot_info", "slot_label_0"] {
@@ -2021,7 +2115,7 @@ mod tests {
             json!([{"channel":"stop-bgm","cue":""},{"source":"logo","channel":"se","cue":"logo.wav"}])
         );
         assert_eq!(send("logo:skip"), title);
-        for action in ["title:hover:2", "open:option", "opt:tab_other", "back"] {
+        for action in ["title:hover:2", "open:option", "opt:tab_sys", "back"] {
             assert_eq!(send(action), json!([]));
         }
         r.profile.global.unlocked.insert("extra".into());
@@ -2742,6 +2836,10 @@ mod tests {
         r.p.boundary = Boundary::Custom("OfficeWnd".into());
         r.profile.save(1, String::new(), &r.p).unwrap();
         r.click("option:keyconfig");
+        assert_eq!(r.view().values["keyconfig:tab:0"], false);
+        assert_eq!(r.view().values["opt:automouse:off"], true);
+        r.click("opt:automouse:on");
+        assert_eq!(r.view().values["opt:automouse:on"], true);
         r.click("keyconfig:tab:2");
         r.click("keyconfig:binding:0");
         assert_eq!(r.view().values["keyconfig_listening"], 0);

@@ -58,7 +58,13 @@ func bind_sprite(data: Dictionary, crop: Variant) -> void:
 	size = logical(data) / Vector2(grid)
 	var ph: ColorRect = get_node_or_null("__placeholder") as ColorRect
 	if data.has("texture"):
-		texture = atlas(data, grid, 0)
+		var part: AtlasTexture = atlas(data, grid, 0)
+		if crop is Dictionary and BlueprintData.dict(crop).has("region"):
+			var region: Rect2 = crop["region"]
+			var factor: Vector2 = part.region.size / size
+			part.region = Rect2(region.position * factor, region.size * factor)
+			size = region.size
+		texture = part
 		if ph != null:
 			ph.free()
 	else:

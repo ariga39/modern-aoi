@@ -43,29 +43,25 @@ impl StageLayer {
         indicator_placement: PlacementRule,
         indicator_crop: CropMode,
     ) -> Vec<NodeKind> {
-        let mut nodes = vec![track("bg", PlacementRule::AgfOrigin, z)];
-        for i in 0..self.portrait_count {
-            let key = format!("portrait_{i}");
-            nodes.push(track(
-                &key,
-                PlacementRule::TrackPos {
-                    key: format!("track_pos:{key}"),
-                    fallback_x: 0.,
-                    fallback_y: 0.,
-                },
-                z + 1,
-            ));
-        }
+        let mut nodes = stage_tracks(self.portrait_count, z);
         let m = self.message;
         let mut children = vec![sprite(self.frame_id, m.frame, PlacementRule::AgfOrigin, 0)];
         if let Some(button) = advance {
             children.push(button.node(0));
         }
         if self.face {
-            children.push(track("face", PlacementRule::AgfOrigin, 1));
+            children.push(track("face", PlacementRule::AgfOrigin, 2));
         }
         children.extend([
-            sprite("namebar", m.namebar, PlacementRule::AgfOrigin, 2),
+            NodeKind::Sprite {
+                id: "namebar".into(),
+                media_id: m.namebar,
+                placement: PlacementRule::AgfOrigin,
+                crop: CropMode::Full,
+                z: 1,
+                visible_when: Some("has_speaker".into()),
+                use_item_media: false,
+            },
             text("speaker", m.speaker, m.font_size, 3),
             text(self.dialogue_key, m.dialogue, m.font_size, 3),
             NodeKind::Sprite {
@@ -99,4 +95,21 @@ impl StageLayer {
         });
         nodes
     }
+}
+
+pub fn stage_tracks(portrait_count: usize, z: i32) -> Vec<NodeKind> {
+    let mut nodes = vec![track("bg", PlacementRule::AgfOrigin, z)];
+    for i in 0..portrait_count {
+        let key = format!("portrait_{i}");
+        nodes.push(track(
+            &key,
+            PlacementRule::TrackPos {
+                key: format!("track_pos:{key}"),
+                fallback_x: 0.,
+                fallback_y: 0.,
+            },
+            z + 1,
+        ));
+    }
+    nodes
 }

@@ -1,7 +1,7 @@
 class_name AoiAudioBus
 extends Node
 
-const CHANNELS: Array[String] = ["bgm", "se", "voice"]
+const CHANNELS: Array[String] = ["bgm", "se", "ve", "voice"]
 var levels: Dictionary = {}
 
 var focus_attenuation_db: float = 0.0

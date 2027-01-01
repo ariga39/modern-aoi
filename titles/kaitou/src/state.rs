@@ -34,18 +34,18 @@ impl Default for TitleSettings {
         Self {
             window_alpha: 2,
             effect_on: true,
-            frame_keep: true,
+            frame_keep: false,
             click_all: true,
             auto_voice_wait: true,
-            right_click_hide: true,
+            right_click_hide: false,
             cursor_hide: 4,
             auto_mouse: false,
             confirm_level: 0,
             popup_speed: 2,
             inactive_audio: 0,
-            page_voice_keep: false,
+            page_voice_keep: true,
             game_speed: 0,
-            act_fast: false,
+            act_fast: true,
         }
     }
 }

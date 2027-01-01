@@ -357,7 +357,7 @@ mod tests {
         );
         assert_eq!(
             run.send("extra:bgm:up", Default::default()).values["sound_vol_bar"],
-            13
+            9
         );
         run.send("extra:back", Default::default());
         assert_eq!(
@@ -370,7 +370,7 @@ mod tests {
     fn logo_steps_and_key_config_returns_to_options() {
         let mut run = Run::new(Screen::Logo);
         assert!(
-            matches!(&blueprints::screen("Logo").unwrap().nodes[0],Node::SpriteButton{crop:CropMode::Cell{cols:4,rows:6,index_key},..} if index_key=="logo_frame")
+            matches!(&blueprints::screen("Logo").unwrap().nodes[1],Node::SpriteButton{crop:CropMode::Cell{cols:4,rows:6,index_key},..} if index_key=="logo_frame")
         );
         for i in 0..24 {
             assert_eq!(run.view().values["logo_frame"], i);
@@ -416,8 +416,8 @@ mod tests {
             "Demo"
         );
         let reset = run.send("keyconfig:reset", Default::default());
-        assert_eq!(reset.values["binding_0"], "Up");
-        assert_eq!(reset.values["binding_3"], "Right");
+        assert_eq!(reset.values["binding_0"], "Num<8>");
+        assert_eq!(reset.values["binding_3"], "Num<6>");
         assert_eq!(
             run.send("keyconfig:back", Default::default()).screen_id,
             "OptionWnd"

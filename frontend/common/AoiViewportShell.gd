@@ -67,10 +67,6 @@ func _sync_page() -> void:
 		var cps: float = BlueprintData.number(values.get("text_speed_cps", 0.0))
 		box.start_reveal(0.0 if skip_held or BlueprintData.flag(values.get("skip_mode", false)) else cps)
 	_dialogue = box
-	for node_id: String in BlueprintData.array(roles.get("alpha_nodes", [])):
-		var backing: CanvasItem = loader.find_child(node_id, true, false) as CanvasItem
-		if backing != null:
-			backing.modulate.a = clampf(BlueprintData.number(values.get("window_alpha_opacity", 1.0)), 0.15, 1.0)
 
 func _process(delta: float) -> void:
 	if loader == null or loader.view.is_empty():

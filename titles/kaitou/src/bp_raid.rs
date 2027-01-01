@@ -912,6 +912,7 @@ mod tests {
     fn mounted_motion_survives_serialized_ticks() {
         let dir = tempfile::tempdir().unwrap();
         let mut profile = Profile::open(dir.path()).unwrap();
+        profile.settings.title_settings = serde_json::json!({"act_fast":false});
         let (fixture, mut st) = fixture();
         let mut p = Progress {
             title_state: st.to_value().unwrap(),
