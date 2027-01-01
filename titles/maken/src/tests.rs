@@ -405,6 +405,16 @@ fn gallery_fixture(root: &Path) -> io::Result<Mount> {
             ("picture.agf", vec![2]),
         ],
     )?;
+    volume(
+        &root.join("bgm.vfs"),
+        0,
+        &[
+            ("bgm.asd", b"[ASTD_1]\nFile = sample.ogg\n".to_vec()),
+            ("sample.ogg", vec![1]),
+        ],
+    )?;
+    volume(&root.join("chipb.vfs"), 0, &[("hlp_c00.agf", vec![2])])?;
+    volume(&root.join("ev.vfs"), 0, &[("picture.agf", vec![5])])?;
     volume(&root.join("sam.vfs"), 0, &[("picture.agf", vec![3])])?;
     volume(&root.join("voice.vfs"), 0, &[("test.aog", vec![4])])?;
     (CONFIG.mount)(root)
@@ -553,5 +563,168 @@ fn gallery_movie_and_policy() -> Result<()> {
     });
     assert_eq!(result.view.projection.values["message"], "[Hidden]");
     assert!(!result.audio.iter().any(|c| c.channel == "voice"));
+    Ok(())
+}
+
+#[test]
+fn extended_portrait_slots() -> Result<()> {
+    use Value::{Integer as N, Omitted as O, Text as T};
+    let tmp = tempfile::tempdir()?;
+    let data = Data::load(&fixture(tmp.path())?)?;
+    let mut vm = Vm::default();
+    let mut state = json!({});
+    for (opcode, pos, z, expected) in [
+        (0x54, 9, O, Some(9)),
+        (0x55, 19, N(3), Some(3)),
+        (0x55, 9, N(-1), Some(0)),
+        (0x55, -1, N(3), None),
+    ] {
+        data.execute_vm(
+            &command(
+                opcode,
+                vec![T("Test".into()), N(pos), z, O, O, O, O, O, O, O, O],
+            ),
+            &mut vm,
+            &mut state,
+            &mut vec![],
+        )?;
+        assert_eq!(
+            vm.pending_stage()
+                .portraits
+                .get(&9)
+                .map(|portrait| portrait.z),
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn speaker_uses_script_label_in_dialogue_and_history() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let data = Data::load(&fixture(tmp.path())?)?;
+    let profile = Profile::open(tmp.path())?;
+    let policy = StreamerPolicy::default();
+    let tr = Translations::parse(
+        "context\tsource\ttarget\nscene.box\tActor\tGuide\nscene.box#5\tHello\tWelcome",
+    )?;
+    let line = aoi_core::vm::runtime::Message {
+        path: "scene.box".into(),
+        end: 5,
+        speaker: "Actor".into(),
+        text: "Hello".into(),
+        ..Default::default()
+    };
+    let mut p = Progress {
+        route: "Start".into(),
+        boundary: Boundary::Line(line.clone()),
+        history: vec![line],
+        ..Default::default()
+    };
+    let adv = data.view(&p, &profile, &policy, &tr);
+    assert_eq!(adv.values["speaker"], "Guide");
+    assert_eq!(adv.values["has_speaker"], true);
+    p.transient = json!({"panel":"BackLogWnd"});
+    assert_eq!(
+        data.view(&p, &profile, &policy, &tr).lists["items"][0].label,
+        "Guide Welcome"
+    );
+    Ok(())
+}
+
+#[test]
+fn streamer_hides_music_and_manual() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let data = Data::load(&gallery_fixture(tmp.path())?)?;
+    let mut profile = Profile::open(tmp.path())?;
+    let mut policy = StreamerPolicy::default();
+    data.classify(&mut policy);
+    let mut p = Progress {
+        route: "Title".into(),
+        ..Default::default()
+    };
+    for active in [false, true] {
+        policy.active = active;
+        p.transient = json!({"panel":"Manual"});
+        let manual = data.view(&p, &profile, &policy, &Translations::default());
+        assert_eq!(manual.tracks.contains_key("page"), !active);
+        p.transient = json!({"panel":"ExtraSound"});
+        let items = data.extras("ExtraSound", &profile, &policy);
+        assert_eq!(
+            items[0].label,
+            if active { "[Hidden]" } else { "sample.ogg" }
+        );
+        assert_eq!(items[0].enabled, !active);
+        let action = SemanticAction {
+            target: "extra:select".into(),
+            item_id: Some(items[0].instance_id.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            data.act(&mut p, &mut profile, &policy, &action).is_ok(),
+            !active
+        );
+    }
+    assert!(policy.masked("ev/picture.agf"));
+    assert!(policy.masked("sam/picture.agf"));
+    assert!(policy.masked("up110/picture.agf"));
+    Ok(())
+}
+
+#[test]
+fn playback_modes_preserve_panel_and_hidden_box() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let data = Data::load(&fixture(tmp.path())?)?;
+    let mut session = GameSession::new(
+        Box::new(data),
+        Profile::open(tmp.path())?,
+        Default::default(),
+        Default::default(),
+    )?;
+    send(&mut session, "logo:skip", 0, "Prologue");
+    send(&mut session, "ui:hide_box", 0, "Prologue");
+    for (target, auto, skip) in [
+        ("ui:auto", true, false),
+        ("ui:skip", false, true),
+        ("ui:skip", false, false),
+    ] {
+        let v = send(&mut session, target, 0, "Prologue");
+        assert_eq!(v.values["show_message_box"], false);
+        assert_eq!(v.values["auto_mode"], auto);
+        assert_eq!(v.values["skip_mode"], skip);
+    }
+    send(&mut session, "open:log", 0, "BackLogWnd");
+    for target in ["ui:auto", "ui:skip", "ui:skip"] {
+        send(&mut session, target, 0, "BackLogWnd");
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_option_cells_stay_selected() -> Result<()> {
+    use aoi_core::blueprint::{CropMode, NodeKind};
+    for (screen, count) in [("OptionWnd", 4), ("OptionText", 17)] {
+        let mut checked = 0;
+        for node in screens::blueprint(screen)?.nodes {
+            if let NodeKind::SpriteButton {
+                crop:
+                    CropMode::ButtonStates {
+                        rows: 3,
+                        cells,
+                        active: Some(active),
+                        ..
+                    },
+                ..
+            } = node
+            {
+                let frames =
+                    |c: aoi_core::blueprint::ButtonCells| [c.idle, c.hover, c.pressed, c.disabled];
+                assert_eq!(frames(cells), [0, 1, 2, 0]);
+                assert_eq!(frames(active.cells), [2; 4]);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, count);
+    }
     Ok(())
 }

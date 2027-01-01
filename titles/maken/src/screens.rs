@@ -18,9 +18,9 @@ fn button(file: &str, target: &str, rows: u8) -> NodeKind {
         .node(12)
 }
 fn toggle(file: &str, target: &str) -> NodeKind {
-    let cells = |idle| ButtonCells {
+    let cells = |idle, hover| ButtonCells {
         idle,
-        hover: 1,
+        hover,
         pressed: 2,
         disabled: idle,
     };
@@ -28,10 +28,10 @@ fn toggle(file: &str, target: &str) -> NodeKind {
         .crop(CropMode::ButtonStates {
             cols: 1,
             rows: 3,
-            cells: cells(0),
+            cells: cells(0, 1),
             active: Some(ActiveCells {
                 value_key: target.into(),
-                cells: cells(2),
+                cells: cells(2, 2),
             }),
         })
         .node(12)

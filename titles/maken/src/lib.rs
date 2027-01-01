@@ -34,6 +34,7 @@ pub struct Data {
     program: Program,
     events: aoi_core::adapter::NamedEvents,
     media: media::Catalog,
+    sensitive_art: Vec<String>,
     cg_flags: BTreeMap<String, u16>,
     pub tables: BTreeMap<String, Table>,
 }
@@ -115,7 +116,23 @@ impl Data {
                     .or_insert(u16::try_from(*flag).map_err(io::Error::other)?);
             }
         }
+        const ART_ARCHIVES: [&str; 4] = ["ev", "std", "kao", "sam"];
+        let sensitive_art = m
+            .entries()
+            .filter(|(archive, file)| {
+                if ART_ARCHIVES.contains(archive) || file.starts_with("hlp_c") {
+                    return true;
+                }
+                archive.starts_with("up")
+                    && file.ends_with(".agf")
+                    && (file.starts_with("ev")
+                        || cg_flags.contains_key(*file)
+                        || ART_ARCHIVES.iter().any(|a| m.origin(a, file).is_some()))
+            })
+            .map(|(archive, file)| format!("{archive}/{file}"))
+            .collect();
         Ok(Self {
+            sensitive_art,
             cg_flags,
             program,
             events,
@@ -152,6 +169,7 @@ impl TitleAdapter for Data {
     }
     fn classify(&self, policy: &mut StreamerPolicy) {
         policy.hide_notes = true;
+        policy.sensitive.extend(self.sensitive_art.iter().cloned());
     }
     fn initial_audio(&self, _: &Progress, _: &Profile, _: &StreamerPolicy) -> Vec<AudioCmd> {
         vec![AudioCmd {

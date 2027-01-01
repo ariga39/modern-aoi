@@ -119,7 +119,11 @@ impl Data {
                             let label = if policy.active {
                                 "[Hidden]".into()
                             } else {
-                                format!("{} {}", m.speaker, tr.dialogue(&m.path, m.end, &m.text))
+                                format!(
+                                    "{} {}",
+                                    tr.label(&m.path, &m.speaker),
+                                    tr.dialogue(&m.path, m.end, &m.text)
+                                )
                             };
                             let mut item = ListItem::new(i.to_string(), "history", label);
                             item.enabled = !policy.active && self.voice(&m.voice).is_some();
@@ -164,7 +168,9 @@ impl Data {
             }
             "Manual" => {
                 let page = p.transient["page"].as_u64().unwrap_or(0);
-                if let Some(m) = self.media.sprite(&format!("hlp_c{page:02}")) {
+                if !policy.active
+                    && let Some(m) = self.media.sprite(&format!("hlp_c{page:02}"))
+                {
                     v.tracks.insert("page".into(), m);
                 }
                 for i in 0..12 {
@@ -373,8 +379,9 @@ impl Data {
                 a.insert("choose".into());
             }
             Boundary::Line(m) => {
-                values.insert("speaker".into(), json!(m.speaker));
-                values.insert("has_speaker".into(), json!(!m.speaker.is_empty()));
+                let speaker = tr.label(&m.path, &m.speaker);
+                values.insert("speaker".into(), json!(speaker));
+                values.insert("has_speaker".into(), json!(!speaker.is_empty()));
                 values.insert("line_id".into(), json!(m.id()));
                 if !policy.active
                     && !m.face.is_empty()
@@ -496,8 +503,19 @@ impl Data {
             }
             "ui:hide_box" => p.transient["hide"] = json!(p.transient["hide"] != true),
             "ui:auto" | "ui:skip" => {
-                let mode = &target[3..];
-                p.transient = json!({(mode):p.transient[mode]!=true});
+                let (mode, other) = if target == "ui:auto" {
+                    ("auto", "skip")
+                } else {
+                    ("skip", "auto")
+                };
+                if !p.transient.is_object() {
+                    p.transient = json!({});
+                }
+                let enabled = p.transient[mode] != true;
+                p.transient[mode] = json!(enabled);
+                if enabled {
+                    p.transient[other] = json!(false);
+                }
                 p.elapsed = 0;
             }
             "tick" => {

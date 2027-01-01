@@ -14,7 +14,10 @@ impl Data {
         match name {
             "ExtraSound" => {
                 for (id, file) in &self.media.music {
-                    items.push(ListItem::new(id.to_string(), "music", file));
+                    let label = if policy.active { "[Hidden]" } else { file };
+                    let mut item = ListItem::new(id.to_string(), "music", label);
+                    item.enabled = !policy.active;
+                    items.push(item);
                 }
             }
             "ExtraUnit" => {

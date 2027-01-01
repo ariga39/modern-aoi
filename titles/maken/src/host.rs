@@ -151,12 +151,9 @@ impl VmHost for super::Data {
                 let ticks = motion_ticks(&transform);
                 let moving = h.byte & 1 != 0 && ticks > 0 && pos >= 0;
                 if set && pos >= 0 {
-                    let default = [1, 3, 5, 7, 8, 6, 4, 2, 0]
-                        .get(pos as usize)
-                        .copied()
-                        .ok_or_else(|| VmError::Invalid("portrait slot".into()))?;
+                    let default = [1, 3, 5, 7, 8, 6, 4, 2, 0, 9][pos as usize];
                     let z = match num!(2, 9) {
-                        ..0 => 8 - default,
+                        ..0 => (8 - default).max(0),
                         9.. => default,
                         n => n,
                     };
