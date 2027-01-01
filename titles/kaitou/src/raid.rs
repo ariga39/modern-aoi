@@ -665,14 +665,18 @@ pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Resu
         r.cleared_rooms.push(room.id);
         advance(r, t, room);
         if r.finished || r.room_clears % 3 == 0 {
-            let available: Vec<_> = t
-                .treasures
+            let available: Vec<_> = c
+                .trea_slots
                 .iter()
-                .filter(|tr| tr.build_id == r.build_id && !r.collected_treasures.contains(&tr.id))
+                .filter(|tr| {
+                    tr.state == 1
+                        && tr.build_id == r.build_id
+                        && !r.collected_treasures.contains(&tr.tid)
+                })
                 .collect();
             if !available.is_empty() {
                 r.collected_treasures
-                    .push(available[rng.aoi_random(0, available.len() as u32 - 1) as usize].id);
+                    .push(available[rng.aoi_random(0, available.len() as u32 - 1) as usize].tid);
             }
         }
         r.last_outcome = format!("Cleared ({total_power} >= {target})");
@@ -1061,12 +1065,17 @@ mod tests {
                                 gy: 0,
                                 sprite_id: 0,
                                 obstacle_id: 0,
+                                treasure_capacity: 1,
+                                treasure_rank: [1, 1],
                                 base_diff: 2 + idx,..Default::default()
                             })
                         })
                         .collect(),
                     routes: (1..=6).map(|build_id|super::super::tables::RouteDef{
                         build_id,floor:1,room_idx:0,edges:vec![(1,"a".into()),(2,"b".into())]
+                    }).collect(),
+                    treasure_sites: (0..6).map(|i| crate::tables::TreasureSite {
+                        room: i*3, gx: 0, gy: 0,
                     }).collect(),
                     treasures: (1..=6)
                         .map(|bid| TreasureDef {
@@ -1076,11 +1085,15 @@ mod tests {
                             rank: 1,
                             category: "cat".into(),
                             points: 100,
-                            build_id: bid,
+                            seasons: [1; 6],
+                            placement_tags: "*".into(),
+                            placement_rank: 1,
+                            redistribute: true,
                         })
                         .collect(),
                     rivals: (1..=5)
                         .map(|id| RivalDef {
+                            schedule_count: 5,
                             difficulty: 2,
                             id: id as i16,
                             name: format!("Rival{id}"),
@@ -1642,7 +1655,10 @@ fn escape_retreat_and_capture_settle_once() {
                 id: 7,
                 points: 12,
                 category: "sample".into(),
-                build_id: 1,
+                seasons: [1; 6],
+                placement_tags: "*".into(),
+                placement_rank: 1,
+                redistribute: true,
                 rank: 1,
                 name: "item".into(),
             }],
@@ -1743,7 +1759,10 @@ mod settlement {
             name: "Gem".into(),
             category: "Stone".into(),
             rank: 1,
-            build_id: 1,
+            seasons: [1; 6],
+            placement_tags: "*".into(),
+            placement_rank: 1,
+            redistribute: true,
             points: 12,
             growth_points: 3,
         });
@@ -1779,6 +1798,13 @@ mod settlement {
         let data = fixture();
         let t = &data.tables;
         let mut c = CampaignState::new(t);
+        c.trea_slots.push(crate::rules::TreaSlot {
+            tid: 7,
+            state: 1,
+            build_id: 1,
+            floor: 1,
+            ..Default::default()
+        });
         c.ng_plus_carryover = inherited;
         c.total_points = 100 + inherited;
         c.season_points = 11;
@@ -1798,10 +1824,8 @@ mod settlement {
             c.global_trea_combo_counts.insert(4, 2);
         }
         if current > 0 {
-            c.loot_held.insert(7);
             c.loot_counts.insert(7, current);
-            c.trea_slots[0].state = 2;
-            c.trea_slots[0].build_id = 0;
+            // Prior pickup counts survive a return to the building.
             c.trea_combo_counts.insert(4, 1);
         }
         c.card_combo_counts.insert(2, 2);

@@ -591,6 +591,102 @@ impl TreaSlot {
     }
 }
 
+fn tags_match(a: &str, b: &str) -> bool {
+    if a.starts_with('*') || b.starts_with('*') {
+        return true;
+    }
+    let overlap = a.trim_start_matches('!').split('|').any(|tag| {
+        b.trim_start_matches('!')
+            .split('|')
+            .any(|other| other == tag)
+    });
+    overlap ^ a.starts_with('!') ^ b.starts_with('!')
+}
+
+pub fn place_season_treasures(
+    t: &super::tables::Tables,
+    slots: &mut Vec<TreaSlot>,
+    season: i32,
+    rng: &mut Random,
+) {
+    let index = season.clamp(1, 6) as usize - 1;
+    slots.retain(|s| match s.state {
+        0 => false,
+        1 => t
+            .treasures
+            .iter()
+            .any(|tr| tr.id == s.tid && tr.seasons[index] != 0 && !tr.redistribute),
+        _ => true,
+    });
+    let mut order: Vec<_> = (0..t.treasures.len() as u32).collect();
+    rng.aoi_card_shuffle(&mut order, 5);
+    let mut pool: Vec<_> = order
+        .into_iter()
+        .map(|i| &t.treasures[i as usize])
+        .filter(|tr| tr.seasons[index] != 0 && !slots.iter().any(|s| s.tid == tr.id))
+        .take(200)
+        .collect();
+    let sites = &t.treasure_sites;
+    let mut counts: Vec<_> = sites
+        .iter()
+        .map(|site| {
+            let room = &t.rooms[site.room];
+            slots
+                .iter()
+                .filter(|s| {
+                    s.state == 1
+                        && (s.build_id, s.floor, s.gx, s.gy)
+                            == (room.build_id, room.floor, site.gx, site.gy)
+                })
+                .count() as i32
+        })
+        .collect();
+    let mut visit: Vec<_> = (0..sites.len() as u32).collect();
+    rng.aoi_card_shuffle(&mut visit, 5);
+    for level in 0.. {
+        let mut pending = false;
+        for (turn, &i) in visit.iter().enumerate() {
+            let i = i as usize;
+            let count = &mut counts[i];
+            // Capacity follows the pass ordinal, while eligibility follows the shuffled site.
+            if *count >= t.rooms[sites[turn].room].treasure_capacity {
+                continue;
+            }
+            if *count > level {
+                pending = true;
+                continue;
+            }
+            let site = &sites[i];
+            let room = &t.rooms[site.room];
+            let [min, max] = room.treasure_rank;
+            let Some(pos) = pool.iter().position(|tr| {
+                (min..=max).contains(&tr.placement_rank)
+                    && tags_match(&tr.placement_tags, &room.special)
+            }) else {
+                *count = i32::MAX;
+                continue;
+            };
+            if slots.len() == 200 {
+                return;
+            }
+            let tr = pool.remove(pos);
+            slots.push(TreaSlot {
+                tid: tr.id,
+                state: 1,
+                build_id: room.build_id,
+                floor: room.floor,
+                gx: site.gx,
+                gy: site.gy,
+            });
+            *count += 1;
+            pending = true;
+        }
+        if !pending {
+            break;
+        }
+    }
+}
+
 pub fn trea_data_create(table: &mut Vec<TreaSlot>, tid: i32) -> Option<usize> {
     if let Some(pos) = table.iter().position(|s| s.tid == tid) {
         return Some(pos);
@@ -900,6 +996,72 @@ mod tests {
             assert_draws(&rng, seed, 3);
             assert_eq!(rng.aoi_random(0, 0x7fff_ffff), exp_next_mt, "seed={seed}");
         }
+    }
+
+    #[test]
+    fn season_treasures_respect_existing_slots_filters_and_capacity() {
+        use crate::tables::{RoomDef, Tables, TreasureDef, TreasureSite};
+        let mut t = Tables::default();
+        t.rooms.push(RoomDef {
+            build_id: 4,
+            floor: 2,
+            special: "blue|green".into(),
+            treasure_rank: [2, 3],
+            treasure_capacity: 2,
+            ..Default::default()
+        });
+        t.treasure_sites.push(TreasureSite {
+            room: 0,
+            gx: 3,
+            gy: 5,
+        });
+        for id in 1..=8 {
+            t.treasures.push(TreasureDef {
+                id,
+                name: format!("Item {id}"),
+                rank: 0,
+                category: String::new(),
+                points: 0,
+                growth_points: 0,
+                placement_tags: if id == 5 { "red" } else { "blue" }.into(),
+                placement_rank: if id == 6 { 4 } else { 2 },
+                seasons: if id == 7 { [1, 0, 0, 0, 0, 0] } else { [1; 6] },
+                redistribute: id != 2,
+            });
+        }
+        let placed = |tid| TreaSlot {
+            tid,
+            state: 1,
+            build_id: 4,
+            floor: 2,
+            gx: 3,
+            gy: 5,
+        };
+        let held = TreaSlot {
+            tid: 1,
+            state: 2,
+            ..Default::default()
+        };
+        let mut slots = vec![
+            held.clone(),
+            placed(2),
+            placed(7),
+            TreaSlot {
+                tid: 3,
+                ..Default::default()
+            },
+            placed(4),
+        ];
+        let mut rng = Random::new(42);
+        place_season_treasures(&t, &mut slots, 2, &mut rng);
+        assert_eq!(slots.len(), 3);
+        assert_eq!(slots[..2], [held.clone(), placed(2)]);
+        assert!([3, 4, 8].contains(&slots[2].tid));
+        assert_eq!(slots[2], placed(slots[2].tid));
+        t.treasures[3].seasons = [0; 6];
+        t.treasures[7].seasons = [0; 6];
+        place_season_treasures(&t, &mut slots, 3, &mut rng);
+        assert_eq!(slots, [held, placed(2), placed(3)]);
     }
 
     #[test]

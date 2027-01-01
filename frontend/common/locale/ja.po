@@ -110,3 +110,39 @@ msgstr "使用中のスロット"
 
 msgid "aoi.import_summary"
 msgstr "既読 %d 件、解放 %d 件を追加。%d スロットを取り込み、%d 件をスキップ。"
+
+msgid "aoi.skip.invalid_slot_data"
+msgstr "セーブデータが無効です"
+
+msgid "aoi.skip.unsupported_checkpoint"
+msgstr "未対応のセーブ地点です"
+
+msgid "aoi.skip.calendar_mismatch"
+msgstr "カレンダーが一致しません"
+
+msgid "aoi.skip.unsupported_script"
+msgstr "未対応のスクリプトです"
+
+msgid "aoi.skip.invalid_level"
+msgstr "レベルが無効です"
+
+msgid "aoi.skip.unsupported_deck"
+msgstr "未対応のデッキです"
+
+msgid "aoi.skip.invalid_stock"
+msgstr "所持数が無効です"
+
+msgid "aoi.skip.invalid_treasure"
+msgstr "財宝データが無効です"
+
+msgid "aoi.skip.unknown_building"
+msgstr "不明な建物です"
+
+msgid "aoi.skip.invalid_building"
+msgstr "建物データが無効です"
+
+msgid "aoi.skip.unknown_rival"
+msgstr "不明なライバルです"
+
+msgid "aoi.skip.invalid_rival"
+msgstr "ライバルデータが無効です"

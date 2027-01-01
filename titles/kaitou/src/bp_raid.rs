@@ -1083,7 +1083,10 @@ mod tests {
             rank: 1,
             category: String::new(),
             points: 45,
-            build_id: 1,
+            seasons: [1; 6],
+            placement_tags: "*".into(),
+            placement_rank: 1,
+            redistribute: true,
         });
         st.campaign
             .raid

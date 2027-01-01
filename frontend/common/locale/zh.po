@@ -110,3 +110,39 @@ msgstr "已有存档"
 
 msgid "aoi.import_summary"
 msgstr "新增已读 %d 条，解锁 %d 项。导入 %d 个槽位，跳过 %d 个。"
+
+msgid "aoi.skip.invalid_slot_data"
+msgstr "存档数据无效"
+
+msgid "aoi.skip.unsupported_checkpoint"
+msgstr "不支持该存档位置"
+
+msgid "aoi.skip.calendar_mismatch"
+msgstr "日历不匹配"
+
+msgid "aoi.skip.unsupported_script"
+msgstr "不支持该脚本"
+
+msgid "aoi.skip.invalid_level"
+msgstr "等级无效"
+
+msgid "aoi.skip.unsupported_deck"
+msgstr "不支持该卡组"
+
+msgid "aoi.skip.invalid_stock"
+msgstr "库存无效"
+
+msgid "aoi.skip.invalid_treasure"
+msgstr "宝物数据无效"
+
+msgid "aoi.skip.unknown_building"
+msgstr "未知建筑"
+
+msgid "aoi.skip.invalid_building"
+msgstr "建筑数据无效"
+
+msgid "aoi.skip.unknown_rival"
+msgstr "未知对手"
+
+msgid "aoi.skip.invalid_rival"
+msgstr "对手数据无效"

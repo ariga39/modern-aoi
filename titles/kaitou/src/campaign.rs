@@ -1,7 +1,7 @@
 use super::{
     rules::{
-        BuildSlot, RivalRankingDef, RivalRankingSlot, TreaSlot, run_ranking_week,
-        run_rival_action_week, run_rival_season_start, trea_data_create,
+        BuildSlot, RivalRankingDef, RivalRankingSlot, TreaSlot, place_season_treasures,
+        run_ranking_week, run_rival_action_week, run_rival_season_start,
     },
     tables::Tables,
 };
@@ -157,6 +157,7 @@ impl CampaignState {
                 levels[idx] = 1;
             }
         }
+        let preseason = t.weeks.first().is_some_and(|w| w.season == 0);
         let buildings = t
             .buildings
             .iter()
@@ -165,7 +166,11 @@ impl CampaignState {
                 info: 0,
                 info_max: b.info_max,
                 visited: 0,
-                open_week: if b.start == 0 && b.flag == 0 { 0 } else { -1 },
+                open_week: if !preseason && b.start == 0 && b.flag == 0 {
+                    0
+                } else {
+                    -1
+                },
                 force_open: 0,
                 vigilance: 0,
                 rival_id: 0,
@@ -179,24 +184,16 @@ impl CampaignState {
             .map(|r| RivalRankingSlot {
                 id: r.id,
                 points: 0,
-                scheduled_weeks: vec![2, 6, 10, 14, 18],
+                scheduled_weeks: Vec::new(),
                 override_flag: 0,
             })
             .collect();
         let rival_bonus = vec![0; t.rivals.len()];
-        let mut trea_slots = Vec::new();
-        for tr in &t.treasures {
-            if let Some(idx) = trea_data_create(&mut trea_slots, tr.id) {
-                trea_slots[idx].state = 1;
-                trea_slots[idx].build_id = tr.build_id;
-            }
-        }
         let mut st = Self {
             levels,
             buildings,
             rivals,
             rival_bonus,
-            trea_slots,
             prepara_stock: vec![0; t.preparations.len().max(10)],
             ..Default::default()
         };
@@ -276,13 +273,20 @@ impl CampaignState {
         self.raid_rival_id = 0;
         self.target_building = None;
         self.week = (self.week + 1).min(t.weeks.len().saturating_sub(1));
-        self.build_week_init(t, vars);
+        self.begin_week(t, vars, rng);
+    }
+
+    pub(crate) fn begin_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
+        if self.week > 0 || t.weeks.first().is_some_and(|w| w.season > 0) {
+            self.build_week_init(t, vars);
+        }
         if let Some(w) = t.weeks.get(self.week)
             && w.season != self.season
             && w.season > 0
         {
             self.season = w.season;
-            // Season-start rival placement across open buildings with treasures
+            place_season_treasures(t, &mut self.trea_slots, self.season, rng);
+            self.schedule_rivals(t, rng);
             for b in &mut self.buildings {
                 b.rival_id = 0;
             }
@@ -293,7 +297,6 @@ impl CampaignState {
                     self.trea_slots
                         .iter()
                         .any(|s| s.state == 1 && s.build_id == b.id)
-                        || t.treasures.iter().any(|tr| tr.build_id == b.id)
                 })
                 .collect();
             let _ = run_rival_season_start(
@@ -302,11 +305,34 @@ impl CampaignState {
                 self.week as i32,
                 0,
                 0,
-                unlock_23,
+                vars.get((0, 90)) != 0,
                 rng,
             );
         }
         self.sync_counters(t, vars);
+    }
+
+    fn schedule_rivals(&mut self, t: &Tables, rng: &mut Random) {
+        let mut weeks: Vec<_> = t
+            .weeks
+            .iter()
+            .enumerate()
+            .skip(self.week)
+            .take_while(|(_, w)| w.season == self.season)
+            .filter(|(_, w)| w.actionable)
+            .map(|(i, _)| i as u32)
+            .collect();
+        for (rival, def) in self.rivals.iter_mut().zip(&t.rivals) {
+            // The initial points roll consumes a draw even at zero difficulty.
+            rival.points = rng.aoi_random(0, 0) as i32;
+            rng.aoi_card_shuffle(&mut weeks, -1);
+            rival.scheduled_weeks = weeks
+                .iter()
+                .cycle()
+                .take(def.schedule_count.clamp(1, 10) as usize)
+                .map(|&w| w as u16)
+                .collect();
+        }
     }
 
     fn update_ranking(&mut self, t: &Tables, rng: &mut Random) {
