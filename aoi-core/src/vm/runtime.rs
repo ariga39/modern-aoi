@@ -105,7 +105,7 @@ impl From<(String, i32)> for Portrait {
 pub struct PortraitSlots(BTreeMap<i32, Portrait>);
 
 impl PortraitSlots {
-    fn clear_position(&mut self, pos: i32) {
+    pub fn clear_position(&mut self, pos: i32) {
         if pos < 0 {
             self.0.clear();
         } else {
@@ -181,6 +181,32 @@ impl Vars {
     }
 }
 pub trait VmHost {
+    fn execute_vm(
+        &self,
+        instruction: &Instruction,
+        vm: &mut Vm,
+        state: &mut serde_json::Value,
+        _sound: &mut Vec<(String, String)>,
+    ) -> Result<Option<Boundary>> {
+        self.execute(
+            instruction,
+            &mut vm.vars,
+            &mut vm.pending,
+            state,
+            &mut vm.rng,
+        )
+    }
+    fn event_mark(
+        &self,
+        _state: &mut serde_json::Value,
+        _archive: &str,
+        _entry: usize,
+        _finished: bool,
+    ) {
+    }
+    fn present_on_line(&self) -> bool {
+        false
+    }
     fn stage_entry(&self, name: String) -> String {
         name
     }
@@ -198,6 +224,12 @@ pub trait VmHost {
 }
 impl VmHost for () {}
 impl Vm {
+    pub fn pending_stage(&mut self) -> &mut Stage {
+        &mut self.pending
+    }
+    pub fn present(&mut self) {
+        self.stage = self.pending.clone();
+    }
     pub fn valid(&self) -> bool {
         self.rng.valid()
             && self.events.len() <= 128
@@ -303,10 +335,14 @@ impl Vm {
                 .get(&f.archive)
                 .and_then(|a| a.get(f.entry))
                 .ok_or_else(|| VmError::Invalid(format!("missing {}[{}]", f.archive, f.entry)))?;
+            if f.pc == 0 {
+                host.event_mark(state, &f.archive, f.entry, false);
+            }
             if script.code.last().is_some_and(|i| i.end_pc == f.pc) {
                 if !choices.is_empty() {
                     return Ok(Boundary::Choices(choices));
                 }
+                host.event_mark(state, &f.archive, f.entry, true);
                 if self.exit() {
                     return Ok(Boundary::End);
                 }
@@ -349,6 +385,9 @@ impl Vm {
                     self.buffer.face = s(2)
                 }
                 Cr => {
+                    if host.present_on_line() {
+                        self.stage = self.pending.clone();
+                    }
                     let mut m = std::mem::take(&mut self.buffer);
                     m.path = script.path.clone();
                     m.end = i.end_pc;
@@ -464,6 +503,7 @@ impl Vm {
                 }
                 Return if !f.calls.is_empty() => f.pc = f.calls.pop().unwrap(),
                 Exit | Return => {
+                    host.event_mark(state, &f.archive, f.entry, true);
                     if self.exit() {
                         return Ok(Boundary::End);
                     }
@@ -554,9 +594,7 @@ impl Vm {
                 }
                 Screff => self.pending.effect = op.name().into(),
                 Host(_) => {
-                    if let Some(stop) =
-                        host.execute(i, v, &mut self.pending, state, &mut self.rng)?
-                    {
+                    if let Some(stop) = host.execute_vm(i, self, state, sound)? {
                         return Ok(stop);
                     }
                 }
