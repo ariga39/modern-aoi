@@ -266,7 +266,9 @@ func _play() -> String:
 
 	before = _history()
 	_key(KEY_CTRL, true)
-	for i: int in 300:
+	# A fast renderer can finish 300 frames before three timed skips.
+	var skip_deadline: int = Time.get_ticks_msec() + 1000
+	while Time.get_ticks_msec() < skip_deadline:
 		await process_frame
 		if _history() >= before + 3:
 			break

@@ -66,7 +66,7 @@ func _run() -> void:
 		loader.free()
 	bridge = null
 	# Dummy audio releases stopped playbacks asynchronously after mixing.
-	await create_timer(0.15).timeout
+	await create_timer(0.5).timeout
 	quit(1 if failed else 0)
 
 func _exercise_profile() -> void:

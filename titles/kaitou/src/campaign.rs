@@ -266,11 +266,17 @@ impl CampaignState {
     }
 
     pub fn advance_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
+        let unlock_23 = vars.get((0, 90)) != 0;
+        if t.weeks.get(self.week).is_some_and(|w| w.actionable) {
+            self.update_ranking(t, rng);
+            run_rival_action_week(&mut self.buildings, self.week as i32, unlock_23, rng);
+        }
         self.raid_diff_mod = 0;
         self.raid_rival_active = false;
         self.raid_rival_id = 0;
         self.target_building = None;
         self.week = (self.week + 1).min(t.weeks.len().saturating_sub(1));
+        self.build_week_init(t, vars);
         if let Some(w) = t.weeks.get(self.week)
             && w.season != self.season
             && w.season > 0
@@ -280,7 +286,6 @@ impl CampaignState {
             for b in &mut self.buildings {
                 b.rival_id = 0;
             }
-            let unlock_23 = vars.get((0, 90)) != 0;
             let has_tr: Vec<bool> = self
                 .buildings
                 .iter()
@@ -301,10 +306,10 @@ impl CampaignState {
                 rng,
             );
         }
-        self.build_week_init(t, vars);
-        let unlock_23 = vars.get((0, 90)) != 0;
-        let _ = run_rival_action_week(&mut self.buildings, self.week as i32, unlock_23, rng);
+        self.sync_counters(t, vars);
+    }
 
+    fn update_ranking(&mut self, t: &Tables, rng: &mut Random) {
         let defs: Vec<RivalRankingDef> = t
             .rivals
             .iter()
@@ -337,7 +342,6 @@ impl CampaignState {
                 .iter()
                 .any(|&week| usize::from(week) <= self.week)
         });
-        self.sync_counters(t, vars);
     }
 
     pub fn recompute_trea_combos(&mut self, t: &Tables) -> i32 {

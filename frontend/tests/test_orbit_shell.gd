@@ -399,7 +399,10 @@ func run() -> void:
 		await boot("synthetic")
 		check(values()["commits"] == 2 and values()["note"] == "Enter", "independent synthetic slot zero")
 	shell.free()
-	await process_frame
+	# Fixed FPS advances simulation time independently of the Dummy mixer.
+	var deadline: int = Time.get_ticks_msec() + 150
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
 	if not failed:
 		print({"save":"ORBIT SHELL SAVED", "reload":"ORBIT SHELL PASS", "broken":"ORBIT MEDIA ERRORS PASS"}[args[1]])
 	quit(1 if failed else 0)

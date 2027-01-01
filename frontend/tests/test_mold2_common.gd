@@ -115,6 +115,19 @@ func run() -> void:
 		return
 	boot()
 	if args[2] == "save":
+		var group: Control = Control.new()
+		var button: AoiSpriteButton = AoiSpriteButton.new()
+		loader.add_child(group)
+		group.add_child(button)
+		var previous_dim: int = loader.dim_z
+		loader.dim_z = 50
+		group.z_index = 30
+		button.z_index = 6
+		check(loader.behind_dim(button), "Backdrop should only be shaded once")
+		group.z_index = 50
+		check(not loader.behind_dim(button), "Panel controls retain disabled tint")
+		loader.dim_z = previous_dim
+		group.free()
 		check_popup_regions(strip_piece(1280, 720), Vector2(468, 296))
 		check_popup_regions(strip_piece(400, 200), Vector2(56, 72))
 		check_popup_regions(strip_piece(344, 128), Vector2.ZERO)
@@ -335,6 +348,8 @@ func verify_reload() -> void:
 	bridge = null
 	await process_frame
 	await verify_orbit()
+	# The Dummy mixer releases stopped playbacks asynchronously.
+	await create_timer(0.15).timeout
 	if not failed:
 		print("MOLD2 PASS")
 	quit(1 if failed else 0)

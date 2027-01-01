@@ -1179,7 +1179,7 @@ fn office_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjecti
         v.insert(format!("pin_loot_{id}"), visible_loot(c, s).into());
         k.insert(
             format!("rival_{id}"),
-            if s.rival_id > 0 { "on" } else { "" }.into(),
+            if s.rival_id != 0 { "on" } else { "" }.into(),
         );
         k.insert(
             format!("alert_{id}"),

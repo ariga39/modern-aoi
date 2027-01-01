@@ -11,6 +11,7 @@ var dropped: int = 0
 var last_event: Dictionary = {}
 var blueprint: Dictionary
 var generation: int = -1
+var dim_z: int = RenderingServer.CANVAS_ITEM_Z_MIN
 
 var last_dispatch_ms: float = 0.0
 var last_render_ms: float = 0.0
@@ -108,6 +109,10 @@ func render(snapshot: Dictionary) -> void:
 				else:
 					n.queue_free()
 		blueprint = JSON.parse_string(bridge.blueprint_json(str(view["screen_id"])))
+		dim_z = RenderingServer.CANVAS_ITEM_Z_MIN
+		for spec: Dictionary in blueprint["nodes"]:
+			if spec["kind"] == "ModalDim":
+				dim_z = maxi(dim_z, BlueprintData.integer(spec["z"]))
 		var canvas: Array = blueprint["canvas"]
 		size = Vector2(BlueprintData.number(canvas[0]), BlueprintData.number(canvas[1]))
 	if view["modal"] != null:
@@ -167,6 +172,15 @@ func create(kind: String) -> Control:
 			return group
 	push_error("Unknown blueprint primitive " + kind)
 	return null
+
+func behind_dim(node: Control) -> bool:
+	var z: int = 0
+	while node != self and node != null:
+		z += node.z_index
+		if not node.z_as_relative:
+			break
+		node = node.get_parent_control()
+	return z < dim_z
 
 func reconcile(parent: Control, nodes: Array, item: String) -> void:
 	var keep: Dictionary = {}
@@ -279,7 +293,8 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 					node.visible = false
 			var tint_key: String = item if not item.is_empty() else str(spec["id"])
 			node.modulate = Color(1.0, 0.95, 0.38) if BlueprintData.flag(values.get("tint:" + tint_key, false)) else Color.WHITE
-			if node is AoiSpriteButton and (node as AoiSpriteButton).disabled:
+			# The modal already shades its inactive backdrop.
+			if node is AoiSpriteButton and (node as AoiSpriteButton).disabled and not behind_dim(node):
 				(node as AoiSpriteButton).update_disabled_tint()
 			AoiSprite.place(node, BlueprintData.dict(spec["placement"]), data, values)
 		"Repeated":
