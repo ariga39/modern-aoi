@@ -10,6 +10,7 @@ var active_ui_lang: String = ""
 var portable_base_dir: String = ""
 var portable_config: Dictionary = {}
 var discovered_assets: Dictionary = {}
+var auto_boot: bool = true
 var title_id: String = ""
 var default_keys: Array[Key] = []
 var key_actions: Array[String] = []
@@ -47,15 +48,16 @@ func apply_ui_lang(configured: Variant) -> String:
 	TranslationServer.set_locale(active_ui_lang)
 	return active_ui_lang
 
-func boot_portable(base_dir: String) -> String:
-	var setup: Dictionary = JSON.parse_string(AoiBridge.new().load_portable_setup_json(base_dir))
+func boot_portable(base_dir: String, setup: Dictionary = {}) -> String:
+	if setup.is_empty():
+		setup = JSON.parse_string(AoiBridge.new().load_portable_setup_json(base_dir))
+	portable_config = setup.get("config", {})
+	var _language: String = apply_ui_lang(portable_config.get("ui_lang"))
 	if not setup["ok"]:
 		return setup["error"]
 	title_id = setup["detected_title"]
 	portable_base_dir = base_dir
-	portable_config = setup["config"]
 	discovered_assets = setup
-	var _language: String = apply_ui_lang(portable_config.get("ui_lang"))
 	var tsv: String = setup["active_tsv_path"] if setup["active_tsv_path"] != null else ""
 	var hd: String = setup["active_hd_dir"] if setup["active_hd_dir"] != null else ""
 	return boot_shell(base_dir, str(setup["save_dir"]), tsv, hd, BlueprintData.flag(portable_config["streamer"]))

@@ -77,3 +77,12 @@ msgstr "Could not apply this change"
 
 msgid "aoi.config_error"
 msgstr "Could not read settings"
+
+msgid "aoi.boot_error"
+msgstr "Modern Aoi could not start"
+
+msgid "aoi.boot_help"
+msgstr "Place modern-aoi.exe, aoi_gdext.dll and modern-aoi.toml together in your game folder. Check the game archives and configuration, then try again."
+
+msgid "aoi.quit"
+msgstr "Quit"

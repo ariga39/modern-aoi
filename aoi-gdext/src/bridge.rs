@@ -223,12 +223,17 @@ impl AoiBridge {
             let base = base_dir.to_string();
             let root = Path::new(&base);
             let cfg = portable::load_config(root)?;
-            let title = match cfg.title.as_deref() {
-                Some(id) => {
-                    registry::lookup(id)?;
-                    id
+            let detected = match cfg.title.as_deref() {
+                Some(id) => registry::lookup(id).map(|_| id),
+                None => registry::detect_title(root),
+            };
+            let title = match detected {
+                Ok(id) => id,
+                Err(error) => {
+                    return Ok(json!({
+                        "ok": false, "error": error.to_string(), "config": cfg
+                    }));
                 }
-                None => registry::detect_title(root)?,
             };
             let mut setup = serde_json::to_value(portable::discover_assets(root, &cfg))?;
             setup["detected_title"] = json!(title);
