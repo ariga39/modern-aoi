@@ -1,0 +1,1514 @@
+use super::{
+    Data,
+    bp_office::{CARDS, FILTERS},
+    bp_records::{COMBOS, RANKS, TABS, TREASURES},
+    script_flow::{advance_campaign_week, run_event_slot},
+    state::{Detail, KaitouState, ModalState, Screen, ScriptOwner, TitleSettings, extension},
+};
+use aoi_core::{
+    adapter::Result,
+    blueprint::MediaId,
+    profile::{Profile, Progress},
+    session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
+};
+
+macro_rules! action_targets {
+    ($action:ident { $($variant:ident => $target:literal,)* } { $($arg:ident($ty:ty) => $prefix:literal,)* }) => {
+        #[derive(Debug, PartialEq, Eq)]
+        pub(super) enum $action {
+            $($variant,)*
+            $($arg($ty),)*
+        }
+
+        impl $action {
+            pub(super) fn parse(target: &str) -> Option<Self> {
+                match target {
+                    $($target => Some(Self::$variant),)*
+                    _ => {
+                        let (prefix, value) = target.rsplit_once(':')?;
+                        match prefix {
+                            $($prefix => Some(Self::$arg(value.parse().ok()?)),)*
+                            _ => None,
+                        }
+                    }
+                }
+            }
+
+            pub(super) fn to_target(&self) -> String {
+                match self {
+                    $(Self::$variant => $target.into(),)*
+                    $(Self::$arg(value) => format!("{}:{value}", $prefix),)*
+                }
+            }
+        }
+    };
+}
+pub(super) use action_targets;
+
+action_targets!(OfficeAction {
+    GrowthUp => "growth:up",
+    PreparaExec => "prepara:exec",
+    NextWeek => "office:next_week",
+    Gather => "office:gather",
+    TabGather => "office:tab_gather",
+    TabRaid => "office:tab_raid",
+    Prepara => "office:prepara",
+    Sidebar => "office:sidebar",
+    Sort => "office:sort",
+    Up => "office:up",
+    Down => "office:down",
+    Raid => "office:raid",
+    View => "office:view",
+    MapUp => "map:up",
+    MapDown => "map:down",
+    MapModeGather => "map:mode_gather",
+    MapModeRaid => "map:mode_raid",
+    MapToggle => "map:toggle",
+    MapNext => "map:next",
+    MapPrev => "map:prev",
+    MapConfirm => "map:confirm",
+    Status => "office:status",
+    Growth => "office:growth",
+    GrowthReset => "growth:reset",
+    Ranking => "office:ranking",
+    Treasures => "office:treasures",
+    Combos => "office:combos",
+    ListNext => "list:next",
+    ListPrev => "list:prev",
+    TreasuresInspect => "treasures:inspect",
+    DetailClose => "detail:close",
+    CardCtrl => "office:cardctrl",
+    Cards => "office:cards",
+    CardsInspect => "cards:inspect",
+    CardsCancel => "cards:cancel",
+    PreparaClose => "prepara:close",
+    GrowthClose => "growth:close",
+    TreasuresClose => "treasures:close",
+    CombosClose => "combos:close",
+    DeckSelectAll => "deck:select_all",
+    DeckReset => "deck:reset",
+    DeckConfirm => "deck:confirm",
+    CardsApply => "cards:apply",
+    DeckToggle => "deck:toggle",
+    Load => "office:load",
+    Save => "office:save",
+    Title => "office:title",
+    Option => "office:option",
+    GatherPick => "gather:pick",
+} {
+    Hover(i32) => "office:hover",
+    Select(i32) => "office:select",
+    Side(usize) => "office:side",
+    DeckPage(usize) => "deck:page",
+    TreasuresPage(usize) => "treasures:page",
+    TreasuresTab(usize) => "treasures:tab",
+    ComboInspect(usize) => "combo:inspect",
+    PreparaPick(usize) => "prepara:pick",
+    PreparaSelect(usize) => "prepara:select",
+    GrowthStat(usize) => "growth:up",
+    DeckFilter(String) => "deck:filter",
+    ComboTab(String) => "combo:tab",
+});
+
+pub fn card_chip_entry(prefix: &str, card_id: i32) -> String {
+    let idx = (card_id - 1).clamp(0, 27);
+    let mapped = if (10..20).contains(&idx) { 0 } else { idx };
+    format!("{prefix}{mapped:02}.agf")
+}
+
+pub fn landmark_media(sprite_id: i32) -> MediaId {
+    MediaId {
+        archive: "chipb".into(),
+        entry: format!("landm{sprite_id:02}.agf"),
+    }
+}
+
+pub(super) fn panel_values(
+    c: &super::campaign::CampaignState,
+    values: &mut std::collections::BTreeMap<String, serde_json::Value>,
+) {
+    for i in 0..5 {
+        values.insert(
+            format!("actor_1_lv_{i}"),
+            c.levels.get(i).copied().unwrap_or(0).to_string().into(),
+        );
+        values.insert(
+            format!("actor_2_lv_{i}"),
+            c.levels.get(5 + i).copied().unwrap_or(0).to_string().into(),
+        );
+    }
+    values.insert(
+        "carryover_p_str".into(),
+        format!("{:2}", c.carryover_points).into(),
+    );
+    values.insert("total_p_str".into(), format!("{:8}", c.total_points).into());
+    values.insert(
+        "total_loot_str".into(),
+        format!("{:3}", c.loot_ever.len()).into(),
+    );
+    values.insert(
+        "season_num_str".into(),
+        format!("{:2}", c.season.max(1)).into(),
+    );
+    let rank_str = if c.ranking_published {
+        format!("{:2}", c.player_rank)
+    } else {
+        "--".into()
+    };
+    values.insert("rank_str".into(), rank_str.into());
+    values.insert(
+        "season_p_str".into(),
+        format!("{:8}", c.season_points).into(),
+    );
+    values.insert(
+        "season_loot_str".into(),
+        format!("{:3}", c.loot_held.len()).into(),
+    );
+    for i in 0..10 {
+        values.insert(format!("skill_label_{i}"), i.into());
+        values.insert(
+            format!("skill_lv_{i}"),
+            c.levels.get(i + 10).copied().unwrap_or(0).into(),
+        );
+    }
+}
+
+pub fn populate_projection(
+    data: &Data,
+    st: &KaitouState,
+    modal_open: bool,
+    translations: &aoi_core::text::Translations,
+    proj: &mut TitleProjection,
+) {
+    let avail = &mut proj.available_actions;
+    let values = &mut proj.values;
+    let lists = &mut proj.lists;
+    let t = &data.tables;
+    let c = &st.campaign;
+
+    if !modal_open {
+        match st.screen {
+            Screen::OfficeWnd | Screen::OfficeGatherMap => {
+                if st.screen == Screen::OfficeGatherMap {
+                    avail.extend(["back".into(), OfficeAction::GatherPick.to_target()]);
+                } else if t.weeks.get(c.week).is_some_and(|w| !w.actionable) {
+                    avail.insert(OfficeAction::NextWeek.to_target());
+                }
+                avail.extend(
+                    ["open:backlog", "open:load", "open:save", "open:option"].map(String::from),
+                );
+                avail.extend([
+                    OfficeAction::Gather.to_target(),
+                    OfficeAction::TabGather.to_target(),
+                    OfficeAction::TabRaid.to_target(),
+                    OfficeAction::Growth.to_target(),
+                    OfficeAction::Cards.to_target(),
+                    OfficeAction::Save.to_target(),
+                    OfficeAction::Load.to_target(),
+                    OfficeAction::Option.to_target(),
+                    OfficeAction::Title.to_target(),
+                    OfficeAction::Sidebar.to_target(),
+                    OfficeAction::Sort.to_target(),
+                    OfficeAction::Prepara.to_target(),
+                    OfficeAction::Raid.to_target(),
+                    OfficeAction::Status.to_target(),
+                    OfficeAction::Ranking.to_target(),
+                    OfficeAction::Treasures.to_target(),
+                    OfficeAction::Combos.to_target(),
+                    OfficeAction::CardCtrl.to_target(),
+                ]);
+            }
+
+            Screen::OfficeMapView => {
+                avail.insert("back".into());
+                avail.extend([
+                    "raid:launch".into(),
+                    OfficeAction::MapToggle.to_target(),
+                    OfficeAction::MapModeGather.to_target(),
+                    OfficeAction::MapModeRaid.to_target(),
+                ]);
+            }
+            Screen::PreparaWnd => {
+                avail.insert("back".into());
+                avail.insert(OfficeAction::CardCtrl.to_target());
+                avail.insert(OfficeAction::PreparaClose.to_target());
+                let prep_lv = c.levels.get(19).copied().unwrap_or(0).min(5);
+                for i in 0..9 {
+                    let cur = c.prepara_stock.get(i).copied().unwrap_or(0);
+                    let max_c = t
+                        .preparations
+                        .get(i)
+                        .map(|p| p.max_charges[prep_lv])
+                        .unwrap_or(0);
+                    avail.insert(OfficeAction::PreparaSelect(i).to_target());
+                    if cur < max_c {
+                        avail.insert(OfficeAction::PreparaPick(i).to_target());
+                        if i == st.prepara_selected {
+                            avail.insert(OfficeAction::PreparaExec.to_target());
+                        }
+                    }
+                }
+            }
+            Screen::CardCtrl => {
+                avail.insert("back".into());
+                avail.extend((0..3).map(|i| OfficeAction::DeckPage(i).to_target()));
+                avail.extend(
+                    FILTERS.map(|filter| OfficeAction::DeckFilter(filter.into()).to_target()),
+                );
+                avail.extend(
+                    [
+                        OfficeAction::DeckSelectAll,
+                        OfficeAction::DeckReset,
+                        OfficeAction::DeckConfirm,
+                        OfficeAction::DeckToggle,
+                        OfficeAction::CardsApply,
+                        OfficeAction::CardsCancel,
+                    ]
+                    .map(|a| a.to_target()),
+                );
+            }
+            Screen::StatusGrowth => {
+                avail.insert("back".into());
+                avail.insert(OfficeAction::GrowthUp.to_target());
+                avail.extend([
+                    OfficeAction::GrowthReset.to_target(),
+                    OfficeAction::GrowthClose.to_target(),
+                ]);
+                for i in 0..22 {
+                    let lv = c.levels.get(i).copied().unwrap_or(5);
+                    if lv < 5 {
+                        let cost = t.stats.get(i).map(|s| s.cost[lv + 1]).unwrap_or(i32::MAX);
+                        if c.carryover_points >= cost {
+                            avail.insert(OfficeAction::GrowthStat(i).to_target());
+                        }
+                    }
+                }
+            }
+            Screen::RankingWnd => avail.extend(["back".into(), "ranking:close".into()]),
+            Screen::TreasureList => {
+                avail.extend(["back".into(), OfficeAction::TreasuresClose.to_target()]);
+                for i in 0..3 {
+                    avail.insert(OfficeAction::TreasuresPage(i).to_target());
+                    avail.insert(OfficeAction::TreasuresTab(i).to_target());
+                }
+            }
+            Screen::CalendarTransition => {
+                avail.extend(["back", "advance", "calendar:confirm"].map(String::from))
+            }
+            Screen::ComboList => {
+                avail.extend(["back".into(), OfficeAction::CombosClose.to_target()]);
+                avail.extend(TABS.map(|tab| OfficeAction::ComboTab(tab.into()).to_target()));
+            }
+            _ => {}
+        }
+    }
+
+    match st.screen {
+        Screen::OfficeWnd
+        | Screen::OfficeGatherMap
+        | Screen::OfficeMapView
+        | Screen::PreparaWnd
+        | Screen::RankingWnd => {
+            panel_values(c, values);
+            let rank_str = values["rank_str"].as_str().unwrap_or_default();
+            values.insert(
+                "season_summary".into(),
+                format!(
+                    "Season {} | Rank {} | Total {} P",
+                    c.season.max(1),
+                    rank_str,
+                    c.total_points
+                )
+                .into(),
+            );
+
+            if let Some(cur_w) = t.weeks.get(c.week) {
+                values.insert(
+                    "calendar_date".into(),
+                    format!(
+                        "{}年 {}月 {}週",
+                        cur_w.year, cur_w.month, cur_w.week_of_month
+                    )
+                    .into(),
+                );
+            } else {
+                values.insert("calendar_date".into(), "".into());
+            }
+
+            let mut cal_lines = Vec::new();
+            for w in t.weeks.iter().skip(c.week).take(7) {
+                let tag = if w.label.is_empty() {
+                    if w.actionable { "" } else { " (休)" }
+                } else {
+                    w.label.as_str()
+                };
+                cal_lines.push(format!("{}月{}週 {}", w.month, w.week_of_month, tag));
+            }
+            values.insert("calendar_summary".into(), cal_lines.join("\n").into());
+
+            if st.screen == Screen::OfficeWnd {
+                let open_items: Vec<ListItem> = c
+                    .buildings
+                    .iter()
+                    .zip(t.buildings.iter())
+                    .filter(|(s, _)| s.is_open())
+                    .map(|(s, d)| ListItem {
+                        instance_id: format!("bld_{}", d.id),
+                        template_id: "building".into(),
+                        thumbnail: Some(landmark_media(d.sprite_id)),
+                        label: format!("{} ({}/{})", d.name, s.info, s.info_max),
+                        enabled: true,
+                        selected: false,
+                    })
+                    .collect();
+                lists.insert("open_buildings".into(), open_items);
+            }
+            if st.screen == Screen::OfficeGatherMap {
+                let gather_items: Vec<ListItem> = c
+                    .buildings
+                    .iter()
+                    .zip(t.buildings.iter())
+                    .filter(|(s, _)| s.is_open() && s.info < s.info_max)
+                    .map(|(s, d)| ListItem {
+                        instance_id: format!("bld_{}", d.id),
+                        template_id: "gather".into(),
+                        thumbnail: Some(landmark_media(d.sprite_id)),
+                        label: format!("{} ({}/{})", d.name, s.info, s.info_max),
+                        enabled: true,
+                        selected: false,
+                    })
+                    .collect();
+                lists.insert("gather_targets".into(), gather_items);
+            }
+            if st.screen == Screen::OfficeMapView {
+                let raid_items: Vec<ListItem> = c
+                    .buildings
+                    .iter()
+                    .zip(t.buildings.iter())
+                    .filter(|(s, _)| s.is_open())
+                    .map(|(s, d)| ListItem {
+                        instance_id: format!("bld_{}", d.id),
+                        template_id: "raid".into(),
+                        thumbnail: Some(landmark_media(d.sprite_id)),
+                        label: format!("{} ({}/{})", d.name, s.info, s.info_max),
+                        enabled: true,
+                        selected: false,
+                    })
+                    .collect();
+                lists.insert("raid_targets".into(), raid_items);
+            }
+            if st.screen == Screen::PreparaWnd {
+                let prep_lv = c.levels.get(19).copied().unwrap_or(0).min(5);
+                for i in 0..9 {
+                    let cur = c.prepara_stock.get(i).copied().unwrap_or(0);
+                    let max_c = t
+                        .preparations
+                        .get(i)
+                        .map(|p| p.max_charges[prep_lv])
+                        .unwrap_or(0);
+                    values.insert(format!("pre_stock_{i}"), format!("{cur}/{max_c}").into());
+                }
+                let desc = t
+                    .preparations
+                    .get(st.prepara_selected)
+                    .or_else(|| t.preparations.first())
+                    .map(|p| translations.label("prepara.obj", &p.desc))
+                    .unwrap_or_default();
+                values.insert("pre_desc".into(), desc.into());
+            }
+            if st.screen == Screen::RankingWnd {
+                let mut rows = Vec::new();
+                if !c.ranking_published || c.sorted_ranking.is_empty() {
+                    rows.push(ListItem::new("rnk_none", "rank", "ランキング未集計"));
+                } else {
+                    let mut last_pts = -1;
+                    let mut shown_rank = 0;
+                    for (idx, &(rid, pts)) in c.sorted_ranking.iter().enumerate() {
+                        if pts != last_pts {
+                            shown_rank = idx + 1;
+                            last_pts = pts;
+                        }
+                        let name = if rid == -1 {
+                            "Player".to_string()
+                        } else {
+                            t.rivals
+                                .iter()
+                                .find(|r| i32::from(r.id) == rid)
+                                .map(|r| r.name.clone())
+                                .unwrap_or_else(|| format!("Rival #{rid}"))
+                        };
+                        rows.push(ListItem::new(
+                            format!("rnk_{idx}"),
+                            "rank",
+                            format!("{shown_rank:02}位 {name} {pts}P"),
+                        ));
+                    }
+                }
+                lists.insert("ranking_rows".into(), rows);
+            }
+        }
+        Screen::CardCtrl => {
+            let cnt = |pred: fn(i32) -> bool| -> (usize, usize) {
+                let tot = c.deck.iter().filter(|d| pred(d.card_id)).count();
+                let on = c
+                    .deck
+                    .iter()
+                    .filter(|d| pred(d.card_id) && d.enabled)
+                    .count();
+                (on, tot)
+            };
+            let (a_on, a_tot) = cnt(|_| true);
+            let (t_on, t_tot) = cnt(|id| (1..=5).contains(&id));
+            let (m_on, m_tot) = cnt(|id| (6..=10).contains(&id));
+            let (s_on, s_tot) = cnt(|id| id >= 20);
+            values.insert("deck_all_on".into(), format!("{a_on:2}").into());
+            values.insert("deck_all_tot".into(), format!("{a_tot:2}").into());
+            values.insert("deck_actor_1_on".into(), format!("{t_on:2}").into());
+            values.insert("deck_actor_1_tot".into(), format!("{t_tot:2}").into());
+            values.insert("deck_actor_2_on".into(), format!("{m_on:2}").into());
+            values.insert("deck_actor_2_tot".into(), format!("{m_tot:2}").into());
+            values.insert("deck_skill_on".into(), format!("{s_on:2}").into());
+            values.insert("deck_skill_tot".into(), format!("{s_tot:2}").into());
+
+            let rows: Vec<ListItem> = visible_cards(st)
+                .map(|dc| {
+                    let cname = t
+                        .cards
+                        .iter()
+                        .find(|x| x.id == dc.card_id)
+                        .map(|x| x.name.as_str())
+                        .unwrap_or("Card");
+                    ListItem {
+                        instance_id: dc.instance_id.clone(),
+                        template_id: "deck_card".into(),
+                        thumbnail: Some(MediaId {
+                            archive: "chipa".into(),
+                            entry: card_chip_entry("ccb_c", dc.card_id),
+                        }),
+                        label: format!("{cname} P{}", dc.power),
+                        enabled: dc.enabled,
+                        selected: dc.enabled,
+                    }
+                })
+                .collect();
+            lists.insert("deck_cards".into(), rows);
+        }
+        Screen::StatusGrowth => {
+            let mut summary = vec![format!("持ち越しP: {} P", c.carryover_points)];
+            for (i, s) in t.stats.iter().take(10).enumerate() {
+                let lv = c.levels.get(i).copied().unwrap_or(0);
+                let next_cost = if lv < 5 {
+                    format!("次 {}P", s.cost[lv + 1])
+                } else {
+                    "MAX".into()
+                };
+                summary.push(format!("{} Lv.{} ({})", s.name, lv, next_cost));
+            }
+            values.insert("growth_points".into(), summary.join("\n").into());
+        }
+        Screen::TreasureList => {
+            let rows: Vec<ListItem> = t
+                .treasures
+                .iter()
+                .map(|tr| {
+                    let got = if c.loot_ever.contains(&tr.id) {
+                        "★"
+                    } else {
+                        "・"
+                    };
+                    ListItem::new(
+                        format!("tr_{}", tr.id),
+                        "treasure",
+                        format!("{got} {} ({} P)", tr.name, tr.points),
+                    )
+                })
+                .collect();
+            lists.insert("treasure_rows".into(), rows);
+        }
+        _ => {}
+    }
+    populate_widgets(data, st, !translations.is_empty(), proj);
+    if modal_open {
+        proj.available_actions.retain(|a| a.starts_with("modal:"));
+    }
+}
+
+pub(super) fn execute_preparation(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    profile: &mut Profile,
+    idx: usize,
+) -> Result<Vec<AudioCmd>> {
+    let stock = st
+        .campaign
+        .prepara_stock
+        .get_mut(idx)
+        .ok_or("missing preparation stock")?;
+    *stock += 1;
+    st.feedback = format!("prepara_ok:{idx}");
+    advance_campaign_week(data, st, p, profile)
+}
+
+pub(super) fn apply_action(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    profile: &mut Profile,
+    a: &SemanticAction,
+    action: OfficeAction,
+) -> Result<Option<Vec<AudioCmd>>> {
+    use OfficeAction::*;
+    let t = &data.tables;
+    let mut audio = Vec::new();
+    let o = &mut st.office;
+    match action {
+        NextWeek => audio = advance_campaign_week(data, st, p, profile)?,
+        Gather | TabGather | TabRaid | Prepara => {
+            let slot = if action == Prepara {
+                st.push_screen(Screen::PreparaWnd);
+                5
+            } else {
+                o.raid = action == TabRaid;
+                o.selected = None;
+                o.view_only = false;
+                o.sidebar = 0;
+                let slot = if o.raid { 6 } else { 4 };
+                st.push_screen(Screen::OfficeGatherMap);
+                slot
+            };
+            let owner = ScriptOwner::OfficeEvent {
+                return_screen: st.screen.clone(),
+                return_stack: st.nav_stack.clone(),
+            };
+            audio = run_event_slot(slot, true, owner, data, st, p, profile)?;
+        }
+        Sidebar => {
+            o.rivals = !o.rivals;
+            o.sidebar = 0;
+        }
+        Sort => {
+            o.reverse = !o.reverse;
+            o.sidebar = 0;
+        }
+        Up => o.sidebar = o.sidebar.saturating_sub(1),
+        Down => o.sidebar += 1,
+        Hover(id) => o.selected = Some(id),
+        Select(_) | Side(_) => {
+            let id = match action {
+                Select(id) => id,
+                Side(index) => {
+                    let (_, id, _) = *schedule(data, st)
+                        .get(st.office.sidebar + index)
+                        .ok_or("invalid schedule row")?;
+                    if st.office.rivals {
+                        st.office.page = st
+                            .campaign
+                            .sorted_ranking
+                            .iter()
+                            .position(|r| r.0 == id)
+                            .unwrap_or_default()
+                            / RANKS;
+                        st.push_screen(Screen::RankingWnd);
+                        return Ok(Some(audio));
+                    }
+                    id
+                }
+                _ => unreachable!(),
+            };
+            let o = &mut st.office;
+            if o.selected == Some(id) && st.screen == Screen::OfficeGatherMap {
+                open_map(st, false);
+            } else {
+                o.selected = Some(id);
+            }
+        }
+        Raid | View => {
+            if action == Raid {
+                o.raid = true;
+            }
+            open_map(st, st.screen == Screen::OfficeWnd && action == View);
+        }
+        MapUp => o.floor += 1,
+        MapDown => o.floor = o.floor.saturating_sub(1),
+        MapModeGather | MapModeRaid => {
+            o.raid = action == MapModeRaid;
+            o.browse = false;
+        }
+        MapToggle => o.browse = !o.browse,
+        MapNext | MapPrev | MapConfirm => {
+            let ids = targets(st);
+            if ids.is_empty() {
+                return Err("no open target".into());
+            }
+            let i = ids
+                .iter()
+                .position(|id| Some(*id) == st.office.selected)
+                .unwrap_or(0);
+            if action == MapConfirm {
+                let pick = SemanticAction {
+                    target: if st.office.raid {
+                        "raid:launch".into()
+                    } else {
+                        GatherPick.to_target()
+                    },
+                    item_id: Some(format!("bld_{}", ids[i])),
+                    ..Default::default()
+                };
+                if st.office.raid {
+                    return super::flow_raid::apply_action(data, st, p, profile, &pick);
+                }
+                return apply_action(data, st, p, profile, &pick, GatherPick);
+            }
+            let delta = if action == MapNext { 1 } else { ids.len() - 1 };
+            st.office.selected = Some(ids[(i + delta) % ids.len()]);
+            st.office.floor = 0;
+        }
+        Status | Growth => {
+            o.deck_before = Some(st.campaign.deck.clone());
+            o.growth_before = Some((st.campaign.levels.clone(), st.campaign.carryover_points));
+            st.push_screen(Screen::StatusGrowth);
+        }
+        GrowthReset => {
+            let (levels, points) = o.growth_before.as_ref().ok_or("missing growth snapshot")?;
+            st.campaign.levels.clone_from(levels);
+            st.campaign.carryover_points = *points;
+            st.campaign
+                .deck
+                .clone_from(o.deck_before.as_ref().ok_or("missing deck snapshot")?);
+        }
+        Ranking | Treasures | Combos if st.screen != Screen::InfiltrationWnd => {
+            o.page = 0;
+            o.detail = None;
+            st.push_screen(match action {
+                Ranking => Screen::RankingWnd,
+                Treasures => Screen::TreasureList,
+                _ => Screen::ComboList,
+            });
+        }
+        DeckPage(page) | TreasuresPage(page) => {
+            o.page = page;
+            o.detail = None;
+            o.card = None;
+        }
+        ListNext => {
+            o.detail = None;
+            o.page += 1;
+        }
+        ListPrev => {
+            o.detail = None;
+            o.page = o.page.saturating_sub(1);
+        }
+        TreasuresInspect => {
+            let id = a
+                .item_id
+                .as_deref()
+                .and_then(|s| s.strip_prefix("icon_").or_else(|| s.strip_prefix("tr_")))
+                .ok_or("missing treasure")?
+                .parse()?;
+            if !st.campaign.loot_ever.contains(&id) {
+                return Err("treasure not owned".into());
+            }
+            o.detail = Some(Detail::Treasure(id));
+        }
+        TreasuresTab(index) => {
+            o.page = 0;
+            o.treasure_tab = index;
+        }
+        ComboInspect(index) => o.detail = Some(Detail::Combo(index)),
+        DetailClose => o.detail = None,
+        CardCtrl | Cards => {
+            o.page = 0;
+            o.card = None;
+            o.deck_before = Some(st.campaign.deck.clone());
+            st.push_screen(Screen::CardCtrl);
+        }
+        CardsInspect => {
+            let id = selected_card(st).ok_or("empty card page")?.card_id;
+            st.office.detail = Some(Detail::Card(id));
+        }
+        CardsCancel => {
+            if let Some(deck) = o.deck_before.take() {
+                st.campaign.deck = deck;
+            }
+            st.pop_screen();
+        }
+        PreparaClose | GrowthClose | TreasuresClose | CombosClose => st.pop_screen(),
+        PreparaSelect(index) => st.prepara_selected = index,
+        GatherPick => {
+            let bid: i32 = a
+                .item_id
+                .as_deref()
+                .and_then(|s| s.strip_prefix("bld_"))
+                .and_then(|n| n.parse().ok())
+                .ok_or("missing building id")?;
+            let gather_lv = st.campaign.levels.get(18).copied().unwrap_or(0) as i32;
+            let slot = st
+                .campaign
+                .buildings
+                .iter_mut()
+                .find(|b| b.id == bid)
+                .ok_or("unknown building")?;
+            let added = slot.add_info(1 + gather_lv);
+            if added <= 0 {
+                return Err("building intel already max".into());
+            }
+            st.feedback = format!("gathered:{bid}:+{added}");
+            audio = advance_campaign_week(data, st, p, profile)?;
+        }
+        PreparaPick(_) | PreparaExec => {
+            let idx = if let PreparaPick(i) = action {
+                i
+            } else {
+                st.prepara_selected
+            };
+            st.prepara_selected = idx;
+            let prep_lv = st.campaign.levels.get(19).copied().unwrap_or(0).min(5);
+            let max_c = t
+                .preparations
+                .get(idx)
+                .map(|pr| pr.max_charges[prep_lv])
+                .unwrap_or(0);
+            let cur = st.campaign.prepara_stock.get(idx).copied().unwrap_or(0);
+            if cur >= max_c {
+                return Err("max preparation charges reached".into());
+            }
+            let options: TitleSettings = extension(&profile.settings.title_settings)?;
+            if options.confirm_level >= 1 {
+                audio = execute_preparation(data, st, p, profile, idx)?;
+            } else {
+                let pname = t
+                    .preparations
+                    .get(idx)
+                    .map(|pr| pr.name.clone())
+                    .unwrap_or_else(|| format!("Prep #{idx}"));
+                st.modal = ModalState::Confirm {
+                    message: pname,
+                    action: format!("confirm:prepara:{idx}"),
+                };
+            }
+        }
+        DeckSelectAll => {
+            o.page = 0;
+            for dc in &mut st.campaign.deck {
+                dc.enabled = true;
+            }
+        }
+        DeckReset => {
+            o.page = 0;
+            o.card = None;
+            st.campaign.rebuild_deck(t);
+            for dc in &mut st.campaign.deck {
+                dc.enabled = true;
+            }
+        }
+        DeckConfirm | CardsApply => {
+            let enabled = st.campaign.deck.iter().filter(|d| d.enabled).count();
+            if enabled < 5 && st.campaign.deck.len() >= 5 {
+                return Err("at least 5 cards must stay active".into());
+            }
+            st.pop_screen();
+        }
+        DeckToggle => {
+            let iid = a.item_id.as_deref().ok_or("missing card instance")?;
+            let iid = iid.strip_prefix("page_").unwrap_or(iid);
+            o.card = Some(iid.into());
+            let enabled_cnt = st.campaign.deck.iter().filter(|d| d.enabled).count();
+            let deck_len = st.campaign.deck.len();
+            let card = st
+                .campaign
+                .deck
+                .iter_mut()
+                .find(|d| d.instance_id == iid)
+                .ok_or("card not found")?;
+            if card.enabled && enabled_cnt <= 5 && deck_len >= 5 {
+                return Err("minimum 5 active cards".into());
+            }
+            card.enabled = !card.enabled;
+            if matches!(st.deck_filter.as_str(), "enabled" | "disabled") {
+                let len = st
+                    .campaign
+                    .deck
+                    .iter()
+                    .filter(|d| d.enabled == (st.deck_filter == "enabled"))
+                    .count();
+                o.page = o.page.min(len.saturating_sub(1) / CARDS);
+            }
+        }
+        DeckFilter(ref name) => {
+            let filter = name.as_str();
+            if !FILTERS.contains(&filter) {
+                return Err("unknown deck filter".into());
+            }
+            o.page = 0;
+            o.card = None;
+            st.deck_filter =
+                if matches!(filter, "actor_1" | "actor_2" | "skill") && st.deck_filter == filter {
+                    "all"
+                } else {
+                    filter
+                }
+                .into();
+        }
+        GrowthUp | GrowthStat(_) => {
+            let idx: usize = if let GrowthStat(index) = action {
+                index
+            } else {
+                a.item_id
+                    .as_deref()
+                    .and_then(|s| s.strip_prefix("stat_"))
+                    .and_then(|n| n.parse().ok())
+                    .ok_or("missing stat index")?
+            };
+            let lv = st.campaign.levels.get(idx).copied().unwrap_or(5);
+            if lv >= 5 {
+                return Err("stat already max level".into());
+            }
+            let cost = t
+                .stats
+                .get(idx)
+                .map(|s| s.cost[lv + 1])
+                .ok_or("invalid stat")?;
+            if st.campaign.carryover_points < cost {
+                return Err("not enough points".into());
+            }
+            st.campaign.carryover_points -= cost;
+            o.growth_stat = idx;
+            st.campaign.levels[idx] = lv + 1;
+            st.campaign.rebuild_deck(t);
+            st.feedback = format!("upgraded:{idx}:lv{}", lv + 1);
+        }
+        ComboTab(tab) => {
+            o.page = 0;
+            o.detail = None;
+            st.combo_tab = tab;
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(audio))
+}
+
+fn visible_cards(st: &KaitouState) -> impl Iterator<Item = &super::campaign::DeckCard> + Clone {
+    st.campaign
+        .deck
+        .iter()
+        .filter(|dc| match st.deck_filter.as_str() {
+            "actor_1" => (1..=5).contains(&dc.card_id),
+            "actor_2" => (6..=10).contains(&dc.card_id),
+            "skill" => dc.card_id >= 20,
+            "enabled" => dc.enabled,
+            "disabled" => !dc.enabled,
+            _ => true,
+        })
+}
+
+fn selected_card(st: &KaitouState) -> Option<&super::campaign::DeckCard> {
+    let mut page = visible_cards(st).skip(st.office.page * CARDS).take(CARDS);
+    page.clone()
+        .find(|d| Some(&d.instance_id) == st.office.card.as_ref())
+        .or_else(|| page.next())
+}
+
+fn open_map(st: &mut KaitouState, view_only: bool) {
+    let o = &mut st.office;
+    o.view_only = view_only
+        || (!o.raid
+            && st
+                .campaign
+                .buildings
+                .iter()
+                .any(|s| Some(s.id) == o.selected && s.info >= s.info_max));
+    o.browse = false;
+    o.floor = 0;
+    st.push_screen(Screen::OfficeMapView);
+}
+
+fn targets(st: &KaitouState) -> Vec<i32> {
+    st.campaign
+        .buildings
+        .iter()
+        .filter(|s| s.is_open() && (st.office.raid || st.office.view_only || s.info < s.info_max))
+        .map(|s| s.id)
+        .collect()
+}
+fn floors(data: &Data, id: i32) -> Vec<i32> {
+    let mut list: Vec<_> = data
+        .tables
+        .rooms
+        .iter()
+        .filter(|r| r.build_id == id)
+        .map(|r| r.floor)
+        .collect();
+    list.sort_unstable();
+    list.dedup();
+    list
+}
+
+fn date(data: &Data, st: &KaitouState, p: &mut TitleProjection) {
+    if let Some(w) = data.tables.weeks.get(st.campaign.week) {
+        let end = data.tables.weeks[st.campaign.week..]
+            .iter()
+            .take_while(|d| d.season == w.season)
+            .last()
+            .unwrap_or(w);
+        for (key, value) in [
+            ("year", w.year % 100),
+            ("month", w.month),
+            ("season", w.season),
+            ("deadline_month", end.month),
+        ] {
+            p.values.insert(key.into(), format!("{value:2}").into());
+        }
+        p.values
+            .insert("deadline_week".into(), end.week_of_month.into());
+        p.values.insert("week".into(), w.week_of_month.into());
+        p.values.insert(
+            "month_tens".into(),
+            if w.month >= 10 { "1" } else { "" }.into(),
+        );
+        p.values.insert("month_ones".into(), (w.month % 10).into());
+        p.values.insert(
+            "month_week".into(),
+            format!("{}/{}", w.month, w.week_of_month).into(),
+        );
+        let matched = w.banner_idx;
+        p.values
+            .insert("cal_banner_1_vis".into(), matched.is_some().into());
+        p.values
+            .insert("cal_banner_1_idx".into(), matched.unwrap_or(0).into());
+        p.values
+            .insert("cal_banner_2_vis".into(), (!w.actionable).into());
+        p.values.insert("cal_banner_2_idx".into(), 0.into());
+    }
+}
+
+fn schedule(data: &Data, st: &KaitouState) -> Vec<(usize, i32, i32)> {
+    let c = &st.campaign;
+    let t = &data.tables;
+    let o = &st.office;
+    let mut side = Vec::new();
+    if !o.rivals {
+        let gather = st.screen == Screen::OfficeGatherMap && !o.raid;
+        for (s, d) in c.buildings.iter().zip(&t.buildings) {
+            if s.is_open() && (!gather || s.info < s.info_max) && d.end >= c.week as i32 {
+                side.push((d.end as usize, d.id, s.info));
+            }
+        }
+    } else {
+        for rival in &c.rivals {
+            for &week in &rival.scheduled_weeks {
+                if usize::from(week) >= c.week {
+                    side.push((usize::from(week), i32::from(rival.id), rival.points));
+                }
+            }
+        }
+    }
+    side.retain(|(week, _, _)| *week < t.weeks.len());
+    side.sort_by_key(|row| row.0);
+    if o.reverse {
+        side.reverse();
+    }
+    side
+}
+
+fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjection) {
+    let t = &data.tables;
+    let c = &st.campaign;
+    let o = &st.office;
+    if matches!(
+        st.screen,
+        Screen::OfficeWnd | Screen::OfficeGatherMap | Screen::CalendarTransition
+    ) {
+        date(data, st, p);
+    }
+    let v = &mut p.values;
+    let k = &mut p.variants;
+    let a = &mut p.available_actions;
+    let mut paging = None;
+    match st.screen {
+        Screen::OfficeWnd | Screen::OfficeGatherMap => {
+            let gather = st.screen == Screen::OfficeGatherMap && !o.raid;
+            k.insert(
+                "phase".into(),
+                if t.weeks.get(c.week).is_some_and(|w| !w.actionable) {
+                    "b"
+                } else {
+                    ""
+                }
+                .into(),
+            );
+            k.insert(
+                "mode".into(),
+                if st.screen == Screen::OfficeWnd {
+                    if k["phase"] == "b" { "break" } else { "active" }
+                } else if gather {
+                    "gather"
+                } else {
+                    "raid"
+                }
+                .into(),
+            );
+            k.insert(
+                "season_panel".into(),
+                if k["phase"] == "b" { "break" } else { "normal" }.into(),
+            );
+            v.insert("stock".into(), c.prepara_stock.iter().sum::<i32>().into());
+            v.insert("office_dots_vis".into(), o.selected.is_some().into());
+            v.insert("office_gather_dots".into(), 0.into());
+            v.insert("office_raid_dots".into(), 0.into());
+
+            k.insert("preview".into(), String::new());
+            for (s, d) in c.buildings.iter().zip(&t.buildings) {
+                let id = d.id;
+                let selected = o.selected == Some(id);
+                v.insert(format!("highlight:pin_{id}"), selected.into());
+                v.insert(format!("floors_{id}"), d.floors.into());
+                v.insert(format!("pin_name_{id}"), (id - 1).clamp(0, 24).into());
+                v.insert(format!("pin_vigil_{id}"), s.vigilance.clamp(0, 6).into());
+                v.insert(
+                    format!("pin_info_{id}"),
+                    (s.info.clamp(0, 11) * 2 + i32::from(selected)).into(),
+                );
+                let pin = format!("pin_{id}");
+                let items = p.lists.entry(pin.clone()).or_default();
+                if !s.is_open() {
+                    continue;
+                }
+
+                let mut item = ListItem::new(pin, "landmark", &d.name);
+                item.thumbnail = Some(landmark_media(d.sprite_id));
+                item.selected = selected;
+                items.push(item);
+                a.insert(OfficeAction::Select(id).to_target());
+                // On the action map only a click should arm the second-click shortcut.
+                if st.screen == Screen::OfficeWnd {
+                    a.insert(OfficeAction::Hover(id).to_target());
+                }
+                if selected {
+                    v.insert(
+                        if gather {
+                            "office_gather_dots"
+                        } else {
+                            "office_raid_dots"
+                        }
+                        .into(),
+                        (if gather { s.info } else { s.vigilance })
+                            .clamp(0, 4)
+                            .into(),
+                    );
+                    let count = c
+                        .trea_slots
+                        .iter()
+                        .filter(|tr| tr.build_id == id && tr.state == 1)
+                        .count();
+                    k.insert("preview".into(), "on".into());
+                    a.insert(OfficeAction::View.to_target());
+                    let (treasure, intel) = if zh {
+                        ("财宝", "情报")
+                    } else {
+                        ("財宝", "情報")
+                    };
+                    v.insert(
+                        "preview_text".into(),
+                        format!(
+                            "{}\n警戒 {}\n{treasure} {count}\n{intel}",
+                            d.name, s.vigilance
+                        )
+                        .into(),
+                    );
+                    v.insert(
+                        "preview_info".into(),
+                        format!("{}/{}", s.info, s.info_max).into(),
+                    );
+                }
+            }
+            let side = schedule(data, st);
+            if o.sidebar > 0 {
+                a.insert(OfficeAction::Up.to_target());
+            }
+            if o.sidebar + 9 < side.len() {
+                a.insert(OfficeAction::Down.to_target());
+            }
+            for i in 0..9 {
+                v.insert(format!("side_{i}"), (o.sidebar + i < side.len()).into());
+                k.insert(format!("side_{i}"), String::new());
+                if let Some(&(week, _, pts)) = side.get(o.sidebar + i) {
+                    a.insert(OfficeAction::Side(i).to_target());
+                    k.insert(format!("side_{i}"), "on".into());
+                    k.insert(
+                        format!("badge_{i}"),
+                        if o.rivals { "ofc_d04" } else { "ofc_d03" }.into(),
+                    );
+                    v.insert(format!("side_bg_{i}"), pts.clamp(0, 4).into());
+                    let date = &t.weeks[week];
+                    v.insert(
+                        format!("side_month_{i}"),
+                        format!("{:2}", date.month).into(),
+                    );
+                    v.insert(format!("side_week_{i}"), date.week_of_month.into());
+                    let label = match date.banner_idx {
+                        Some(idx) => idx + 4,
+                        None if o.rivals => 2,
+                        None if !date.actionable => 3,
+                        None if gather => 0,
+                        None => 2,
+                    };
+                    v.insert(format!("side_label_{i}"), label.into());
+                }
+            }
+        }
+        Screen::OfficeMapView => {
+            let ids = targets(st);
+            let id = o
+                .selected
+                .filter(|id| ids.contains(id))
+                .or_else(|| ids.first().copied())
+                .unwrap_or_default();
+            let levels = floors(data, id);
+            let floor = levels.get(o.floor).copied().unwrap_or_default();
+            k.insert("floor".into(), format!("{id}_{floor}"));
+            k.insert(
+                "map_mode".into(),
+                if o.view_only {
+                    "view"
+                } else if o.browse {
+                    "browse"
+                } else if o.raid {
+                    "raid"
+                } else {
+                    "gather"
+                }
+                .into(),
+            );
+            if let Some(d) = t.buildings.iter().find(|d| d.id == id) {
+                v.insert("map_name".into(), format!("{}  {floor}F", d.name).into());
+            }
+            if o.floor > 0 {
+                a.insert(OfficeAction::MapDown.to_target());
+            }
+            if o.floor + 1 < levels.len() {
+                a.insert(OfficeAction::MapUp.to_target());
+            }
+            if !ids.is_empty() {
+                a.extend([
+                    OfficeAction::MapPrev.to_target(),
+                    OfficeAction::MapNext.to_target(),
+                ]);
+                if !o.view_only && (!o.raid || !levels.is_empty()) {
+                    a.insert(OfficeAction::MapConfirm.to_target());
+                }
+            }
+        }
+        Screen::PreparaWnd => {
+            let lv = c.levels.get(19).copied().unwrap_or(0).min(5);
+            for i in 0..9 {
+                v.insert(
+                    format!("pre_cur_{i}"),
+                    c.prepara_stock.get(i).copied().unwrap_or(0).into(),
+                );
+                v.insert(
+                    format!("pre_max_{i}"),
+                    t.preparations
+                        .get(i)
+                        .map_or(0, |pr| pr.max_charges[lv])
+                        .into(),
+                );
+            }
+        }
+        Screen::StatusGrowth => {
+            let idx = o.growth_stat;
+            if idx < 18 {
+                let id = if idx < 10 { idx + 1 } else { idx + 11 };
+                p.tracks.insert(
+                    "growth_preview".into(),
+                    super::flow_raid::card(data, "crd_a", id as i32),
+                );
+            }
+            v.insert("remaining".into(), c.carryover_points.into());
+            for i in 0..super::bp_office::ROWS.len() {
+                let level = c.levels.get(i).copied().unwrap_or(0);
+                let cost = t
+                    .stats
+                    .get(i)
+                    .and_then(|r| r.cost.get(level.saturating_add(1)));
+                k.insert(
+                    format!("cost_{i}"),
+                    if cost.is_some() {
+                        "next"
+                    } else if level >= 5 {
+                        "max"
+                    } else {
+                        ""
+                    }
+                    .into(),
+                );
+                v.insert(format!("price_{i}"), cost.copied().unwrap_or(0).into());
+                v.insert(format!("level_{i}"), level.into());
+                v.insert(
+                    format!("stat_bar_{i}"),
+                    level.saturating_sub(1).min(4).into(),
+                );
+            }
+        }
+        Screen::CardCtrl => {
+            let rows = &p.lists["deck_cards"];
+            paging = Some((rows.len(), CARDS));
+            let mut page = Vec::new();
+            let mut cards = visible_cards(st).skip(o.page * CARDS);
+            for i in 0..CARDS {
+                k.insert(format!("card_{i}"), String::new());
+                if let Some(row) = rows.get(o.page * CARDS + i) {
+                    let mut item = row.clone();
+                    item.instance_id = format!("page_{}", row.instance_id);
+                    page.push(item);
+                    k.insert(format!("card_{i}"), "on".into());
+                    let card = cards.next().expect("deck rows follow visible cards");
+                    v.insert(format!("power_{i}"), card.power.into());
+
+                    let mut copies = c.deck.iter().filter(|dc| dc.card_id == card.card_id);
+                    for copy in 0..6 {
+                        let dc = copies.next();
+                        k.insert(
+                            format!("card_copy_{i}_slot_{copy}"),
+                            if dc.is_some() { "on" } else { "" }.into(),
+                        );
+                        if let Some(dc) = dc {
+                            v.insert(
+                                format!("card_copy_{i}_slot_{copy}"),
+                                (dc.power.clamp(0, 5) * 2 + i32::from(!dc.enabled)).into(),
+                            );
+                        }
+                    }
+                }
+            }
+            p.lists.insert("card_page".into(), page);
+
+            let selected = selected_card(st);
+            let id = match o.detail {
+                Some(Detail::Card(id)) => Some(id),
+                _ => selected.map(|d| d.card_id),
+            };
+            if let Some(d) = selected {
+                v.insert(
+                    "selected_item".into(),
+                    format!("page_{}", d.instance_id).into(),
+                );
+            }
+            if let Some(id) = id {
+                a.insert(OfficeAction::CardsInspect.to_target());
+                if let Some(d) = t.cards.iter().find(|d| d.id == id) {
+                    v.insert("card_text".into(), format!("{}\n{}", d.name, d.desc).into());
+                }
+            }
+            k.insert(
+                "card_popup".into(),
+                if matches!(o.detail, Some(Detail::Card(_))) {
+                    "on"
+                } else {
+                    ""
+                }
+                .into(),
+            );
+            for i in 0..3 {
+                v.insert(OfficeAction::DeckPage(i).to_target(), (o.page == i).into());
+            }
+            for filter in FILTERS {
+                v.insert(
+                    OfficeAction::DeckFilter(filter.into()).to_target(),
+                    (st.deck_filter == filter).into(),
+                );
+            }
+            v.insert("deck_filter".into(), st.deck_filter.clone().into());
+        }
+        Screen::RankingWnd => {
+            let rows = &c.sorted_ranking;
+            paging = Some((if c.ranking_published { rows.len() } else { 0 }, RANKS));
+            if !c.ranking_published || rows.is_empty() {
+                v.insert("unpublished".into(), "—".into());
+            }
+            for i in 0..RANKS {
+                k.insert(format!("rank_{i}"), String::new());
+                if c.ranking_published
+                    && let Some(&(id, pts)) = rows.get(o.page * RANKS + i)
+                {
+                    k.insert(format!("rank_{i}"), "on".into());
+                    let position = 1 + rows.iter().take_while(|r| r.1 != pts).count();
+                    v.insert(format!("position_{i}"), format!("{position:2}").into());
+                    v.insert(format!("score_{i}"), format!("{pts:8}").into());
+                    v.insert(
+                        format!("rank_name_idx_{i}"),
+                        if id == -1 { 0 } else { id.clamp(0, 40) }.into(),
+                    );
+                }
+            }
+        }
+        Screen::TreasureList => {
+            let rows: Vec<_> = t
+                .treasures
+                .iter()
+                .filter(|tr| match o.treasure_tab {
+                    1 => c.loot_ever.contains(&tr.id),
+                    2 => !c.loot_ever.contains(&tr.id),
+                    _ => true,
+                })
+                .collect();
+            paging = Some((rows.len(), TREASURES));
+            v.insert("owned".into(), c.loot_ever.len().into());
+            v.insert(
+                "owned_str".into(),
+                format!("{:3}", c.loot_ever.len()).into(),
+            );
+            v.insert(
+                "total_treasures_str".into(),
+                format!("{:3}", t.treasures.len()).into(),
+            );
+            for i in 0..3 {
+                v.insert(
+                    OfficeAction::TreasuresPage(i).to_target(),
+                    (o.page == i).into(),
+                );
+                v.insert(
+                    OfficeAction::TreasuresTab(i).to_target(),
+                    (o.treasure_tab == i).into(),
+                );
+            }
+            v.insert("treasure_tab".into(), o.treasure_tab.into());
+            a.insert(OfficeAction::TreasuresInspect.to_target());
+            p.lists.insert(
+                "treasure_page".into(),
+                rows.iter()
+                    .skip(o.page * TREASURES)
+                    .take(TREASURES)
+                    .map(|tr| {
+                        let mut item =
+                            ListItem::new(format!("icon_{}", tr.id), "treasure", &tr.name);
+                        if c.loot_ever.contains(&tr.id) {
+                            item.thumbnail = Some(MediaId {
+                                archive: "build".into(),
+                                entry: format!("tre_a{:03}.agf", tr.id),
+                            });
+                        }
+                        item
+                    })
+                    .collect(),
+            );
+            k.insert("treasure_popup".into(), String::new());
+            if let Some(Detail::Treasure(id)) = o.detail
+                && let Some(tr) = t.treasures.iter().find(|tr| tr.id == id)
+            {
+                k.insert("treasure_popup".into(), "on".into());
+                k.insert("category".into(), tr.rank.clamp(0, 3).to_string());
+                v.insert(
+                    "treasure_text".into(),
+                    format!("{}\n{}\nRank {}", tr.name, tr.category, tr.rank).into(),
+                );
+                v.insert("treasure_points".into(), tr.points.into());
+            }
+        }
+        Screen::ComboList => {
+            let tab = st.combo_tab.as_str();
+            let rows: Vec<_> = match tab {
+                "res" => t
+                    .res_combos
+                    .iter()
+                    .map(|r| (r.id, &r.name, &r.desc, r.points, &c.res_combo_counts))
+                    .collect(),
+                "trea" => t
+                    .trea_combos
+                    .iter()
+                    .map(|r| (r.id, &r.name, &r.desc, r.points, &c.trea_combo_counts))
+                    .collect(),
+                _ => t
+                    .card_combos
+                    .iter()
+                    .map(|r| (r.id, &r.name, &r.desc, r.pt_bonus, &c.card_combo_counts))
+                    .collect(),
+            };
+            paging = Some((rows.len(), COMBOS));
+            let mut list = Vec::new();
+            k.insert("combo_popup".into(), String::new());
+            for name in TABS {
+                v.insert(
+                    OfficeAction::ComboTab(name.into()).to_target(),
+                    (tab == name).into(),
+                );
+            }
+            v.insert("combo_tab".into(), tab.into());
+            for i in 0..COMBOS {
+                k.insert(format!("combo_{i}"), String::new());
+            }
+            for (idx, (id, name, desc, points, counts)) in rows.into_iter().enumerate() {
+                let hits = counts.get(&id).copied().unwrap_or(0);
+                let prefix = match tab {
+                    "res" => "rc",
+                    "trea" => "tc",
+                    _ => "cc",
+                };
+                list.push(ListItem::new(
+                    format!("{prefix}_{id}"),
+                    "combo",
+                    format!("{name} (+{points}P) x{hits}"),
+                ));
+                if idx / COMBOS != o.page {
+                    continue;
+                }
+                let i = idx % COMBOS;
+                let kind = if hits > 0 {
+                    TABS.iter().position(|s| *s == tab).unwrap_or(0)
+                } else {
+                    3
+                };
+                k.insert(format!("combo_{i}"), kind.to_string());
+                if hits > 0 {
+                    a.insert(OfficeAction::ComboInspect(i).to_target());
+                    v.insert(format!("hits_{i}"), hits.into());
+                    v.insert(format!("name_{i}"), name.clone().into());
+                    if matches!(o.detail, Some(Detail::Combo(n)) if n == i) {
+                        k.insert("combo_popup".into(), tab.into());
+                        v.insert("combo_text".into(), format!("{name}\n{desc}").into());
+                        v.insert("bonus".into(), points.into());
+                    }
+                }
+            }
+            p.lists.insert("combo_rows".into(), list);
+        }
+        _ => {}
+    }
+    if let Some((len, size)) = paging {
+        k.insert("pages".into(), if len > size { "on" } else { "" }.into());
+        if o.page > 0 {
+            a.insert(OfficeAction::ListPrev.to_target());
+        }
+        if o.page < len.saturating_sub(1) / size {
+            a.insert(OfficeAction::ListNext.to_target());
+        }
+    }
+    if o.detail.is_some() {
+        if !matches!(o.detail, Some(Detail::Combo(_))) {
+            a.clear();
+            a.insert("back".into());
+        }
+        a.insert(OfficeAction::DetailClose.to_target());
+    }
+}
+
+#[test]
+fn office_targets_round_trip() {
+    for action in [
+        OfficeAction::TabRaid,
+        OfficeAction::Side(4),
+        OfficeAction::Select(15),
+        OfficeAction::DeckFilter("all".into()),
+        OfficeAction::MapConfirm,
+    ] {
+        assert_eq!(OfficeAction::parse(&action.to_target()), Some(action));
+    }
+    for invalid in [
+        "office:hover:",
+        "office:side:-1",
+        "office:select:1:2",
+        "map:confirm:2",
+    ] {
+        assert_eq!(OfficeAction::parse(invalid), None);
+    }
+}

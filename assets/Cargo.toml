@@ -1,0 +1,20 @@
+[package]
+license.workspace = true
+repository.workspace = true
+description = "Asset tools and shared translation and profile formats for modern-aoi"
+publish = false
+name = "aoi-assets"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+unicode-width = "0.2"
+png = "0.17"
+encoding_rs = "0.8"
+image = { version = "0.24.9", default-features = false, features = ["png"] }
+crc32fast = "1.5"
+bytemuck = "1.25"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,81 @@
+id = "sounan"
+title = "DAISOUNAN"
+exe = "SounanDRM.exe"
+engine = "adm40"
+pack_name = "sounan"
+save_dir = "Sounan.sav"
+expected_assets = 6030
+default_backend = "gdi"
+
+[[editions]]
+name = "DRM"
+ags_dll = "AGS.dll"
+ags_timestamp = 0x49aca608
+ags_image_size = 0x3f000
+
+[adm]
+game = "sounan"
+
+[adm.engine]
+name = "AGS.dll"
+timestamp = 0x49aca608
+image_size = 0x3f000
+
+[adm.scenario]
+name = "SounanDRM.log"
+timestamp = 0x49ded2ea
+image_size = 0x95000
+
+[adm.library]
+name = "Agm.dll"
+timestamp = 0x48426a62
+image_size = 0x1e000
+
+[adm.ags]
+client = 0x2c444
+font = 0x2c19c
+text = 0x2c408
+message = 0x2c354
+image = 0x2c508
+cursor = 0x2c440
+run_site = 0x18857
+store = 0x19441
+compare = 0x193ea
+alloc = 0x2c00c
+free = 0x2c030
+strcmp = 0x2c054
+pair = 0x2c094
+movie = 0x2c144
+movie_site = 0xe357
+
+[adm.imports]
+open = 0x72124
+read = 0x72384
+seek = 0x72380
+close = 0x72360
+alloc = 0x72290
+free = 0x7227c
+copy = 0x72244
+cat = 0x72258
+get = 0x72234
+last = 0x7223c
+sprite = 0x72100
+token = 0x7226c
+strcpy = 0x72270
+
+[adm.sites]
+open = 0x5ae24
+header = 0x5ae4c
+records = 0x5af00
+payload = 0x5b014
+seek = 0x5afd4
+alloc = 0x5b001
+temporary = 0x5c43b
+copied = 0x5bc2f
+token = 0x623fb
+glyph = 0x62413
+glyph_alt = 0x622e5
+
+[adm.extra]
+image = 0x151c0
+bmp = 0x151c4

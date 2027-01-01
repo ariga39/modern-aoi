@@ -1,0 +1,22 @@
+id = "yuusyadl"
+title = "その古城に勇者砲あり！"
+exe = "yuusya.exe"
+engine = "acv_d3d9"
+pack_name = "yuusyadl"
+dialogue_scale = 118
+
+[script_vm]
+main_timestamp = 0x5e328032
+main_size_of_image = 0x000d1000
+dialogue_caller_rva = 0xdd14
+log_caller_rva = 0x151e
+vm_ptr_rva = 0xb64f8
+buf_offset = 0x34
+len_offset = 0x44
+pc_offset = 0x40
+
+[[editions]]
+name = "DL"
+ags_dll = "Ags5.dll"
+ags_sha256 = "64a0812f44136dd5bdc08d10e48e462a2069ada39182d21b36318cfa2c5f1839"
+acv_original_sha256 = "dd7c27bde30acb2ee068de672ca8b6593246fa5e4d488b5e39b8a5c13d9a3b4b"

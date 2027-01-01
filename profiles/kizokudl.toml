@@ -1,0 +1,22 @@
+id = "kizokudl"
+title = "領地貴族"
+exe = "kizokuDL.exe"
+engine = "acv_d3d9"
+pack_name = "kizokudl"
+dialogue_scale = 118
+
+[script_vm]
+main_timestamp = 0x59b8f1cc
+main_size_of_image = 0x0014e000
+dialogue_caller_rva = 0xf208
+log_caller_rva = 0x152e
+vm_ptr_rva = 0x1207f8
+buf_offset = 0x34
+len_offset = 0x44
+pc_offset = 0x40
+
+[[editions]]
+name = "DL"
+ags_dll = "Ags5.dll"
+ags_sha256 = "1c453783785ac5f09d3499ab6fae3b2c0af2d7e5f2309d38bf3b51425ac77ac2"
+acv_original_sha256 = "dd7c27bde30acb2ee068de672ca8b6593246fa5e4d488b5e39b8a5c13d9a3b4b"

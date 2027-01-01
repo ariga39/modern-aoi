@@ -1,0 +1,768 @@
+use super::{
+    Data,
+    bp_office::{B, BUILD, media},
+    bp_raid::{HAND, RESULTS},
+    campaign::RaidState,
+    flow::advance_campaign_week,
+    flow_office::card_chip_entry,
+    raid::{
+        adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
+        execute_play, move_room, retreat_raid, room_display_name, selected_power_and_combos,
+        settle_raid, start_raid, target_difficulty,
+    },
+    state::{KaitouState, Screen},
+};
+use aoi_core::{
+    adapter::Result,
+    blueprint::MediaId,
+    profile::{Profile, Progress},
+    session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
+};
+
+fn cutin_motion(data: &Data, name: &str) -> Option<(aoi_assets::spact::Script, u32)> {
+    let family = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let named = data.motion(B, name).or_else(|| data.motion(B, family));
+    let entry = format!("{name}.agf");
+    let matching = |script: &aoi_assets::spact::Script| {
+        script.tracks.iter().find_map(|(&id, lines)| {
+            lines
+                .iter()
+                .any(|line| {
+                    let mut words = line.split_ascii_whitespace();
+                    words.next() == Some("SP")
+                        && words.nth(1).is_some_and(|sp| {
+                            sp.eq_ignore_ascii_case(name) || sp.eq_ignore_ascii_case(&entry)
+                        })
+                })
+                .then_some(id)
+        })
+    };
+    if let Some(script) = named {
+        let id = matching(&script).or_else(|| script.tracks.keys().next().copied())?;
+        return Some((script, id));
+    }
+    data.motions_for(B, "")
+        .find_map(|script| matching(&script).map(|id| (script, id)))
+}
+
+pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<()> {
+    if st.screen == Screen::InfiltrationWnd {
+        let unit = data.motions_for("unit", "mu00").next();
+        st.ui.unit_motion.advance(
+            unit.as_ref()
+                .and_then(|script| script.tracks.keys().next().map(|&id| (script, id))),
+            n,
+        )?;
+    }
+    if n > 0
+        && st
+            .ui
+            .cutin
+            .as_deref()
+            .is_some_and(|name| name.starts_with("acc_c"))
+    {
+        st.ui.cutin = None;
+        st.ui.cutin_motion = Default::default();
+    }
+    if let Some(name) = &st.ui.cutin {
+        let motion = cutin_motion(data, name);
+        st.ui
+            .cutin_motion
+            .advance(motion.as_ref().map(|(script, id)| (script, *id)), n)?;
+        if motion.is_none() && st.ui.cutin_motion.elapsed() >= 60 {
+            st.ui.cutin = None;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_unit_commands_are_not_map_frames() {
+    let mut data = Data::default();
+    let script = aoi_assets::spact::script(
+        b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 2\nTL 1 1 1\nSP 0 LOAD @actor 0\nWAIT 2",
+    )
+    .unwrap();
+    data.motions.insert(("unit".into(), "actor".into()), script);
+    let mut st = KaitouState {
+        screen: Screen::InfiltrationWnd,
+        ..Default::default()
+    };
+    tick(&data, &mut st, 0).unwrap();
+    assert!(!st.ui.unit_motion.scripted);
+    assert!(st.ui.unit_motion.frame.is_none());
+}
+
+pub fn populate_projection(
+    data: &Data,
+    st: &KaitouState,
+    modal_open: bool,
+    translations: &aoi_core::text::Translations,
+    proj: &mut TitleProjection,
+) {
+    let zh = !translations.is_empty();
+    if st.screen == Screen::InfiltrationWnd
+        && let Some(name) = &st.ui.cutin
+        && (!st.ui.cutin_motion.scripted || st.ui.cutin_motion.frame.is_some())
+    {
+        proj.tracks.insert(
+            "cutin".into(),
+            media(B, st.ui.cutin_motion.frame.as_deref().unwrap_or(name)),
+        );
+    }
+    let avail = &mut proj.available_actions;
+    let values = &mut proj.values;
+    let lists = &mut proj.lists;
+    let t = &data.tables;
+    let c = &st.campaign;
+
+    if !modal_open {
+        match st.screen {
+            Screen::InfiltrationWnd => {
+                avail.insert("raid:retreat".into());
+                if let Some(r) = &c.raid {
+                    avail.insert("raid:toggle_map".into());
+                    avail.extend(
+                        [
+                            "raid:sort",
+                            "raid:sort_type",
+                            "office:treasures",
+                            "office:combos",
+                        ]
+                        .map(String::from),
+                    );
+                    if !r.selected_cards.is_empty() {
+                        avail.insert("raid:clear_sel".into());
+                    }
+                    if r.hand.len() > HAND {
+                        avail.insert("raid:hand_page".into());
+                    }
+                    if r.pending_retreat_or_move {
+                        if !adjacent_rooms(r, t).is_empty() {
+                            avail.insert("raid:move".into());
+                        }
+                        if default_move(r, t).is_some() {
+                            avail.insert("raid:execute".into());
+                        }
+                    } else {
+                        avail.insert("raid:select_card".into());
+                        if !r.selected_cards.is_empty() {
+                            avail.insert("raid:execute".into());
+                        }
+                    }
+                }
+                for i in 0..9 {
+                    if c.prepara_stock.get(i).copied().unwrap_or(0) > 0 {
+                        avail.insert(format!("raid:prep:{i}"));
+                    }
+                }
+            }
+            Screen::BuildResult => {
+                avail.insert("raid:finish".into());
+                if st.ui.result_page > 0 {
+                    avail.insert("raid:prev".into());
+                }
+                if st.ui.result_page.saturating_add(1).saturating_mul(RESULTS)
+                    < st.ui.result_items.len()
+                {
+                    avail.insert("raid:next".into());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    match st.screen {
+        Screen::InfiltrationWnd => {
+            if let Some(r) = &c.raid {
+                if let Some(w) = t.weeks.get(c.week) {
+                    values.insert("raid_year".into(), w.year.into());
+                    values.insert("raid_month".into(), format!("{:2}", w.month).into());
+                    values.insert("raid_week".into(), w.week_of_month.into());
+                }
+                for i in 0..5 {
+                    values.insert(format!("raid_prep_cell_{i}"), (i * 2).into());
+                }
+                let target = target_difficulty(c, r, t);
+                let (power, combos) = selected_power_and_combos(r, t);
+                let b = c.buildings.iter().find(|x| x.id == r.build_id);
+                let bdef = t.buildings.iter().find(|x| x.id == r.build_id);
+                let rooms = building_rooms(t, r.build_id);
+                let rm_name = current_room(r, t)
+                    .map(|rm| {
+                        room_display_name(
+                            rm,
+                            b.map(|x| x.info).unwrap_or(0),
+                            b.map(|x| x.info_max).unwrap_or(0),
+                        )
+                    })
+                    .unwrap_or_else(|| "脱出".into());
+                values.insert("room_name".into(), rm_name.clone().into());
+                let combo_str = if combos.triggered_names.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nコンボ: {}", combos.triggered_names.join("+"))
+                };
+                let info_txt = format!(
+                    "{}\n{}/{}: {}\n山札:{} 財宝:{}\n{}{}",
+                    bdef.map(|x| x.name.as_str()).unwrap_or("Target"),
+                    (r.room_index + 1).min(rooms.len()),
+                    rooms.len(),
+                    rm_name,
+                    r.deck.len(),
+                    r.collected_treasures.len(),
+                    r.last_outcome,
+                    combo_str
+                );
+                values.insert("raid_info".into(), info_txt.into());
+                values.insert(
+                    "raid_diff_text".into(),
+                    format!("戦力 {power} / 難度 {target}").into(),
+                );
+                let hand_items: Vec<ListItem> = r
+                    .hand
+                    .iter()
+                    .map(|dc| {
+                        let sel = r.selected_cards.contains(&dc.instance_id);
+                        ListItem {
+                            instance_id: dc.instance_id.clone(),
+                            template_id: "hand".into(),
+                            thumbnail: Some(card(data, "crd_a", dc.card_id)),
+                            label: format!("C{} P{}", dc.card_id, dc.power),
+                            enabled: !r.pending_retreat_or_move,
+                            selected: sel,
+                        }
+                    })
+                    .collect();
+                let start = st.ui.hand_page.min(r.hand.len().saturating_sub(1) / HAND) * HAND;
+                for i in 0..HAND {
+                    let key = format!("hand_{i}");
+                    let row = hand_items.get(start + i);
+                    proj.variants.insert(
+                        key.clone(),
+                        match row {
+                            None => "empty",
+                            Some(r) if r.selected => "selected",
+                            _ => "idle",
+                        }
+                        .into(),
+                    );
+                    if let Some(row) = row {
+                        let mut slot = row.clone();
+                        slot.instance_id = format!("slot_{}", row.instance_id);
+                        lists.insert(key.clone(), vec![slot]);
+                        values.insert(format!("hand_top_{i}"), r.hand[start + i].power.into());
+                        values.insert(key, r.hand[start + i].power.into());
+                    }
+                }
+                lists.insert("raid_hand".into(), hand_items);
+                if let Some(first_sel) = r.selected_cards.last() {
+                    values.insert("selected_item".into(), first_sel.clone().into());
+                } else {
+                    values.insert("selected_item".into(), "".into());
+                }
+                let v = &mut proj.variants;
+                let tracks = &mut proj.tracks;
+                let map = c.route_view_visible || r.pending_retreat_or_move;
+                v.insert("raid_view".into(), if map { "map" } else { "room" }.into());
+                v.insert("raid_floor".into(), format!("{}_{}", r.build_id, r.floor));
+                v.insert(
+                    "hand_overflow".into(),
+                    if r.hand.len() > HAND { "on" } else { "off" }.into(),
+                );
+                values.insert("raid:sort".into(), false.into());
+                values.insert("raid:sort_type".into(), false.into());
+                values.insert(
+                    "raid:clear_sel".into(),
+                    (!r.selected_cards.is_empty()).into(),
+                );
+                let rt = current_room(r, t)
+                    .and_then(|rm| t.room_types.iter().find(|x| x.id == rm.obstacle_id));
+                let affinity = rt.map_or(0, |d| d.stat_affinity.clamp(0, 11));
+                let bonus = (1..=5).contains(&affinity)
+                    && r.hand.iter().any(|card| {
+                        r.selected_cards.contains(&card.instance_id)
+                            && t.cards
+                                .iter()
+                                .any(|def| def.id == card.card_id && def.attr == affinity)
+                    });
+                values.insert("raid_attr_bonus_active".into(), bonus.into());
+                let category = rt.map_or(0, |def| (def.category_id - 1).max(0));
+                for (key, n) in [
+                    ("floor", r.floor),
+                    ("room", r.room_index as i32 + 1),
+                    ("alarm", r.alarms_triggered),
+                    ("deck", r.deck.len() as i32),
+                    ("discard", r.discard.len() as i32),
+                    ("treasures", r.collected_treasures.len() as i32),
+                    ("power", power),
+                    ("difficulty", target),
+                    ("raid_attr_icon", affinity),
+                    ("raid_attr_bonus_icon", affinity),
+                    ("raid_name", (r.build_id - 1).clamp(0, 24)),
+                    ("raid_vigil", b.map_or(0, |x| x.vigilance.clamp(0, 6))),
+                    (
+                        "raid_prep_bar",
+                        category.min(8) * 2 + i32::from(power >= target),
+                    ),
+                ] {
+                    values.insert(key.into(), n.into());
+                }
+                for (i, value) in [
+                    current_room(r, t).map_or(0, |room| room.base_diff.max(1)),
+                    rt.map_or(0, |def| def.diff_base),
+                    b.map_or(0, |s| s.vigilance),
+                    r.alarms_triggered,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    values.insert(format!("obstacle_{i}"), value.into());
+                }
+                for (k, stack) in [("deck_card", &r.deck), ("discard_card", &r.discard)] {
+                    if let Some(dc) = stack.last() {
+                        tracks.insert(k.into(), card(data, "crd_b", dc.card_id));
+                    }
+                }
+                let landmark = bdef.map_or(r.build_id, |x| x.sprite_id);
+                tracks.insert("landmark".into(), media(B, &format!("landm{landmark:02}x")));
+                for (i, id) in combos
+                    .triggered_ids
+                    .iter()
+                    .filter(|&&id| (1..=12).contains(&id))
+                    .enumerate()
+                {
+                    tracks.insert(format!("combo_{i}"), media(B, &format!("cdc_a{id:02}")));
+                }
+                project_rooms(data, r, map, &st.ui.unit_motion, proj);
+            }
+        }
+        Screen::BuildResult => {
+            proj.variants
+                .insert("outcome".into(), st.ui.outcome.clamp(1, 4).to_string());
+            let ui = &st.ui;
+            let exhausted = ui.result_last_outcome == "Deck exhausted - arrested!";
+            let status = match (ui.outcome, zh) {
+                (1, true) if exhausted => "手牌和牌库耗尽，被捕，行动失败。",
+                (1, false) if exhausted => "手札と山札が尽きて逮捕。潜入失敗。",
+                (1, true) => "被警卫捕获，行动失败。",
+                (1, false) => "警備に捕まり、潜入失敗。",
+                (2, true) => "主动撤退，安全脱出。",
+                (2, false) => "撤退し、無事に脱出。",
+                (4, true) => "成功脱出。",
+                (4, false) => "脱出成功。",
+                (_, true) => "未突破房间，行动结束。",
+                (_, false) => "部屋を突破できず潜入終了。",
+            };
+            let rooms = ui.result_room_clears;
+            let treasures = ui.result_items.len();
+            let mut changes = if zh {
+                format!("{status}\n突破 {rooms} 间，获得 {treasures} 件财宝。")
+            } else {
+                format!("{status}\n突破 {rooms} 室、財宝 {treasures} 件獲得。")
+            };
+            if ui.vigilance_raised {
+                changes.push_str(if zh {
+                    "警戒度上升。"
+                } else {
+                    "警戒度上昇。"
+                });
+            }
+            if !exhausted && !ui.result_last_outcome.is_empty() && ui.outcome != 2 {
+                changes.push_str(if zh {
+                    "\n最后判定："
+                } else {
+                    "\n最終判定："
+                });
+                changes.push_str(&ui.result_last_outcome);
+            }
+            values.insert("result_changes".into(), changes.into());
+            for (i, gain) in ui.result_xp_gains.iter().enumerate() {
+                let name = t.stat_label(i).map_or_else(
+                    || format!("Stat {}", i + 1),
+                    |name| translations.label("status.obj", name).to_owned(),
+                );
+                values.insert(format!("result_xp_name_{i}"), name.into());
+                let key = format!("result_xp_vis_{i}");
+                proj.variants.insert(key.clone(), "on".into());
+                values.insert(key, true.into());
+                let level = c.levels.get(i + 10).copied().unwrap_or_default();
+                let next = t
+                    .stats
+                    .get(i + 10)
+                    .and_then(|stat| stat.cost.get(level + 1))
+                    .copied()
+                    .unwrap_or(0);
+                for (field, value) in [
+                    ("level", format!("{level:2}")),
+                    ("gain", format!("{gain:3}")),
+                    ("current", format!("{:2}", 0)),
+                    ("next", format!("{next:3}")),
+                ] {
+                    values.insert(format!("result_xp_{field}_{i}"), value.into());
+                }
+            }
+            for i in 0..RESULTS {
+                let key = format!("result_{i}");
+                let tr = st
+                    .ui
+                    .result_items
+                    .get(st.ui.result_page.saturating_mul(RESULTS).saturating_add(i))
+                    .and_then(|id| t.treasures.iter().find(|x| x.id == *id));
+                proj.variants
+                    .insert(key.clone(), if tr.is_some() { "on" } else { "off" }.into());
+                if let Some(tr) = tr {
+                    values.insert(format!("treasure_{i}"), tr.name.clone().into());
+                    values.insert(key.clone(), tr.points.into());
+                    let thumb = media(BUILD, &format!("tre_a{:03}", tr.id));
+                    proj.tracks.insert(key, thumb);
+                }
+            }
+            let labels = if zh {
+                [
+                    "活动获得P",
+                    "动作连击",
+                    "结果连击",
+                    "财宝P合计",
+                    "财宝连击",
+                    "合计",
+                ]
+            } else {
+                [
+                    "活動中獲得Ｐ",
+                    "アクションコンボ",
+                    "結果コンボ",
+                    "財宝Ｐ合計",
+                    "財宝コンボ",
+                    "合計",
+                ]
+            };
+            for (i, label) in labels.into_iter().enumerate() {
+                values.insert(format!("label_{i}"), label.into());
+                values.insert(
+                    format!("points_str_{i}"),
+                    format!("{:6}", st.ui.result_points[i]).into(),
+                );
+                values.insert(format!("points_{i}"), st.ui.result_points[i].into());
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn card(data: &Data, prefix: &str, id: i32) -> MediaId {
+    let entry = data.tables.cards.iter().find(|d| d.id == id).map_or_else(
+        || card_chip_entry(prefix, id),
+        |d| format!("{prefix}{:02}.agf", d.sprite_idx),
+    );
+    if !data.assets.is_empty() && !data.assets.contains(&(B.into(), entry.clone())) {
+        return media(B, &format!("{prefix}50"));
+    }
+    MediaId {
+        archive: B.into(),
+        entry,
+    }
+}
+
+fn project_rooms(
+    data: &Data,
+    r: &RaidState,
+    map: bool,
+    unit: &super::state::SpActPlayer,
+    proj: &mut TitleProjection,
+) {
+    let t = &data.tables;
+    let tracks = &mut proj.tracks;
+    if !map {
+        tracks.insert("interior".into(), media(B, "landbg00"));
+        if let Some(room) = current_room(r, t) {
+            let base = format!("m{:03}", room.sprite_id);
+            for (key, name) in [
+                ("obstacle", format!("{base}s{:02}", room.obstacle_id)),
+                ("interior", base),
+            ] {
+                let m = media(BUILD, &name);
+                if data.assets.contains(&(m.archive.clone(), m.entry.clone())) {
+                    tracks.insert(key.into(), m);
+                }
+            }
+        }
+        return;
+    }
+    let adjacent = adjacent_rooms(r, t);
+    for room in t
+        .rooms
+        .iter()
+        .filter(|rm| rm.build_id == r.build_id && rm.floor == r.floor)
+    {
+        let id = room.id;
+        let movable = r.pending_retreat_or_move && adjacent.iter().any(|rm| rm.id == id);
+        proj.variants.insert(
+            format!("tile_{id}"),
+            if movable { "move" } else { "static" }.into(),
+        );
+        if movable {
+            let mut row = ListItem::new(format!("room_{id}"), "room", &room.name_known);
+            row.thumbnail = Some(media(BUILD, &format!("rmap{:03}", room.sprite_id)));
+            proj.lists.insert(format!("move_{id}"), vec![row]);
+        }
+        let icon = if id == r.current_room_id {
+            if !unit.scripted || unit.frame.is_some() {
+                let name = unit
+                    .frame
+                    .as_deref()
+                    .or_else(|| {
+                        data.assets.iter().find_map(|(a, n)| {
+                            (a == "unit" && n.starts_with("mu") && n.len() == 10)
+                                .then(|| n.strip_suffix(".agf"))
+                                .flatten()
+                        })
+                    })
+                    .unwrap_or("mu0000");
+                tracks.insert(format!("unit_{id}"), media("unit", name));
+            }
+            0
+        } else if r.cleared_rooms.contains(&id) {
+            1
+        } else if !room.guard_name.is_empty() && room.guard_name != "*" {
+            3
+        } else if !room.special.is_empty() && room.special != "*" {
+            if matches!(room.special.as_str(), "stairs" | "exit") {
+                4
+            } else {
+                2
+            }
+        } else {
+            room.obstacle_id.clamp(5, 7)
+        };
+        tracks.insert(
+            format!("marker_{id}"),
+            media(BUILD, &format!("icon{icon:02}")),
+        );
+    }
+}
+
+fn finish_raid(st: &mut KaitouState, t: &super::tables::Tables, outcome: u8) {
+    let ui = &mut st.ui;
+    let raid = st.campaign.raid.as_ref().unwrap();
+    ui.result_items = raid.collected_treasures.clone();
+    ui.result_last_outcome = raid.last_outcome.clone();
+    ui.result_room_clears = raid.room_clears;
+    ui.result_xp_gains = [0; 5];
+    for card in raid.played_history.iter().flat_map(|turn| &turn.cards) {
+        if let Some(def) = t.cards.iter().find(|def| def.id == card.card_id)
+            && (1..=5).contains(&def.attr)
+        {
+            let gain = &mut ui.result_xp_gains[def.attr as usize - 1];
+            *gain = (*gain + 1).min(999);
+        }
+    }
+    ui.result_page = 0;
+    ui.outcome = outcome;
+    ui.cutin = None;
+    ui.cutin_motion = Default::default();
+    let res = settle_raid(&mut st.campaign, t);
+    let action = if res.arrested { 0 } else { ui.action_points };
+    ui.result_points = [
+        res.room_points - action,
+        action,
+        res.res_combo_points,
+        res.treasure_points,
+        res.trea_combo_points,
+        res.total_points,
+    ];
+    st.reset_nav(Screen::BuildResult);
+}
+
+pub fn apply_action(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    profile: &mut Profile,
+    a: &SemanticAction,
+) -> Result<Option<Vec<AudioCmd>>> {
+    let t = &data.tables;
+    let mut audio = Vec::new();
+    if a.target.starts_with("raid:") {
+        st.ui.cutin = None;
+        st.ui.cutin_motion = Default::default();
+    }
+    match a.target.as_str() {
+        "office:treasures" | "office:combos" => {
+            st.office.page = 0;
+            st.office.detail = None;
+            st.push_screen(if a.target == "office:treasures" {
+                Screen::TreasureList
+            } else {
+                Screen::ComboList
+            });
+        }
+        "raid:sort" | "raid:sort_type" => {
+            let r = st.campaign.raid.as_mut().ok_or("not in raid")?;
+            r.hand.sort_by_cached_key(|card| {
+                let def = t.cards.iter().find(|d| d.id == card.card_id);
+                let (first, second) = if a.target == "raid:sort" {
+                    (def.map_or(0, |d| d.owner), 0)
+                } else {
+                    def.map_or((0, 0), |d| (d.skill_flag, d.attr))
+                };
+                (first, second, card.card_id, card.instance_id.clone())
+            });
+        }
+        "raid:toggle_map" => st.campaign.route_view_visible = !st.campaign.route_view_visible,
+        "raid:clear_sel" => {
+            st.campaign
+                .raid
+                .as_mut()
+                .ok_or("not in raid")?
+                .selected_cards
+                .clear();
+        }
+        "raid:hand_page" => {
+            let pages = st
+                .campaign
+                .raid
+                .as_ref()
+                .ok_or("not in raid")?
+                .hand
+                .len()
+                .div_ceil(HAND);
+            st.ui.hand_page = st.ui.hand_page.saturating_add(1) % pages.max(1);
+        }
+        "raid:prev" => st.ui.result_page = st.ui.result_page.saturating_sub(1),
+        "raid:next" => st.ui.result_page += 1,
+        "raid:launch" => {
+            st.ui.action_points = 0;
+            st.campaign.route_view_visible = true;
+            st.ui.vigilance_raised = false;
+            st.ui.hand_page = 0;
+            let bid: i32 = a
+                .item_id
+                .as_deref()
+                .and_then(|s| s.strip_prefix("bld_"))
+                .and_then(|n| n.parse().ok())
+                .ok_or("missing building id")?;
+            start_raid(&mut st.campaign, t, bid, &mut p.vm.rng)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            st.reset_nav(Screen::InfiltrationWnd);
+            st.ui.unit_motion = Default::default();
+            tick(data, st, 0)?;
+            st.feedback = format!("raid_started:{bid}");
+        }
+        "raid:move" => {
+            let id = a
+                .item_id
+                .as_deref()
+                .and_then(|x| x.strip_prefix("room_"))
+                .ok_or("missing room id")?
+                .parse()?;
+            move_room(st.campaign.raid.as_mut().ok_or("not in raid")?, t, id)?;
+        }
+        "raid:select_card" => {
+            let raw = a.item_id.as_deref().ok_or("missing hand card")?;
+            let iid = raw.strip_prefix("slot_").unwrap_or(raw).to_owned();
+            let r = st.campaign.raid.as_mut().ok_or("not in raid")?;
+            if r.pending_retreat_or_move || !r.hand.iter().any(|x| x.instance_id == iid) {
+                return Err("invalid card selection".into());
+            }
+            let previous = selected_power_and_combos(r, t).1.triggered_ids;
+            if let Some(pos) = r.selected_cards.iter().position(|x| x == &iid) {
+                r.selected_cards.remove(pos);
+            } else {
+                r.selected_cards.push(iid);
+            }
+            st.ui.cutin = selected_power_and_combos(r, t)
+                .1
+                .triggered_ids
+                .into_iter()
+                .find(|id| (1..=12).contains(id) && !previous.contains(id))
+                .map(|id| format!("acc_c{id:02}"));
+            tick(data, st, 0)?;
+        }
+        p_act if p_act.starts_with("raid:prep:") => {
+            let idx: usize = p_act["raid:prep:".len()..].parse()?;
+            let msg = apply_prepara_charge(&mut st.campaign, idx, &mut p.vm.rng)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            st.feedback = msg;
+        }
+        "raid:execute" => {
+            if let Some(r) = &mut st.campaign.raid
+                && r.pending_retreat_or_move
+            {
+                let id = default_move(r, t).ok_or("no route")?;
+                move_room(r, t, id)?;
+                return Ok(Some(audio));
+            }
+            let before = st.campaign.raid.as_ref().ok_or("not in raid")?;
+            let room = current_room(before, t).ok_or("invalid room")?;
+            let obstacle = t
+                .room_types
+                .iter()
+                .find(|d| d.id == room.obstacle_id)
+                .or_else(|| {
+                    t.room_types
+                        .iter()
+                        .find(|d| !room.obstacle_name.is_empty() && d.name == room.obstacle_name)
+                });
+            let guard = t
+                .room_types
+                .iter()
+                .find(|d| !room.guard_name.is_empty() && d.name == room.guard_name);
+            let bonus = selected_power_and_combos(before, t).1.point_bonus;
+            let building = st
+                .campaign
+                .buildings
+                .iter()
+                .position(|b| b.id == before.build_id);
+            let vigilance = building.map(|i| (i, st.campaign.buildings[i].vigilance));
+            let finished = execute_play(&mut st.campaign, t, &mut p.vm.rng)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            st.ui.hand_page = 0;
+            st.ui.vigilance_raised |=
+                vigilance.is_some_and(|(i, old)| st.campaign.buildings[i].vigilance > old);
+            let raid = st.campaign.raid.as_ref().ok_or("not in raid")?;
+            if let Some(turn) = raid
+                .played_history
+                .last()
+                .filter(|turn| turn.success && !turn.combos.is_empty())
+            {
+                // A guard can replace the previewed obstacle during execution.
+                st.ui.action_points += match (obstacle, guard) {
+                    (Some(base), Some(g))
+                        if base.category_id == g.category_id && base.points != g.points =>
+                    {
+                        bonus
+                    }
+                    (_, Some(g)) if turn.category_id == g.category_id => turn.points - g.points,
+                    _ => turn.points - obstacle.map_or(50, |d| d.points),
+                };
+            }
+            if finished {
+                let outcome = if raid.arrested {
+                    1
+                } else if raid.room_clears == 0 {
+                    3
+                } else {
+                    4
+                };
+                finish_raid(st, t, outcome);
+            }
+        }
+        "raid:retreat" => {
+            retreat_raid(&mut st.campaign)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            finish_raid(st, t, 2);
+        }
+        "raid:finish" => {
+            audio = advance_campaign_week(data, st, p, profile)?;
+        }
+        _ => return Ok(None),
+    }
+    if let Some(raid) = &st.campaign.raid {
+        st.ui.hand_page = st
+            .ui
+            .hand_page
+            .min(raid.hand.len().saturating_sub(1) / HAND);
+    }
+    Ok(Some(audio))
+}

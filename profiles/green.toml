@@ -1,0 +1,68 @@
+id = "green"
+title = "グリンスヴァールの森の中"
+exe = "greenDL.exe"
+engine = "adm41"
+pack_name = "green"
+save_dir = "Green.sav"
+expected_assets = 3226
+default_backend = "d3d11"
+
+[[editions]]
+name = "DL"
+ags_dll = "AGS.dll"
+ags_timestamp = 0x447ada64
+ags_image_size = 0x39000
+
+[adm]
+game = "green"
+
+[adm.engine]
+name = "AGS.dll"
+timestamp = 0x447ada64
+image_size = 0x39000
+
+[adm.scenario]
+name = "greenDL.log"
+timestamp = 0x44af0ed4
+image_size = 0x4f000
+
+[adm.ags]
+client = 0x283e4
+font = 0x2817c
+text = 0x28168
+message = 0x2839c
+image = 0x2848c
+cursor = 0x283e8
+run_site = 0x1b402
+store = 0x1a9f3
+compare = 0x1a8f0
+alloc = 0x2803c
+free = 0x28054
+strcmp = 0x28084
+probe_text = 0x1a7bb
+
+[adm.imports]
+open = 0x3d0dc
+read = 0x3d33c
+seek = 0x3d334
+close = 0x3d338
+alloc = 0x3d2a8
+free = 0x3d240
+copy = 0x3d2d0
+cat = 0x3d2c0
+get = 0x3d2e8
+last = 0x3d2cc
+sprite = 0x3d0b0
+token = 0x3d27c
+
+[adm.sites]
+open = 0x23f3
+header = 0x2419
+records = 0x245b
+payload = 0x25a2
+seek = 0x24bb
+alloc = 0x2581
+copy = 0x5938
+append = 0x5a7e
+token = 0x7404
+glyph = 0x7423

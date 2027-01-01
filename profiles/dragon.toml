@@ -1,0 +1,94 @@
+id = "dragon"
+title = "巣作りドラゴン"
+exe = "DragonDL.exe"
+engine = "adm41"
+pack_name = "dragon"
+save_dir = "dragon.sav"
+expected_assets = 1952
+default_backend = "d3d11"
+
+[[editions]]
+name = "DL"
+ags_dll = "AGS.dll"
+ags_timestamp = 0x40f8a397
+ags_image_size = 0x33000
+
+[adm]
+game = "dragon"
+
+[adm.engine]
+name = "AGS.dll"
+timestamp = 0x40f8a397
+image_size = 0x33000
+
+[adm.scenario]
+name = "Dragon.bin"
+timestamp = 0x40c442be
+image_size = 0x50000
+
+[adm.library]
+name = "AoiLib.dll"
+timestamp = 0x40de47fa
+image_size = 0x1f000
+
+[adm.ags]
+client = 0x23308
+font = 0x23158
+text = 0x23164
+message = 0x23350
+image = 0x23444
+draw = 0x16f54
+run = 0x16b14
+sprite = 0xe6b2
+render_error = 0xb361
+aoi_message = 0x2306c
+probe_text = 0x16982
+play = 0xb1f5
+stop = 0xb13d
+
+[adm.imports]
+open = 0x42128
+read = 0x422fc
+seek = 0x422f8
+close = 0x42300
+alloc = 0x422b0
+free = 0x422bc
+copy = 0x42284
+cat = 0x42274
+get = 0x4226c
+last = 0x42288
+strncpy = 0x422c0
+sprite = 0x420d0
+message = 0x42400
+
+[adm.sites]
+open = 0x24fa
+header = 0x2520
+records = 0x2562
+payload = 0x26a9
+seek = 0x25c2
+alloc = 0x2688
+loaded = 0x2940
+copy = 0x5d77
+append = 0x5dd3
+append_alt = 0x5ebd
+split = 0x8b8c
+
+[adm.extra]
+message = 0x13188
+
+[[adm.buttons]]
+filename = "170x90-0e2b15c0.png"
+label = "巣作り"
+
+[[adm.buttons]]
+filename = "170x90-8120e777.png"
+label = "部下召喚"
+
+[[adm.buttons]]
+filename = "170x90-0650f74c.png"
+label = "街攻撃"
+
+[[adm.buttons]]
+filename = "170x90-023feb71.png"
+label = "休憩"

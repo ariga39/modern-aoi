@@ -1,0 +1,22 @@
+id = "majoudl"
+title = "その大樹は魔界を喰らう！"
+exe = "MajouDL.exe"
+engine = "acv_d3d9"
+pack_name = "majoudl"
+dialogue_scale = 118
+
+[script_vm]
+main_timestamp = 0x5b17a536
+main_size_of_image = 0x00125000
+dialogue_caller_rva = 0xf4f4
+log_caller_rva = 0x152e
+vm_ptr_rva = 0xfa978
+buf_offset = 0x34
+len_offset = 0x44
+pc_offset = 0x40
+
+[[editions]]
+name = "DL"
+ags_dll = "Ags5.dll"
+ags_sha256 = "7bff74691819873788bf3592ea0725955396ad5b02d2f1da7fd453894f5f5440"
+acv_original_sha256 = "dd7c27bde30acb2ee068de672ca8b6593246fa5e4d488b5e39b8a5c13d9a3b4b"

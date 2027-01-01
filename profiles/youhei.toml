@@ -1,0 +1,22 @@
+id = "youhei"
+title = "門を守るお仕事"
+exe = "YouheiDMM.exe"
+engine = "acv_d3d9"
+pack_name = "youhei"
+dialogue_scale = 118
+
+[script_vm]
+main_timestamp = 0x5078096d
+main_size_of_image = 0x000ad000
+dialogue_caller_rva = 0x11d17
+log_caller_rva = 0x6bd0
+vm_ptr_rva = 0x816dc
+buf_offset = 0x34
+len_offset = 0x44
+pc_offset = 0x40
+
+[[editions]]
+name = "DMM"
+ags_dll = "Ags4.dll"
+ags_sha256 = "d204d9a3eaa2a5abffc0fb6750824dec7af5b4fdefb81707da448a198db88adf"
+acv_original_sha256 = "569b6e3fdb445d45d7e3bf420bc85c3a5b8960842cac02db45e678c928bc89a2"

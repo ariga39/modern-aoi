@@ -1,0 +1,13 @@
+[package]
+license.workspace = true
+repository.workspace = true
+description = "Windows test harness for graphics and text proxies"
+publish = false
+name = "probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aoi-assets = { path = "../assets" }
+windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops","Win32_Security"] }
+encoding_rs = "0.8"

@@ -1,0 +1,29 @@
+id = "onsendmm"
+title = "雪鬼屋温泉記"
+exe = "OnsenDMM.exe"
+engine = "acv_d3d9"
+pack_name = "onsen"
+dialogue_scale = 118
+
+[script_vm]
+main_timestamp = 0x4e13f084
+main_size_of_image = 0x000a5000
+dialogue_caller_rva = 0x154fb
+log_caller_rva = 0xac30
+vm_ptr_rva = 0x69a50
+buf_offset = 0x34
+len_offset = 0x44
+pc_offset = 0x40
+
+[[editions]]
+name = "DMM"
+ags_dll = "Ags4.dll"
+ags_sha256 = "4d24cf57a8a800c258b0e5078430978356a5c2d1674b76278edfa4c8b6a22087"
+acv_original_sha256 = "41b38d51bb25823ab181976190290f396596d28c47bb2afa15486489a4cbaf14"
+certified_files = [
+    { name = "Aoi4.dll", sha256 = "a2edf8990994ea78a6ff385b50f9a410f3a41eb5212776de6c8ccd2be9476cda" },
+    { name = "AoiCmp4.dll", sha256 = "76e60e552e732a2bb9cdc69de465f80d6f660a26d2ce19a917e6d7918184109a" },
+    { name = "OnsenDMM.exe", sha256 = "a53be80a97e856aa22d14039327fa2e33dcedba398566ac700842bdc60e00d18" },
+    { name = "pgsv.dll", sha256 = "253069787ae2c2507b933ef34902b408341007d39c7a1967bd87a5b9be321db5" },
+    { name = "PgsvTd.dll", sha256 = "cdc8147641152722666fcb14cf7a65b26ae037376d7dbba469ee28c68f42f5ef" },
+]

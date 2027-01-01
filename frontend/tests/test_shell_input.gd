@@ -1,0 +1,124 @@
+extends SceneTree
+
+# Pass the synthetic fixture directory and a temporary profile directory after --.
+const Main: PackedScene = preload("res://titles/kaitou/main.tscn")
+const Shell = preload("res://common/AoiViewportShell.gd")
+var failed: bool = false
+
+func _initialize() -> void:
+	_run.call_deferred()
+	if create_timer(15).timeout.connect(func() -> void: quit(2)) != OK:
+		quit(2)
+
+func _check(ok: Variant, message: String) -> void:
+	if ok != true:
+		failed = true
+		push_error(message)
+
+func _click(button: MouseButton, at: Vector2 = Vector2(20, 20)) -> void:
+	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	motion.position = at
+	root.push_input(motion, true)
+	for down: bool in [true, false]:
+		var event: InputEventMouseButton = InputEventMouseButton.new()
+		event.button_index = button
+		event.position = at
+		event.pressed = down
+		root.push_input(event, true)
+
+func _key(code: Key, down: bool = true) -> void:
+	var event: InputEventKey = InputEventKey.new()
+	event.keycode = code
+	event.pressed = down
+	root.push_input(event, true)
+
+func _run() -> void:
+	if OS.get_cmdline_user_args().size() < 2:
+		push_error("Expected synthetic fixture and temporary profile directories")
+		quit(1)
+		return
+	var shell: Shell = Main.instantiate() as Shell
+	_check(shell.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Scene blocks clicks")
+	shell.title_id = "synthetic"
+	shell.confirm_actions = ["open"]
+	shell.cancel_actions = ["cancel", "reorder"]
+	root.add_child(shell)
+	var loader: BlueprintLoader = shell.loader
+	if loader == null:
+		shell.free()
+		quit(1)
+		return
+	while loader.pending > 0:
+		await process_frame
+	await process_frame
+	_check(loader.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Loader blocks clicks")
+	_check(not shell.debug_overlay.visible, "Overlay starts visible")
+	_key(KEY_F3)
+	_check(shell.debug_overlay.visible, "F3 did not show overlay")
+	_key(KEY_F3)
+	_check(not shell.debug_overlay.visible, "F3 did not hide overlay")
+	_click(MOUSE_BUTTON_RIGHT)
+	_check(loader.last_event.get("target") == "reorder", "Canvas cancel missed")
+	_click(MOUSE_BUTTON_LEFT)
+	_check(loader.view["modal"] == "editor", "Canvas confirm missed")
+	var revision: Variant = loader.view["screen_rev"]
+	_click(MOUSE_BUTTON_LEFT)
+	_check(loader.view["screen_rev"] == revision, "Modal leaked a click")
+	_click(MOUSE_BUTTON_RIGHT)
+	_check(loader.view["modal"] == null and loader.last_event.get("target") == "cancel", "Modal cancel missed")
+
+	var box: AoiTextBox = AoiTextBox.new()
+	box.name = "dialogue"
+	loader.blueprint["roles"] = {"dialogue_box": box.name}
+	box.text = "ABCDE"
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	loader.add_child(box)
+	box.start_reveal(2.0)
+	_check(box.is_revealing() and box.visible_characters == 1, "Reveal start")
+	box.step_reveal(0.5)
+	_check(box.visible_characters == 2, "Reveal cadence")
+	box.step_reveal(1.5)
+	_check(not box.is_revealing() and box.visible_characters == -1, "Reveal finish")
+	box.start_reveal(0.0)
+	_check(not box.is_revealing() and box.visible_characters == -1, "Instant reveal")
+	var values: Dictionary = loader.view["values"]
+	values["text_speed_cps"] = 2.0
+	values["line_id"] = "sample"
+	values["key_bindings"] = [null, null, null, null, null, null, null, null, "KeyZ"]
+	loader.render(loader.view)
+	_check(box.is_revealing(), "Line did not start reveal")
+	_click(MOUSE_BUTTON_LEFT)
+	_check(not box.is_revealing() and box.visible_characters == -1 and loader.view["modal"] == null, "Reveal-first click")
+	box.start_reveal(2.0)
+	_key(KEY_SPACE)
+	_check(not box.is_revealing() and loader.view["modal"] == null, "Reveal-first key")
+	for code: Key in [KEY_Z, KEY_CTRL]:
+		_key(code)
+		_check(shell.skip_held, "Skip press")
+		_key(code, false)
+		_check(not shell.skip_held, "Skip release")
+	_click(MOUSE_BUTTON_LEFT, Vector2(140, 630))
+	_check(loader.last_event.get("target") == "play" and loader.audio.is_channel_playing("voice"), "Button click")
+	values = loader.view["values"]
+	values["inactive_audio_db"] = -80.0
+	values["auto_voice_wait"] = true
+	values["auto_mode"] = true
+	shell.notification(MainLoop.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	var player: AudioStreamPlayer = loader.audio.get_child(0) as AudioStreamPlayer
+	_check(player.volume_db <= -80.0, "Voice mute")
+	shell.notification(MainLoop.NOTIFICATION_APPLICATION_FOCUS_IN)
+	_check(player.volume_db > -80.0, "Voice restore")
+	revision = loader.view["screen_rev"]
+	shell._process(0.1)
+	_check(loader.view["screen_rev"] == revision, "Auto advanced during voice")
+	loader.audio.stop_channel("voice")
+	_check(not loader.audio.is_channel_playing("voice"), "Voice stop")
+	shell._process(0.02)
+	_check(loader.last_event.get("target") == "tick" and loader.last_event.get("value") == 1, "Auto did not resume cleanly")
+	while loader.pending > 0:
+		await process_frame
+	shell.free()
+	await create_timer(0.15).timeout
+	if not failed:
+		print("SHELL INPUT PASS")
+	quit(1 if failed else 0)

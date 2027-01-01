@@ -1,0 +1,28 @@
+[package]
+license.workspace = true
+repository.workspace = true
+description = "Direct3D 9 proxy for ACV rendering and localization"
+publish = false
+name="acv"
+version="0.1.0"
+edition="2024"
+
+[lib]
+name="acv_d3d92"
+crate-type=["cdylib"]
+
+[dependencies]
+windows = { workspace = true, features = ["Win32_Media_Audio_DirectSound", "Win32_Devices_HumanInterfaceDevice", "Win32_Graphics_Direct3D9", "Win32_Graphics_Gdi", "Win32_Foundation"] }
+windows-numerics = {version="0.3.1",default-features=false}
+serde = {version="1",features=["derive"]}
+toml = "0.8"
+aoi-assets={path="../assets"}
+crc32fast="1"
+sha2="0.11"
+windows-sys={workspace=true,features=["Win32_Security","Win32_System_WindowsProgramming","Win32_UI_Input_KeyboardAndMouse","Win32_System_Diagnostics_Debug","Win32_System_Threading","Win32_System_ProcessStatus","Win32_Storage_FileSystem"]}
+object={version="0.40",default-features=false,features=["read_core","pe","std"]}
+lru = { version = "0.16.3", default-features = false }
+
+[dev-dependencies]
+tempfile="3"
+image={version="0.24.9",default-features=false,features=["png"]}

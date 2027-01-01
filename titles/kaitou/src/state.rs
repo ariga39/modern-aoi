@@ -1,0 +1,398 @@
+use super::{campaign::CampaignState, tables::Tables};
+use aoi_core::{adapter::Result, profile::Progress};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TitleGlobal {
+    pub ng_plus_carryover: i32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct TitleSettings {
+    pub window_alpha: u8,
+    pub effect_on: bool,
+    pub frame_keep: bool,
+    pub click_all: bool,
+    pub auto_voice_wait: bool,
+    pub right_click_hide: bool,
+    pub cursor_hide: u8,
+    pub auto_mouse: bool,
+    pub confirm_level: u8,
+    pub popup_speed: u8,
+    pub inactive_audio: u8,
+    pub page_voice_keep: bool,
+    pub game_speed: u8,
+    pub act_fast: bool,
+}
+
+impl Default for TitleSettings {
+    fn default() -> Self {
+        Self {
+            window_alpha: 2,
+            effect_on: true,
+            frame_keep: true,
+            click_all: true,
+            auto_voice_wait: true,
+            right_click_hide: true,
+            cursor_hide: 4,
+            auto_mouse: false,
+            confirm_level: 0,
+            popup_speed: 2,
+            inactive_audio: 0,
+            page_voice_keep: false,
+            game_speed: 0,
+            act_fast: false,
+        }
+    }
+}
+
+pub(super) fn extension<'a, T: Default + Deserialize<'a>>(
+    value: &'a Value,
+) -> serde_json::Result<T> {
+    Option::<T>::deserialize(value).map(Option::unwrap_or_default)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Screen {
+    Logo,
+    #[default]
+    Title,
+    MessageWnd,
+    BackLogWnd,
+    SaveLoadWnd,
+    OptionWnd,
+    KeyConfig,
+    CalendarTransition,
+    OfficeWnd,
+    OfficeGatherMap,
+    OfficeMapView,
+    PreparaWnd,
+    CardCtrl,
+    StatusGrowth,
+    RankingWnd,
+    TreasureList,
+    ComboList,
+    InfiltrationWnd,
+    BuildResult,
+    ExtraMain,
+    ExtraCg,
+    ExtraEvnt,
+    ExtraSound,
+    ExtraHint,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModalState {
+    #[default]
+    None,
+    Confirm {
+        message: String,
+        action: String,
+    },
+    SaveNoteInput {
+        slot: u8,
+        #[serde(default)]
+        has_existing: bool,
+    },
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OfficeState {
+    pub selected: Option<i32>,
+    pub growth_stat: usize,
+    pub card: Option<String>,
+    pub floor: usize,
+    pub view_only: bool,
+    pub raid: bool,
+    pub browse: bool,
+    pub sidebar: usize,
+    pub rivals: bool,
+    pub reverse: bool,
+    pub page: usize,
+    pub treasure_tab: usize,
+    pub detail: Option<Detail>,
+    pub deck_before: Option<Vec<super::campaign::DeckCard>>,
+    pub growth_before: Option<(Vec<usize>, i32)>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Detail {
+    Card(i32),
+    Treasure(i32),
+    Combo(usize),
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenState {
+    #[serde(default)]
+    pub title_hover: Option<u8>,
+    pub option_other: bool,
+    pub event_b: bool,
+    pub sound_paused: bool,
+    pub key_tab: usize,
+    pub applied_key_tab: usize,
+    pub key_row: Option<usize>,
+    pub bindings: [[Option<String>; 10]; 3],
+    pub draft: [[Option<String>; 10]; 3],
+    #[serde(default)]
+    pub result_xp_gains: [i32; 5],
+    pub result_room_clears: i32,
+    pub result_last_outcome: String,
+    pub vigilance_raised: bool,
+    pub result_points: [i32; 6],
+    pub action_points: i32,
+    pub result_items: Vec<i32>,
+    pub result_page: usize,
+    pub outcome: u8,
+    pub hand_page: usize,
+    pub cutin: Option<String>,
+    pub unit_motion: SpActPlayer,
+    pub cutin_motion: SpActPlayer,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct SpActPlayer {
+    pub scripted: bool,
+    ticks: u32,
+    pub frame: Option<String>,
+}
+
+impl SpActPlayer {
+    // Timeline borrows the mounted script. Rebuild the cursor from saved logical time.
+    pub fn advance(
+        &mut self,
+        motion: Option<(&aoi_assets::spact::Script, u32)>,
+        n: u32,
+    ) -> Result<()> {
+        use aoi_core::spact_rt::{Tick, Timeline};
+        self.ticks = self.ticks.saturating_add(n);
+        self.scripted = motion.is_some();
+        self.frame = None;
+        let Some((script, track)) = motion else {
+            return Ok(());
+        };
+        let mut timeline = Timeline::new(script, track)?;
+        for line in timeline.step(Tick(self.ticks.saturating_add(1)))? {
+            let mut words = line.split_ascii_whitespace();
+            match words.next() {
+                Some("SP") => {
+                    let name = words.nth(1).ok_or("missing sprite")?.to_ascii_lowercase();
+                    self.frame = Some(name.strip_suffix(".agf").unwrap_or(&name).into());
+                }
+                Some("FREE") => {
+                    self.frame = None;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    pub fn elapsed(&self) -> u32 {
+        self.ticks
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScriptOwner {
+    #[default]
+    None,
+    Prologue,
+    CampaignWeek,
+    PreOffice,
+    OfficeEvent {
+        return_screen: Screen,
+        return_stack: Vec<Screen>,
+    },
+    ExtraReplay,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct KaitouState {
+    #[serde(default)]
+    pub script_owner: ScriptOwner,
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub ui: ScreenState,
+    #[serde(default)]
+    pub office: OfficeState,
+    pub screen: Screen,
+    #[serde(default)]
+    pub nav_stack: Vec<Screen>,
+    pub saveload_save_mode: bool,
+    pub saveload_auto_mode: bool,
+    pub saveload_page: u8,
+    pub selected_slot: Option<u8>,
+    pub modal: ModalState,
+    pub hide_box: bool,
+    pub auto_mode: bool,
+    pub skip_mode: bool,
+    pub logo_ticks: u32,
+    pub feedback: String,
+    #[serde(default)]
+    pub campaign: CampaignState,
+    #[serde(default)]
+    pub deck_filter: String,
+    #[serde(default)]
+    pub combo_tab: String,
+    #[serde(default)]
+    pub prepara_selected: usize,
+    #[serde(default)]
+    pub extra_cg_page: usize,
+    #[serde(default)]
+    pub extra_evnt_page: usize,
+    #[serde(default)]
+    pub active_cg: Option<String>,
+    #[serde(default)]
+    pub sound_track: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_backup: Option<Box<Progress>>,
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+impl Default for KaitouState {
+    fn default() -> Self {
+        Self {
+            schema_version: default_schema_version(),
+            script_owner: ScriptOwner::None,
+            screen: Screen::Title,
+            ui: ScreenState::default(),
+            office: OfficeState::default(),
+            nav_stack: Vec::new(),
+            saveload_save_mode: false,
+            saveload_auto_mode: false,
+            saveload_page: 0,
+            selected_slot: None,
+            modal: ModalState::None,
+            hide_box: false,
+            auto_mode: false,
+            skip_mode: false,
+            logo_ticks: 0,
+            feedback: String::new(),
+            campaign: CampaignState::default(),
+            deck_filter: "all".into(),
+            combo_tab: "card".into(),
+            prepara_selected: 0,
+            extra_cg_page: 0,
+            extra_evnt_page: 0,
+            active_cg: None,
+            sound_track: 1,
+            replay_backup: None,
+        }
+    }
+}
+
+impl KaitouState {
+    pub fn with_tables(t: &Tables) -> Self {
+        Self {
+            campaign: CampaignState::new(t),
+            ..Default::default()
+        }
+    }
+
+    pub fn from_value(v: &Value) -> Result<Self> {
+        if v.is_null() {
+            return Ok(Self::default());
+        }
+        let state: Self =
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid kaitou state: {e}"))?;
+        if state.schema_version > 1 {
+            return Err("unsupported kaitou schema".into());
+        }
+        Ok(state)
+    }
+
+    pub fn to_value(&self) -> Result<Value> {
+        serde_json::to_value(self).map_err(|e| e.into())
+    }
+
+    pub fn push_screen(&mut self, next: Screen) {
+        if self.screen != next {
+            let cur = std::mem::replace(&mut self.screen, next);
+            self.nav_stack.push(cur);
+            self.ui.title_hover = None;
+        }
+        self.modal = ModalState::None;
+    }
+
+    pub fn pop_screen(&mut self) {
+        if self.screen == Screen::OfficeMapView
+            && self.nav_stack.last() == Some(&Screen::OfficeGatherMap)
+        {
+            self.office.selected = None;
+        }
+        self.office.detail = None;
+        self.office.deck_before = None;
+        self.office.growth_before = None;
+        self.screen = self.nav_stack.pop().unwrap_or(Screen::Title);
+        self.modal = ModalState::None;
+    }
+
+    pub fn reset_nav(&mut self, root: Screen) {
+        self.office = OfficeState::default();
+        self.restore_nav(root);
+    }
+
+    pub fn restore_nav(&mut self, root: Screen) {
+        self.nav_stack.clear();
+        self.ui.title_hover = None;
+        self.screen = root;
+        self.modal = ModalState::None;
+    }
+
+    pub fn screen_id(&self) -> &'static str {
+        match self.screen {
+            Screen::Logo => "Logo",
+            Screen::Title => "Title",
+            Screen::MessageWnd => "MessageWnd",
+            Screen::BackLogWnd => "BackLogWnd",
+            Screen::SaveLoadWnd => "SaveLoadWnd",
+            Screen::OptionWnd => "OptionWnd",
+            Screen::KeyConfig => "KeyConfig",
+            Screen::CalendarTransition => "CalendarTransition",
+            Screen::OfficeWnd => "OfficeWnd",
+            Screen::OfficeGatherMap => "OfficeGatherMap",
+            Screen::OfficeMapView => "OfficeMapView",
+            Screen::PreparaWnd => "PreparaWnd",
+            Screen::CardCtrl => "CardCtrl",
+            Screen::StatusGrowth => "StatusGrowth",
+            Screen::RankingWnd => "RankingWnd",
+            Screen::TreasureList => "TreasureList",
+            Screen::ComboList => "ComboList",
+            Screen::InfiltrationWnd => "InfiltrationWnd",
+            Screen::BuildResult => "BuildResult",
+            Screen::ExtraMain => "ExtraMain",
+            Screen::ExtraCg => "ExtraCg",
+            Screen::ExtraEvnt => "ExtraEvnt",
+            Screen::ExtraSound => "ExtraSound",
+            Screen::ExtraHint => "ExtraHint",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nav_stack_preserves_nested_returns() {
+        let mut st = KaitouState::default();
+        st.reset_nav(Screen::OfficeWnd);
+        st.push_screen(Screen::PreparaWnd);
+        st.push_screen(Screen::CardCtrl);
+        assert_eq!(st.screen, Screen::CardCtrl);
+        st.pop_screen();
+        assert_eq!(st.screen, Screen::PreparaWnd);
+        st.pop_screen();
+        assert_eq!(st.screen, Screen::OfficeWnd);
+        st.pop_screen();
+        assert_eq!(st.screen, Screen::Title);
+    }
+}

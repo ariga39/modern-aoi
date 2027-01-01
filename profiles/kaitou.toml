@@ -1,0 +1,30 @@
+id = "kaitou"
+title = "アウトベジタブルズ"
+exe = "KaitouDMM.exe"
+engine = "acv_d3d9"
+pack_name = "kaitou"
+dialogue_scale = 118
+
+[script_vm]
+main_timestamp = 0x557124c3
+main_size_of_image = 0x000cc000
+dialogue_caller_rva = 0xd334
+log_caller_rva = 0x150e
+vm_ptr_rva = 0x7f814
+active_vm_offset = 0x270
+buf_offset = 0x34
+len_offset = 0x44
+pc_offset = 0x40
+
+[[editions]]
+name = "DMM"
+ags_dll = "Ags5.dll"
+ags_sha256 = "15bee55dba08dbb5754cf15ba33fadf1fd5eddb3ac4e8ca4462f37c58fa743e4"
+acv_original_sha256 = "dd7c27bde30acb2ee068de672ca8b6593246fa5e4d488b5e39b8a5c13d9a3b4b"
+certified_files = [
+    { name = "Aoi5.dll", sha256 = "a690a04fdd7c72a30357ffc73742ccc0b02fdf320ba3bd2d2ba83f0dc59ca41a" },
+    { name = "AoiCmp5.dll", sha256 = "943cd8da6da329e9d06c4e8950c9be34570a927ccfcfd1a19fb406781805c66c" },
+    { name = "KaitouDMM.exe", sha256 = "8d81a0f6ee5f48249c27363eef81a9c5a4eafbe816753f58fd2ac3d9bdad7285" },
+    { name = "pgsv.dll", sha256 = "fac9a20ef256417dcc42d85aa7a0db0ee5eaa6acff94fb5e633d172d40f8fe32" },
+    { name = "PgsvTd.dll", sha256 = "c90be824d34999e00ec87d6fb6632809b5de7fbce4e045924aa059ded9924c58" },
+]

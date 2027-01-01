@@ -1,0 +1,1534 @@
+use super::{
+    campaign::{CampaignState, DeckCard, PlayedTurn, RaidState},
+    rules::{
+        ActPointInput, BuildSlot, CardCond, CardEffectId, ComboCardView, ResComboCond, TargetCard,
+        TargetRoom, choice_check, compute_act_point, eval_card_combo_eff, eval_card_combo_type,
+        eval_res_combo_eff, trea_data_create,
+    },
+    tables::{ResComboDef, RoomDef, RoomTypeDef, Tables},
+};
+use aoi_core::vm::prng::Random;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Default)]
+pub struct ComboEval {
+    pub triggered_ids: Vec<i32>,
+    pub triggered_names: Vec<String>,
+    pub power_bonus: i32,
+    pub point_bonus: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RaidSettlement {
+    pub arrested: bool,
+    pub rooms_cleared: i32,
+    pub room_points: i32,
+    pub treasure_points: i32,
+    pub res_combo_points: i32,
+    pub trea_combo_points: i32,
+    pub total_points: i32,
+    pub res_combo_names: Vec<String>,
+    pub trea_combo_names: Vec<String>,
+    pub treasure_names: Vec<String>,
+}
+
+pub fn building_rooms(t: &Tables, build_id: i32) -> Vec<&RoomDef> {
+    t.rooms.iter().filter(|r| r.build_id == build_id).collect()
+}
+
+pub fn start_raid(
+    c: &mut CampaignState,
+    t: &Tables,
+    build_id: i32,
+    rng: &mut Random,
+) -> Result<(), String> {
+    let rooms = building_rooms(t, build_id);
+    if rooms.is_empty() {
+        return Err(format!("building {build_id} has no rooms"));
+    }
+    let mut deck: Vec<DeckCard> = c.deck.iter().filter(|d| d.enabled).cloned().collect();
+    if deck.is_empty() {
+        deck = c.deck.clone();
+    }
+    if deck.is_empty() {
+        return Err("empty deck".into());
+    }
+    // Shuffle using Aoi5 Fisher-Yates (AoiCardShuffle)
+    let mut order: Vec<u32> = (0..deck.len() as u32).collect();
+    rng.aoi_card_shuffle(&mut order, -1);
+    let mut shuffled: Vec<DeckCard> = order
+        .into_iter()
+        .map(|i| deck[i as usize].clone())
+        .collect();
+    let mut hand = Vec::new();
+    for _ in 0..7 {
+        if let Some(card) = shuffled.pop() {
+            hand.push(card);
+        }
+    }
+    let start_floor = rooms[0].floor;
+    c.raid = Some(RaidState {
+        build_id,
+        floor: start_floor,
+        current_room_id: rooms[0].id,
+        visited_rooms: BTreeSet::from([rooms[0].id]),
+        deck: shuffled,
+        hand,
+        last_outcome: "Raid started".into(),
+        ..Default::default()
+    });
+    if let Some(b) = c.buildings.iter_mut().find(|b| b.id == build_id) {
+        b.visited += 1;
+    }
+    Ok(())
+}
+
+pub fn current_room<'a>(r: &RaidState, t: &'a Tables) -> Option<&'a RoomDef> {
+    let rooms = building_rooms(t, r.build_id);
+    rooms.get(r.room_index).copied()
+}
+
+pub fn room_display_name(room: &RoomDef, info_points: i32, info_max: i32) -> String {
+    if info_max > 0 && info_points >= info_max {
+        room.name_known.clone()
+    } else if info_points > 0 {
+        room.name_mid.clone()
+    } else {
+        room.name_unknown.clone()
+    }
+}
+
+pub fn adjacent_rooms<'a>(r: &RaidState, t: &'a Tables) -> Vec<&'a RoomDef> {
+    let rooms = building_rooms(t, r.build_id);
+    if t.routes.is_empty() {
+        return rooms.get(r.room_index + 1).copied().into_iter().collect();
+    }
+    let floor: Vec<_> = rooms.into_iter().filter(|rm| rm.floor == r.floor).collect();
+    floor_links(&floor, t, r.current_room_id)
+}
+
+fn floor_links<'a>(floor: &[&'a RoomDef], t: &Tables, id: i32) -> Vec<&'a RoomDef> {
+    let Some(idx) = floor.iter().position(|rm| rm.id == id) else {
+        return vec![];
+    };
+    let r = floor[idx];
+    t.routes
+        .iter()
+        .filter(|row| {
+            row.build_id == r.build_id && row.floor == r.floor && row.room_idx == idx as i32
+        })
+        .flat_map(|row| &row.edges)
+        .filter_map(|(i, _)| floor.get(*i).copied())
+        .filter(|rm| rm.id != id)
+        .collect()
+}
+
+/// Take the first step on a shortest route to an uncleared room.
+pub fn default_move(r: &RaidState, t: &Tables) -> Option<i32> {
+    let floor: Vec<_> = building_rooms(t, r.build_id)
+        .into_iter()
+        .filter(|rm| rm.floor == r.floor)
+        .collect();
+    let mut seen = BTreeSet::from([r.current_room_id]);
+    let mut queue = std::collections::VecDeque::from([(r.current_room_id, None)]);
+    while let Some((id, first)) = queue.pop_front() {
+        for next in floor_links(&floor, t, id) {
+            if !seen.insert(next.id) {
+                continue;
+            }
+            let step = first.or(Some(next.id));
+            if !r.cleared_rooms.contains(&next.id) {
+                return step;
+            }
+            queue.push_back((next.id, step));
+        }
+    }
+    None
+}
+
+fn enter(r: &mut RaidState, t: &Tables, room: &RoomDef) {
+    r.room_index = building_rooms(t, r.build_id)
+        .iter()
+        .position(|x| x.id == room.id)
+        .unwrap();
+    r.current_room_id = room.id;
+    r.floor = room.floor;
+    r.visited_rooms.insert(room.id);
+    r.pending_retreat_or_move = r.cleared_rooms.contains(&room.id);
+}
+
+pub fn move_room(r: &mut RaidState, t: &Tables, id: i32) -> Result<(), String> {
+    if r.finished || !r.pending_retreat_or_move {
+        return Err("clear the current room first".into());
+    }
+    let room = adjacent_rooms(r, t)
+        .into_iter()
+        .find(|rm| rm.id == id)
+        .ok_or("not adjacent")?;
+    enter(r, t, room);
+    Ok(())
+}
+
+fn advance(r: &mut RaidState, t: &Tables, room: &RoomDef) {
+    let rooms = building_rooms(t, r.build_id);
+    let complete = rooms
+        .iter()
+        .filter(|rm| rm.floor == r.floor)
+        .all(|rm| r.cleared_rooms.contains(&rm.id));
+    if complete || matches!(room.special.as_str(), "stairs" | "exit") {
+        if let Some(next) = rooms
+            .into_iter()
+            .filter(|rm| rm.floor > r.floor)
+            .min_by_key(|rm| rm.floor)
+        {
+            enter(r, t, next);
+        } else {
+            r.finished = true;
+        }
+        return;
+    }
+    let options = adjacent_rooms(r, t);
+    let mut fresh = options
+        .iter()
+        .filter(|rm| !r.cleared_rooms.contains(&rm.id));
+    match (fresh.next(), fresh.next()) {
+        (Some(next), None) => enter(r, t, next),
+        _ => r.pending_retreat_or_move = true,
+    }
+}
+
+fn obstacle<'a>(room: &RoomDef, t: &'a Tables) -> Option<&'a RoomTypeDef> {
+    t.room_types
+        .iter()
+        .find(|rt| rt.id == room.obstacle_id)
+        .or_else(|| {
+            t.room_types
+                .iter()
+                .find(|rt| !room.obstacle_name.is_empty() && rt.name == room.obstacle_name)
+        })
+}
+
+#[derive(Default)]
+struct Effects {
+    disabled: bool,
+    extra_power: i32,
+    diff: i32,
+    encounter: i32,
+    active: Vec<(usize, CardEffectId, i32, TargetCard)>,
+}
+
+fn effects(r: &RaidState, t: &Tables, room: &RoomDef) -> Effects {
+    let category = obstacle(room, t).map_or(0, |rt| rt.category_id);
+    category_effects(r, t, room, category)
+}
+
+fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) -> Effects {
+    use CardEffectId::*;
+    let mut result = Effects {
+        encounter: room.enc_rate,
+        ..Default::default()
+    };
+    let mut selected = 0;
+    let mut held = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    for card in &r.hand {
+        let playing = r.selected_cards.contains(&card.instance_id);
+        let index = selected;
+        selected += usize::from(playing);
+        let Some(def) = t.cards.iter().find(|d| d.id == card.card_id) else {
+            continue;
+        };
+        if matches!(def.target_room, TargetRoom::Cat(id) if id != category)
+            || (def.cond == CardCond::HasOther && r.selected_cards.len() < 2)
+        {
+            continue;
+        }
+        let effect = def.effect;
+        let param = def.effect_param;
+        let count = |played: bool| {
+            r.hand
+                .iter()
+                .filter(|x| {
+                    x.card_id == card.card_id
+                        && (!played || r.selected_cards.contains(&x.instance_id))
+                })
+                .count()
+        };
+        if held.insert(card.card_id) {
+            match effect {
+                HoldAddNoExtra => {
+                    result.extra_power += param;
+                    result.disabled = true;
+                }
+                Hold3AddDiff if count(false) >= 3 => result.diff += param,
+                Hold3AddEnc if count(false) >= 3 => result.encounter += param,
+                Hold3DivEnc if count(false) >= 3 => result.encounter /= param.max(1),
+                _ => {}
+            }
+        }
+        if !playing {
+            continue;
+        }
+        match effect {
+            DisableExtraMod => result.disabled = true,
+            Use3Draw | Use3Return | Use3Salvage | Use3Power
+                if count(true) < 3 || !used.insert(card.card_id) =>
+            {
+                continue;
+            }
+            Use2SetVal if count(true) < 2 => continue,
+            _ => {}
+        }
+        result.active.push((index, effect, param, def.target_card));
+    }
+    result.encounter = result.encounter.clamp(0, 100);
+    result
+}
+
+pub fn target_difficulty(c: &CampaignState, r: &RaidState, t: &Tables) -> i32 {
+    let Some(room) = current_room(r, t) else {
+        return 1;
+    };
+    difficulty(c, r, obstacle(room, t), room, &effects(r, t, room))
+}
+
+fn difficulty(
+    c: &CampaignState,
+    r: &RaidState,
+    rt: Option<&RoomTypeDef>,
+    room: &RoomDef,
+    fx: &Effects,
+) -> i32 {
+    let base = room.base_diff.max(1);
+    let rt_mod = rt.map_or(0, |rt| rt.diff_base);
+    let b = c.buildings.iter().find(|b| b.id == r.build_id);
+    let vigil = b.map(|s| s.vigilance).unwrap_or(0);
+    let rival_diff = if b.is_some_and(|s| s.rival_id != 0) || c.raid_rival_active {
+        2
+    } else {
+        0
+    };
+    let mut value = compute_act_point(&ActPointInput {
+        room_base_diff: base,
+        obstacle_diff: rt_mod,
+        act_extra_diff: if fx.disabled { 0 } else { c.raid_diff_mod },
+        pct_mod: 0,
+        flat_mod: 0,
+        vigilance: vigil,
+        alarms: r.alarms_triggered,
+        alarm_base: 1,
+        alarm_step: 1,
+        rival_diff,
+        forced_override: r.difficulty_override,
+    }) + fx.diff;
+    for (_, effect, p, _) in &fx.active {
+        value = match effect {
+            CardEffectId::SetDiff => *p,
+            CardEffectId::DoubleDiff => value * 2,
+            CardEffectId::DivDiff => value / (*p).max(1),
+            _ => value,
+        };
+    }
+    value.max(1)
+}
+
+fn to_combo_view(dc: &DeckCard, t: &Tables) -> ComboCardView {
+    if let Some(def) = t.cards.iter().find(|d| d.id == dc.card_id) {
+        return ComboCardView {
+            card_id: dc.card_id,
+            owner: def.owner,
+            attr: def.attr,
+            skill_flag: def.skill_flag,
+            power: dc.power,
+        };
+    }
+    let (owner, attr, skill_flag) = if (1..=5).contains(&dc.card_id) {
+        (1, dc.card_id, -1)
+    } else if (6..=10).contains(&dc.card_id) {
+        (2, dc.card_id - 5, -1)
+    } else if dc.card_id == 51 {
+        (0, 0, -2)
+    } else {
+        (0, dc.card_id, dc.card_id - 21)
+    };
+    ComboCardView {
+        card_id: dc.card_id,
+        owner,
+        attr,
+        power: dc.power,
+        skill_flag,
+    }
+}
+
+/// Evaluate the loaded card combo rules and their effect scaling modes.
+pub fn eval_card_combos(selected: &[&DeckCard], hand_len: usize, t: &Tables) -> ComboEval {
+    let views: Vec<_> = selected.iter().map(|card| to_combo_view(card, t)).collect();
+    combo_views(&views, hand_len, t)
+}
+fn combo_views(views: &[ComboCardView], hand_len: usize, t: &Tables) -> ComboEval {
+    let mut eval = ComboEval::default();
+    for row in &t.card_combos {
+        if eval_card_combo_type(row.kind, row.min_cards.max(0) as usize, views, hand_len) {
+            eval.triggered_ids.push(row.id);
+            eval.triggered_names.push(row.name.clone());
+            eval.power_bonus += eval_card_combo_eff(row.val_mode, row.val_bonus, views);
+            eval.point_bonus += eval_card_combo_eff(row.pt_mode, row.pt_bonus, views);
+        }
+    }
+    eval
+}
+
+pub fn selected_power_and_combos(r: &RaidState, t: &Tables) -> (i32, ComboEval) {
+    let Some(room) = current_room(r, t) else {
+        return (0, ComboEval::default());
+    };
+    power(r, t, obstacle(room, t), &effects(r, t, room))
+}
+
+fn power(r: &RaidState, t: &Tables, rt: Option<&RoomTypeDef>, fx: &Effects) -> (i32, ComboEval) {
+    use CardEffectId::*;
+    let mut cards: Vec<_> = r
+        .hand
+        .iter()
+        .filter(|c| r.selected_cards.contains(&c.instance_id))
+        .map(|c| to_combo_view(c, t))
+        .collect();
+    let n = cards.len() as i32;
+    for (index, effect, param, target) in &fx.active {
+        let p = *param;
+        let uses = r
+            .use_counts
+            .get(&cards[*index].card_id)
+            .copied()
+            .unwrap_or(0)
+            + 1;
+        for (i, c) in cards.iter_mut().enumerate() {
+            if !match target {
+                TargetCard::Other => i != *index,
+                TargetCard::All => true,
+                TargetCard::This => i == *index,
+                TargetCard::None => false,
+            } {
+                continue;
+            }
+            c.power = match effect {
+                DoubleVal => c.power * 2,
+                AddVal => c.power + p,
+                SetVal | Use2SetVal | SetValDiscard => p,
+                AddCountVal => c.power + n * p.max(1),
+                SetCountVal => n * p.max(1),
+                DivDiscardSetVal => r.discard.len() as i32 / p.max(1),
+                DivDeckSetVal => r.deck.len() as i32 / p.max(1),
+                ValUseCount => uses * p.max(1),
+                _ => c.power,
+            };
+        }
+    }
+    for card in &mut cards {
+        if (1..=5).contains(&card.attr) && rt.is_some_and(|x| x.stat_affinity == card.attr) {
+            card.power += 1;
+        }
+    }
+    let combos = combo_views(&cards, r.hand.len(), t);
+    (
+        cards.iter().map(|c| c.power).sum::<i32>()
+            + combos.power_bonus
+            + r.power_bonus
+            + fx.extra_power,
+        combos,
+    )
+}
+
+fn apply_piles(r: &mut RaidState, fx: &Effects, rng: &mut Random) {
+    use CardEffectId::*;
+    for (_, effect, p, _) in &fx.active {
+        let amount = (*p).max(1);
+        match effect {
+            Use3Draw => r.bonus_draw_next += amount as usize,
+            Use3Return | Use3Salvage => {
+                for _ in 0..r.discard.len().min(amount as usize) {
+                    if *effect == Use3Return {
+                        let i = rng.aoi_random(0, r.discard.len() as u32 - 1) as usize;
+                        r.deck.push(r.discard.swap_remove(i));
+                    } else {
+                        r.hand.push(r.discard.pop().unwrap());
+                    }
+                }
+            }
+            Use3Power => {
+                r.hand_power_boost += amount;
+                for c in &mut r.hand {
+                    c.power += amount;
+                }
+            }
+            SetValDiscard => {
+                if let Some(card) = r.hand.pop() {
+                    r.discard.push(card);
+                }
+            }
+            SwapHandDiscard => std::mem::swap(&mut r.hand, &mut r.discard),
+            SwapDeckDiscard => std::mem::swap(&mut r.deck, &mut r.discard),
+            _ => {}
+        }
+    }
+}
+
+pub fn apply_prepara_charge(
+    c: &mut CampaignState,
+    prep_idx: usize,
+    rng: &mut Random,
+) -> Result<String, String> {
+    if prep_idx >= 9 || c.prepara_stock.get(prep_idx).copied().unwrap_or(0) <= 0 {
+        return Err("no preparation charge".into());
+    }
+    let Some(r) = c.raid.as_mut() else {
+        return Err("not in raid".into());
+    };
+    c.prepara_stock[prep_idx] -= 1;
+    r.prepara_used += 1;
+    match prep_idx {
+        0 => {
+            // Skill+ : add a skill card to hand
+            r.hand.push(DeckCard {
+                instance_id: format!("prep_sk_{}", r.prepara_used),
+                card_id: 21,
+                power: 3,
+                enabled: true,
+            });
+            Ok("Added skill card".into())
+        }
+        1..=3 => {
+            // +3 / +5 / +10 cards to deck
+            let add_n = [3, 5, 10][prep_idx - 1];
+            for i in 0..add_n {
+                let cid = (rng.aoi_random(1, 10)) as i32;
+                let pwr = (rng.aoi_random(1, 4)) as i32;
+                r.deck.push(DeckCard {
+                    instance_id: format!("prep_add_{}_{i}", r.prepara_used),
+                    card_id: cid,
+                    power: pwr,
+                    enabled: true,
+                });
+            }
+            Ok(format!("Added {add_n} cards to deck"))
+        }
+        4 => {
+            // Card Power+
+            r.power_bonus += 3;
+            Ok("Card power +3 for next action".into())
+        }
+        5 => {
+            // Return discard to deck and shuffle
+            r.deck.append(&mut r.discard);
+            let mut order: Vec<u32> = (0..r.deck.len() as u32).collect();
+            rng.aoi_card_shuffle(&mut order, -1);
+            r.deck = order
+                .into_iter()
+                .map(|i| r.deck[i as usize].clone())
+                .collect();
+            Ok("Returned discard pile to deck".into())
+        }
+        6 | 7 => {
+            // Skill draw / Card draw (up to 2)
+            let mut drawn = 0;
+            for _ in 0..2 {
+                if let Some(card) = r.deck.pop() {
+                    r.hand.push(card);
+                    drawn += 1;
+                }
+            }
+            Ok(format!("Drew {drawn} cards"))
+        }
+        8 => {
+            // Full hand mulligan
+            let cnt = r.hand.len().max(1);
+            r.discard.append(&mut r.hand);
+            r.selected_cards.clear();
+            for _ in 0..cnt {
+                if let Some(card) = r.deck.pop() {
+                    r.hand.push(card);
+                }
+            }
+            Ok("Exchanged hand".into())
+        }
+        _ => Err("invalid preparation".into()),
+    }
+}
+
+pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Result<bool, String> {
+    let Some(r) = c.raid.as_ref() else {
+        return Err("not in raid".into());
+    };
+    if r.selected_cards.is_empty() {
+        return Err("select at least one card".into());
+    }
+    if r.finished || r.pending_retreat_or_move {
+        return Err("choose a room first".into());
+    }
+    let room = current_room(r, t).ok_or("invalid room")?;
+    let mut fx = effects(r, t, room);
+    let guard = t
+        .room_types
+        .iter()
+        .find(|x| !room.guard_name.is_empty() && x.name == room.guard_name)
+        .filter(|_| choice_check(fx.encounter, rng));
+    if let Some(guard) = guard {
+        fx = category_effects(r, t, room, guard.category_id);
+    }
+    let rt = guard.or_else(|| obstacle(room, t));
+    let target = difficulty(c, r, rt, room, &fx);
+    let (total_power, combos) = power(r, t, rt, &fx);
+    let r = c.raid.as_mut().unwrap();
+    let (played, kept): (Vec<_>, _) = std::mem::take(&mut r.hand)
+        .into_iter()
+        .partition(|card| r.selected_cards.contains(&card.instance_id));
+    if played.is_empty() {
+        r.hand = kept;
+        return Err("invalid selection".into());
+    }
+    r.selected_cards.clear();
+    r.hand = kept;
+    r.extra_mod_disabled = fx.disabled;
+    for card in &played {
+        *r.use_counts.entry(card.card_id).or_default() += 1;
+    }
+    apply_piles(r, &fx, rng);
+    r.discard.extend(played.iter().cloned());
+    r.power_bonus = 0;
+    r.difficulty_override = None;
+    for &id in &combos.triggered_ids {
+        *c.card_combo_counts.entry(id).or_default() += 1;
+        *c.global_card_combo_counts.entry(id).or_default() += 1;
+    }
+    let success = total_power >= target;
+    let points = if success {
+        rt.map_or(50, |rt| rt.points) + combos.point_bonus
+    } else {
+        0
+    };
+    r.played_history.push(PlayedTurn {
+        cards: played,
+        combos: combos.triggered_ids.clone(),
+        success,
+        category_id: rt.map_or(0, |x| x.category_id),
+        points,
+    });
+    if success {
+        r.room_clears += 1;
+        r.combo_count += i32::from(!combos.triggered_ids.is_empty());
+        r.room_points += points;
+        r.cleared_rooms.push(room.id);
+        advance(r, t, room);
+        if r.finished || r.room_clears % 3 == 0 {
+            let available: Vec<_> = t
+                .treasures
+                .iter()
+                .filter(|tr| tr.build_id == r.build_id && !r.collected_treasures.contains(&tr.id))
+                .collect();
+            if !available.is_empty() {
+                r.collected_treasures
+                    .push(available[rng.aoi_random(0, available.len() as u32 - 1) as usize].id);
+            }
+        }
+        r.last_outcome = format!("Cleared ({total_power} >= {target})");
+    } else {
+        let penalty = rt.map_or("Alarm", |rt| rt.penalty.as_str());
+        r.last_outcome = format!("Blocked ({total_power} < {target}): {penalty}");
+        match rt.map_or(1, |rt| rt.category_id) {
+            5 => r.arrested = true,
+            2 => {
+                r.alarms_triggered += 1;
+                r.discard.extend(r.deck.pop());
+            }
+            3 => r.alarms_triggered += i32::from(guard.is_some()),
+            1 => {
+                r.alarms_triggered += 1;
+                if let Some(b) = c.buildings.iter_mut().find(|b| b.id == r.build_id) {
+                    b.vigilance = b.vigilance.saturating_add(1).clamp(0, 7);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !r.arrested {
+        let limit = 7 + std::mem::take(&mut r.bonus_draw_next);
+        while r.hand.len() < limit && !r.deck.is_empty() {
+            r.hand.push(r.deck.pop().unwrap());
+        }
+        if !r.finished && r.hand.is_empty() {
+            r.arrested = true;
+            r.last_outcome = "Deck exhausted - arrested!".into();
+        }
+    }
+    if r.arrested {
+        r.finished = true;
+        r.collected_treasures.clear();
+    }
+    Ok(r.finished)
+}
+
+pub fn retreat_raid(c: &mut CampaignState) -> Result<(), String> {
+    let Some(r) = c.raid.as_mut() else {
+        return Err("not in raid".into());
+    };
+    r.finished = true;
+    r.last_outcome = "Retreated safely".into();
+    Ok(())
+}
+
+fn result_times(
+    row: &ResComboDef,
+    r: &RaidState,
+    t: &Tables,
+    b: Option<&BuildSlot>,
+) -> Option<i32> {
+    let turns = &r.played_history;
+    if turns.is_empty() {
+        return None;
+    }
+    use ResComboCond::*;
+    let cards = || {
+        turns
+            .iter()
+            .flat_map(|turn| &turn.cards)
+            .map(|card| to_combo_view(card, t))
+    };
+    let total = cards().count() as i32;
+    let matching =
+        |group: crate::rules::CardGroup| cards().filter(|c| group.matches(c)).count() as i32;
+    let n = turns.len() as i32;
+    let count = match row.cond {
+        EveryTurnClear if turns.iter().all(|x| x.success) => n,
+        EveryTurnCombo if turns.iter().all(|x| !x.combos.is_empty()) => n,
+        OnlyCards(groups) if cards().all(|c| groups.iter().any(|g| g.matches(&c))) => total,
+        EqualCards(groups) => {
+            let first = matching(*groups.first()?);
+            if !groups[1..].iter().all(|&g| matching(g) == first) {
+                return None;
+            }
+            first
+        }
+        CardCount(group) => matching(group),
+        ConsecutiveCards(group) => {
+            let mut run = 0;
+            let mut best = 0;
+            // This rule counts consecutive turns meeting a per-turn card minimum.
+            for turn in turns {
+                let hits = turn
+                    .cards
+                    .iter()
+                    .filter(|card| group.matches(&to_combo_view(card, t)))
+                    .count();
+                run = if hits >= row.param2.max(1) as usize {
+                    run + 1
+                } else {
+                    0
+                };
+                best = best.max(run);
+            }
+            return (best >= row.threshold.max(1)).then_some(best);
+        }
+        MajorityCard(group) if matching(group) * 2 > total => matching(group),
+        ComboCount(id) => turns
+            .iter()
+            .flat_map(|x| &x.combos)
+            .filter(|&&v| v == id)
+            .count() as i32,
+        RivalActive if b?.rival_id != 0 => 1,
+        FullFloorClear
+            if building_rooms(t, r.build_id)
+                .iter()
+                .all(|rm| r.visited_rooms.contains(&rm.id)) =>
+        {
+            r.visited_rooms.len() as i32
+        }
+        TotalTurnPoints => turns.iter().map(|x| x.points).sum(),
+        InfoMaxed if b?.info_max > 0 && b?.info >= b?.info_max => 1,
+        PreparaUsed => r.prepara_used,
+        BuildingVigilance => b?.vigilance,
+        TreasureCount => r.collected_treasures.len() as i32,
+        ObstacleCategoryCount(id) => turns.iter().filter(|x| x.category_id == id).count() as i32,
+        _ => return None,
+    };
+    (count >= row.threshold.max(1) && (row.param2 <= 0 || count <= row.param2)).then_some(count)
+}
+
+pub fn settle_raid(c: &mut CampaignState, t: &Tables) -> RaidSettlement {
+    let Some(r) = c.raid.take() else {
+        return RaidSettlement::default();
+    };
+    if r.arrested {
+        return RaidSettlement {
+            arrested: true,
+            rooms_cleared: r.room_clears,
+            ..Default::default()
+        };
+    }
+    let mut treasure_points = 0;
+    let mut treasure_names = Vec::new();
+    for tid in &r.collected_treasures {
+        c.loot_held.insert(*tid);
+        c.loot_ever.insert(*tid);
+        if let Some(idx) = trea_data_create(&mut c.trea_slots, *tid) {
+            c.trea_slots[idx].state = 2;
+            c.trea_slots[idx].build_id = 0;
+        }
+        if let Some(tr) = t.treasures.iter().find(|x| x.id == *tid) {
+            treasure_points += tr.points;
+            treasure_names.push(tr.name.clone());
+        }
+    }
+    let mut res_combo_points = 0;
+    let mut res_combo_names = Vec::new();
+    let building = c.buildings.iter().find(|x| x.id == r.build_id);
+    let card_count = r.played_history.iter().map(|x| x.cards.len() as i32).sum();
+    for row in &t.res_combos {
+        if let Some(times) = result_times(row, &r, t, building) {
+            *c.res_combo_counts.entry(row.id).or_default() += 1;
+            *c.global_res_combo_counts.entry(row.id).or_default() += 1;
+            res_combo_points += eval_res_combo_eff(row.eff_mode, row.points, card_count, times);
+            res_combo_names.push(row.name.clone());
+        }
+    }
+    let prev_trea: BTreeMap<i32, i32> = c.trea_combo_counts.clone();
+    let trea_combo_points = c.recompute_trea_combos(t);
+    let mut trea_combo_names = Vec::new();
+    for tc in &t.trea_combos {
+        if c.trea_combo_counts.get(&tc.id).copied().unwrap_or(0)
+            > prev_trea.get(&tc.id).copied().unwrap_or(0)
+        {
+            *c.global_trea_combo_counts.entry(tc.id).or_insert(0) += 1;
+            trea_combo_names.push(tc.name.clone());
+        }
+    }
+    let total_points = r.room_points + treasure_points + res_combo_points + trea_combo_points;
+    c.season_points += total_points;
+    c.total_points += total_points;
+    c.carryover_points += total_points / 10;
+    RaidSettlement {
+        arrested: false,
+        rooms_cleared: r.room_clears,
+        room_points: r.room_points,
+        treasure_points,
+        res_combo_points,
+        trea_combo_points,
+        total_points,
+        res_combo_names,
+        trea_combo_names,
+        treasure_names,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::{CardComboKind, CardComboScale};
+    use crate::{rules::BuildSlot, tables::BuildingDef};
+    use aoi_core::vm::calc::Vars;
+
+    #[test]
+    fn build_week_init_initializes_slots_and_flags() {
+        let t = Tables {
+            buildings: vec![
+                BuildingDef {
+                    id: 1,
+                    name: "A".into(),
+                    short_name: "A".into(),
+                    sprite_id: 1,
+                    flag: 10,
+                    start: 0,
+                    end: -1,
+                    floors: 1,
+                    info_max: 5,
+                },
+                BuildingDef {
+                    id: 2,
+                    name: "B".into(),
+                    short_name: "B".into(),
+                    sprite_id: 2,
+                    flag: 11,
+                    start: 5,
+                    end: 10,
+                    floors: 1,
+                    info_max: 5,
+                },
+                BuildingDef {
+                    id: 3,
+                    name: "C".into(),
+                    short_name: "C".into(),
+                    sprite_id: 3,
+                    flag: 12,
+                    start: 0,
+                    end: 8,
+                    floors: 1,
+                    info_max: 5,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut c = CampaignState {
+            week: 9,
+            buildings: vec![
+                BuildSlot {
+                    id: 1,
+                    open_week: -1,
+                    ..Default::default()
+                },
+                BuildSlot {
+                    id: 2,
+                    open_week: -1,
+                    ..Default::default()
+                },
+                BuildSlot {
+                    id: 3,
+                    open_week: 5,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut vars = Vars::default();
+        vars.set((0, 10), 1);
+        vars.set((0, 11), 1);
+        vars.set((0, 12), 1);
+        c.build_week_init(&t, &mut vars);
+        let got: Vec<i32> = c.buildings.iter().map(|b| b.open_week).collect();
+        assert_eq!(got, vec![9, 9, -1]);
+    }
+
+    #[test]
+    fn card_combos_use_only_loaded_rules() {
+        let mut t = Tables::default();
+        let cards = [
+            DeckCard {
+                instance_id: "a".into(),
+                card_id: 1,
+                power: 5,
+                enabled: true,
+            },
+            DeckCard {
+                instance_id: "b".into(),
+                card_id: 1,
+                power: 5,
+                enabled: true,
+            },
+            DeckCard {
+                instance_id: "c".into(),
+                card_id: 1,
+                power: 5,
+                enabled: true,
+            },
+        ];
+        let refs: Vec<&DeckCard> = cards.iter().collect();
+        let empty = eval_card_combos(&refs, 3, &t);
+        assert!(empty.triggered_ids.is_empty());
+        assert!(empty.triggered_names.is_empty());
+        assert_eq!((empty.power_bonus, empty.point_bonus), (0, 0));
+
+        t.card_combos = [
+            CardComboKind::AllSameKind,
+            CardComboKind::AllSamePower,
+            CardComboKind::AllHand,
+            CardComboKind::AllActor1,
+            CardComboKind::Powers1Or5,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| crate::tables::CardComboDef {
+            id: 101 + i as i32,
+            kind,
+            min_cards: 3,
+            val_mode: CardComboScale::Count,
+            val_bonus: 1,
+            pt_mode: CardComboScale::Fixed,
+            pt_bonus: 2,
+            ..Default::default()
+        })
+        .collect();
+        let ev = eval_card_combos(&refs, 3, &t);
+        assert_eq!(ev.triggered_ids, [101, 102, 103, 104, 105]);
+        assert_eq!((ev.power_bonus, ev.point_bonus), (15, 10));
+    }
+
+    proptest::proptest! {
+            #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+            #[test]
+            fn strategic_and_raid_invariants_256(
+                seed in 1u32..100_000,
+                actions in proptest::collection::vec(0u8..4, 1..20),
+            ) {
+                use crate::tables::{RivalDef, RoomDef, TreasureDef, WeekDef};
+                let t = Tables {
+                    weeks: (0..25)
+                        .map(|i| WeekDef {
+                            banner_idx: None,
+    year: 1,
+                            month: 6 + (i / 4),
+                            week_of_month: (i % 4) + 1,
+                            season: (i / 10) + 1,
+                            actionable: true,
+                            label: String::new(),
+                        })
+                        .collect(),
+                    buildings: (1..=6)
+                        .map(|id| BuildingDef {
+                            id,
+                            name: format!("B{id}"),
+                            short_name: format!("B{id}"),
+                            sprite_id: id,
+                            flag: 0,
+                            start: 0,
+                            end: -1,
+                            floors: 1,
+                            info_max: 5,
+                        })
+                        .collect(),
+                    rooms: (1..=6)
+                        .flat_map(|bid| {
+                            (0..3).map(move |idx| RoomDef {
+                                id: bid * 10 + idx,
+                                build_id: bid,
+                                floor: 1,
+                                name_known: format!("R{idx}"),
+                                name_mid: format!("R{idx}"),
+                                name_unknown: "?".into(),
+                                gx: idx,
+                                gy: 0,
+                                sprite_id: 0,
+                                obstacle_id: 0,
+                                base_diff: 2 + idx,..Default::default()
+                            })
+                        })
+                        .collect(),
+                    routes: (1..=6).map(|build_id|super::super::tables::RouteDef{
+                        build_id,floor:1,room_idx:0,edges:vec![(1,"a".into()),(2,"b".into())]
+                    }).collect(),
+                    treasures: (1..=6)
+                        .map(|bid| TreasureDef {
+                            id: bid,
+                            name: format!("T{bid}"),
+                            rank: 1,
+                            category: "cat".into(),
+                            points: 100,
+                            build_id: bid,
+                        })
+                        .collect(),
+                    rivals: (1..=5)
+                        .map(|id| RivalDef {
+                            id: id as i16,
+                            name: format!("Rival{id}"),
+                            targets: [200, 300, 400, 500, 600],
+                            var_min: -10,
+                            var_max: 20,
+                            cap: 2000,
+                            base_gain: 20,
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                let mut c = CampaignState::new(&t);
+                c.deck = (0..10)
+                    .map(|i| DeckCard {
+                        instance_id: format!("d_{i}"),
+                        card_id: (i % 10) + 1,
+                        power: (i % 5) + 1,
+                        enabled: true,
+                    })
+                    .collect();
+                let mut vars = Vars::default();
+                let mut rng = Random::new(seed);
+                for act in actions {
+                    match act {
+                        0 => {
+                            let _ = c.buildings[0].add_info(1);
+                            proptest::prop_assert!(c.buildings[0].info <= c.buildings[0].info_max);
+                        }
+                        1 => {
+                            let prev_week = c.week;
+                            c.advance_week(&t, &mut vars, &mut rng);
+                            proptest::prop_assert!(c.week >= prev_week);
+                            proptest::prop_assert!(c.sorted_ranking.len() == t.rivals.len() + 1);
+                            for b in &c.buildings {
+                                proptest::prop_assert!((0..=7).contains(&b.vigilance));
+                            }
+                        }
+                        2 => {
+                            if start_raid(&mut c, &t, 1, &mut rng).is_ok() {
+                                let initial_total = {
+                                    let r = c.raid.as_ref().unwrap();
+                                    r.deck.len() + r.hand.len() + r.discard.len()
+                                };
+                                while let Some(r) = c.raid.as_mut() {
+                                    if r.finished || r.hand.is_empty() {
+                                        break;
+                                    }
+                                    if r.pending_retreat_or_move {
+                                        let options=adjacent_rooms(r,&t);
+                                        if options.is_empty(){
+                                            retreat_raid(&mut c).unwrap();
+                                            break;
+                                        }
+                                        let id=options[seed as usize%2].id;
+                                        move_room(r,&t,id).unwrap();
+                                    }
+                                    r.selected_cards = r.hand.iter().take(1+seed as usize%3).map(|x|x.instance_id.clone()).collect();
+                                    execute_play(&mut c, &t, &mut rng).unwrap();
+                                    if let Some(r2) = c.raid.as_ref() {
+                                        let room=current_room(r2,&t).unwrap();
+                                        proptest::prop_assert_eq!((room.id,room.floor),(r2.current_room_id,r2.floor));
+                                        proptest::prop_assert!(r2.visited_rooms.contains(&room.id));
+                                        let ids:BTreeSet<_>=r2.deck.iter().chain(&r2.hand).chain(&r2.discard).map(|x|&x.instance_id).collect();
+                                        proptest::prop_assert_eq!(ids.len(),initial_total);
+                                        proptest::prop_assert_eq!(
+                                            r2.deck.len() + r2.hand.len() + r2.discard.len(),
+                                            initial_total
+                                        );
+                                    }
+                                }
+                                let before=c.total_points;
+                                let res = settle_raid(&mut c, &t);
+                                proptest::prop_assert_eq!(c.total_points,before+res.total_points);
+                                proptest::prop_assert_eq!(res.total_points,res.room_points+res.treasure_points+res.res_combo_points+res.trea_combo_points);
+                                proptest::prop_assert!(!res.arrested || res.total_points==0);
+                                proptest::prop_assert_eq!(settle_raid(&mut c,&t).total_points,0);
+                                proptest::prop_assert!(res.total_points >= 0);
+                                proptest::prop_assert!(c.raid.is_none());
+                            }
+                        }
+                        _ => {
+                            if start_raid(&mut c, &t, 2, &mut rng).is_ok() {
+                                let _ = retreat_raid(&mut c);
+                                let _ = settle_raid(&mut c, &t);
+                                proptest::prop_assert!(c.raid.is_none());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+}
+
+#[cfg(test)]
+mod raid_tests {
+    use super::super::{
+        Data, flow_raid,
+        state::KaitouState,
+        tables::{CardComboDef, CardDef, RouteDef},
+    };
+    use super::*;
+    use crate::rules::{CardComboKind, CardComboScale, CardGroup::*, ResComboScale};
+    use aoi_core::{
+        profile::{Profile, Progress},
+        session::SemanticAction,
+    };
+
+    fn fixture() -> (CampaignState, Tables, Random) {
+        let t = Tables {
+            rooms: vec![RoomDef {
+                id: 40,
+                build_id: 1,
+                floor: 1,
+                base_diff: 2,
+                enc_rate: 40,
+                ..Default::default()
+            }],
+            room_types: vec![RoomTypeDef {
+                category_id: 3,
+                points: 30,
+                ..Default::default()
+            }],
+            cards: vec![CardDef {
+                id: 9,
+                attr: 3,
+                owner: 1,
+                skill_flag: -1,
+                fixed_power: -100,
+                effect_param: 2,
+                target_room: TargetRoom::Cat(3),
+                target_card: TargetCard::This,
+                ..Default::default()
+            }],
+            card_combos: vec![CardComboDef {
+                id: 99,
+                kind: CardComboKind::AnyCards,
+                min_cards: 9,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut c = CampaignState {
+            buildings: vec![BuildSlot {
+                id: 1,
+                ..Default::default()
+            }],
+            deck: (0..20)
+                .map(|i| DeckCard {
+                    instance_id: i.to_string(),
+                    card_id: 9,
+                    power: 3,
+                    enabled: true,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut rng = Random::new(19);
+        start_raid(&mut c, &t, 1, &mut rng).unwrap();
+        select(&mut c, 1);
+        (c, t, rng)
+    }
+    fn select(c: &mut CampaignState, n: usize) {
+        let r = c.raid.as_mut().unwrap();
+        r.selected_cards = r
+            .hand
+            .iter()
+            .take(n)
+            .map(|card| card.instance_id.clone())
+            .collect();
+    }
+
+    #[test]
+    fn default_move_backtracks_without_replaying_cleared_rooms() {
+        let (mut c, mut t, mut rng) = fixture();
+        for id in [41, 42] {
+            t.rooms.push(RoomDef {
+                id,
+                build_id: 1,
+                floor: 1,
+                base_diff: 1,
+                ..Default::default()
+            });
+        }
+        for (room_idx, links) in [(0, vec![1, 2]), (1, vec![0])] {
+            t.routes.push(RouteDef {
+                build_id: 1,
+                floor: 1,
+                room_idx,
+                edges: links.into_iter().map(|i| (i, "path".into())).collect(),
+            });
+        }
+        for id in [41, 40, 42] {
+            if id != 42 {
+                select(&mut c, 1);
+                assert!(!execute_play(&mut c, &t, &mut rng).unwrap());
+            }
+            let r = c.raid.as_mut().unwrap();
+            assert_eq!(default_move(r, &t), Some(id));
+            move_room(r, &t, id).unwrap();
+        }
+        select(&mut c, 1);
+        assert!(execute_play(&mut c, &t, &mut rng).unwrap());
+        assert_eq!(c.raid.unwrap().cleared_rooms, [40, 41, 42]);
+    }
+
+    #[test]
+    fn branch_move_and_stairs() {
+        let (mut c, mut t, mut rng) = fixture();
+        for (id, floor) in [(42, 1), (43, 1), (50, 2)] {
+            t.rooms.push(RoomDef {
+                id,
+                build_id: 1,
+                floor,
+                base_diff: 1,
+                special: if id == 43 { "stairs" } else { "" }.into(),
+                ..Default::default()
+            });
+        }
+        t.routes.push(RouteDef {
+            build_id: 1,
+            floor: 1,
+            room_idx: 0,
+            edges: vec![(1, "a".into()), (2, "b".into()), (3, "bad".into())],
+        });
+        assert_eq!(adjacent_rooms(c.raid.as_ref().unwrap(), &t).len(), 2);
+        assert!(!execute_play(&mut c, &t, &mut rng).unwrap());
+        let data = Data {
+            tables: t,
+            ..Default::default()
+        };
+        let mut st = KaitouState {
+            campaign: c,
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = Profile::open(dir.path()).unwrap();
+        let mut action = |id| {
+            flow_raid::apply_action(
+                &data,
+                &mut st,
+                &mut Progress::default(),
+                &mut profile,
+                &SemanticAction {
+                    target: "raid:move".into(),
+                    item_id: Some(format!("room_{id}")),
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(action(50).is_err());
+        assert!(action(43).unwrap().is_some());
+        let c = &mut st.campaign;
+        let r = c.raid.as_ref().unwrap();
+        assert_eq!((r.room_index, r.current_room_id), (2, 43));
+        select(c, 1);
+        assert!(!execute_play(c, &data.tables, &mut rng).unwrap());
+        let r = c.raid.as_ref().unwrap();
+        assert_eq!((r.floor, r.current_room_id), (2, 50));
+        assert_eq!(r.visited_rooms, BTreeSet::from([40, 43, 50]));
+        select(c, 1);
+        assert!(execute_play(c, &data.tables, &mut rng).unwrap());
+    }
+
+    #[test]
+    fn effective_power_drives_table_combos() {
+        let (mut c, mut t, mut rng) = fixture();
+        select(&mut c, 2);
+        t.room_types[0].stat_affinity = 3;
+        t.card_combos[0] = CardComboDef {
+            id: 77,
+            kind: CardComboKind::AllActor1,
+            min_cards: 2,
+            val_mode: CardComboScale::Count,
+            val_bonus: 2,
+            pt_mode: CardComboScale::Power,
+            pt_bonus: 3,
+            ..Default::default()
+        };
+        let r = c.raid.as_ref().unwrap();
+        let (power, combo) = selected_power_and_combos(r, &t);
+        assert_eq!(power, 12);
+        assert_eq!(combo.triggered_ids, [77]);
+        assert_eq!(combo.point_bonus, 12);
+        execute_play(&mut c, &t, &mut rng).unwrap();
+        assert_eq!(c.raid.unwrap().room_points, 42);
+        assert_eq!(c.card_combo_counts[&77], 1);
+        assert_eq!(c.global_card_combo_counts[&77], 1);
+    }
+
+    #[test]
+    fn hand_and_selected_effects() {
+        let (mut c, mut t, mut rng) = fixture();
+        c.raid_diff_mod = 4;
+        let r = c.raid.as_mut().unwrap();
+        r.use_counts.insert(9, 2);
+        r.discard.extend(r.deck.drain(0..4));
+        let r = c.raid.as_ref().unwrap();
+        for (name, expected) in [
+            (CardEffectId::DoubleVal, 6),
+            (CardEffectId::AddVal, 5),
+            (CardEffectId::SetVal, 2),
+            (CardEffectId::AddCountVal, 5),
+            (CardEffectId::SetCountVal, 2),
+            (CardEffectId::DivDeckSetVal, 4),
+            (CardEffectId::DivDiscardSetVal, 2),
+            (CardEffectId::ValUseCount, 6),
+            (CardEffectId::Use2SetVal, 3),
+            (CardEffectId::HoldAddNoExtra, 5),
+        ] {
+            t.cards[0].effect = name;
+            assert_eq!(selected_power_and_combos(r, &t).0, expected, "{name:?}");
+        }
+        for (name, expected) in [
+            (CardEffectId::Hold3AddDiff, 8),
+            (CardEffectId::DisableExtraMod, 2),
+            (CardEffectId::SetDiff, 2),
+            (CardEffectId::DoubleDiff, 12),
+            (CardEffectId::DivDiff, 3),
+            (CardEffectId::HoldAddNoExtra, 2),
+        ] {
+            t.cards[0].effect = name;
+            assert_eq!(target_difficulty(&c, r, &t), expected, "{name:?}");
+        }
+        for (name, expected) in [
+            (CardEffectId::Hold3AddEnc, 42),
+            (CardEffectId::Hold3DivEnc, 20),
+        ] {
+            t.cards[0].effect = name;
+            assert_eq!(effects(r, &t, &t.rooms[0]).encounter, expected);
+        }
+        select(&mut c, 2);
+        t.cards[0].effect = CardEffectId::Use2SetVal;
+        assert_eq!(selected_power_and_combos(c.raid.as_ref().unwrap(), &t).0, 4);
+        c.raid.as_mut().unwrap().hand[1].card_id = 1;
+        t.cards[0].effect = CardEffectId::DoubleVal;
+        for (target, expected) in [
+            (TargetCard::This, 9),
+            (TargetCard::Other, 9),
+            (TargetCard::All, 12),
+        ] {
+            t.cards[0].target_card = target;
+            assert_eq!(
+                selected_power_and_combos(c.raid.as_ref().unwrap(), &t).0,
+                expected
+            );
+        }
+        t.cards[0].target_room = TargetRoom::Cat(2);
+        assert_eq!(selected_power_and_combos(c.raid.as_ref().unwrap(), &t).0, 6);
+        t.cards[0].target_room = TargetRoom::Cat(3);
+        t.cards[0].effect = CardEffectId::HoldAddNoExtra;
+        execute_play(&mut c, &t, &mut rng).unwrap();
+        assert!(c.raid.unwrap().extra_mod_disabled);
+    }
+
+    #[test]
+    fn piles_and_persistent_power() {
+        for (name, hand, discard) in [
+            (CardEffectId::Use3Draw, 9, 7),
+            (CardEffectId::Use3Return, 7, 5),
+            (CardEffectId::Use3Salvage, 7, 5),
+            (CardEffectId::Use3Power, 7, 7),
+            (CardEffectId::SetValDiscard, 7, 10),
+            (CardEffectId::SwapHandDiscard, 7, 7),
+            (CardEffectId::SwapDeckDiscard, 7, 12),
+        ] {
+            let (mut c, mut t, mut rng) = fixture();
+            select(&mut c, 3);
+            let r = c.raid.as_mut().unwrap();
+            r.discard.extend(r.deck.drain(0..4));
+            let recovered = r.discard.last().unwrap().instance_id.clone();
+            t.cards[0].effect = name;
+            execute_play(&mut c, &t, &mut rng).unwrap();
+            let r = c.raid.unwrap();
+            assert_eq!((r.hand.len(), r.discard.len()), (hand, discard), "{name:?}");
+            assert_eq!(r.hand.len() + r.deck.len() + r.discard.len(), 20);
+            assert_eq!(r.use_counts[&9], 3);
+            if name == CardEffectId::Use3Power {
+                assert_eq!(r.hand.iter().filter(|c| c.power == 5).count(), 4);
+            }
+            if name == CardEffectId::Use3Salvage || name == CardEffectId::SwapHandDiscard {
+                assert!(r.hand.iter().any(|c| c.instance_id == recovered));
+            }
+        }
+    }
+
+    #[test]
+    fn failure_penalties() {
+        for (penalty, alarms, discard, vigilance) in [
+            (5, 0, 1, 0),
+            (1, 1, 1, 1),
+            (4, 0, 1, 0),
+            (3, 0, 1, 0),
+            (2, 1, 2, 0),
+        ] {
+            let (mut c, mut t, mut rng) = fixture();
+            t.rooms[0].base_diff = 90;
+            t.room_types[0].category_id = penalty;
+            c.raid.as_mut().unwrap().collected_treasures.push(1);
+            assert_eq!(execute_play(&mut c, &t, &mut rng).unwrap(), penalty == 5);
+            let r = c.raid.unwrap();
+            assert_eq!(r.collected_treasures.is_empty(), penalty == 5);
+            assert_eq!(
+                (
+                    r.alarms_triggered,
+                    r.discard.len(),
+                    c.buildings[0].vigilance
+                ),
+                (alarms, discard, vigilance)
+            );
+            assert_eq!((r.room_index, r.current_room_id), (0, 40));
+        }
+        let (mut c, mut t, mut rng) = fixture();
+        t.rooms[0].guard_name = "watch".into();
+        t.rooms[0].enc_rate = 98;
+        t.cards[0].effect = CardEffectId::Hold3AddEnc;
+        t.room_types.push(RoomTypeDef {
+            id: 2,
+            name: "watch".into(),
+            category_id: 3,
+            diff_base: 50,
+            ..Default::default()
+        });
+        execute_play(&mut c, &t, &mut rng).unwrap();
+        assert_eq!(c.raid.unwrap().alarms_triggered, 1);
+    }
+
+    #[test]
+    fn consecutive_skills_require_distinct_turns() {
+        let (mut c, mut t, _) = fixture();
+        t.cards[0].skill_flag = 0;
+        let r = c.raid.as_mut().unwrap();
+        let row = ResComboDef {
+            cond: ResComboCond::ConsecutiveCards(Skill),
+            threshold: 5,
+            param2: 1,
+            ..Default::default()
+        };
+        let turn = PlayedTurn {
+            cards: r.hand.clone(),
+            ..Default::default()
+        };
+        r.played_history = vec![turn.clone(); 4];
+        assert_eq!(result_times(&row, r, &t, None), None);
+        r.played_history.push(turn);
+        assert_eq!(result_times(&row, r, &t, None), Some(5));
+        r.played_history[2].cards.clear();
+        assert_eq!(result_times(&row, r, &t, None), None);
+    }
+
+    #[test]
+    fn all_result_conditions_scale_and_record_once() {
+        let (mut c, mut t, _) = fixture();
+        let b = &mut c.buildings[0];
+        b.info = 3;
+        b.info_max = 3;
+        b.rival_id = 4;
+        b.vigilance = 2;
+        let r = c.raid.as_mut().unwrap();
+        r.collected_treasures.push(1);
+        r.prepara_used = 1;
+        r.room_points = 60;
+        for _ in 0..2 {
+            let mut cards = r.hand.drain(..2).collect::<Vec<_>>();
+            cards[1].card_id = 6;
+            r.played_history.push(PlayedTurn {
+                cards,
+                combos: vec![77],
+                success: true,
+                category_id: 3,
+                points: 30,
+            });
+        }
+        use ResComboCond::*;
+        t.cards[0].attr = 1;
+        let cases = [
+            (EveryTurnClear, 2),
+            (EveryTurnCombo, 2),
+            (OnlyCards(&[Actor1, Actor2]), 4),
+            (EqualCards(&[Actor1, Actor2]), 2),
+            (CardCount(Actor1), 2),
+            (ConsecutiveCards(Actor1), 2),
+            (MajorityCard(Attr(1)), 4),
+            (ComboCount(77), 2),
+            (RivalActive, 1),
+            (FullFloorClear, 1),
+            (TotalTurnPoints, 60),
+            (InfoMaxed, 1),
+            (PreparaUsed, 1),
+            (BuildingVigilance, 2),
+            (TreasureCount, 1),
+            (ObstacleCategoryCount(3), 2),
+        ];
+        for (i, (kind, times)) in cases.iter().enumerate() {
+            let mut row = ResComboDef {
+                id: i as i32 + 11,
+                cond: *kind,
+                threshold: *times + 1,
+                eff_mode: ResComboScale::Times,
+                points: 2,
+                ..Default::default()
+            };
+            assert_eq!(result_times(&row, r, &t, Some(b)), None, "{kind:?}");
+            row.threshold = *times;
+            assert_eq!(result_times(&row, r, &t, Some(b)), Some(*times), "{kind:?}");
+            t.res_combos.push(row);
+        }
+        let res = settle_raid(&mut c, &t);
+        assert_eq!(res.res_combo_names.len(), 16);
+        assert_eq!(
+            res.res_combo_points,
+            cases.iter().map(|x| 2 * x.1).sum::<i32>()
+        );
+        assert_eq!(c.res_combo_counts, c.global_res_combo_counts);
+        assert_eq!(c.res_combo_counts.len(), 16);
+        assert!(c.res_combo_counts.values().all(|&n| n == 1));
+    }
+}

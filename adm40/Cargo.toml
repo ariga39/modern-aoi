@@ -1,0 +1,25 @@
+[package]
+license.workspace = true
+repository.workspace = true
+description = "ADM 4.0 rendering and localization proxy"
+publish = false
+name = "adm40"
+build = "../proxy/build.rs"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+context-probe = []
+
+[lib]
+path = "../proxy/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+encoding_rs = "0.8"
+aoi-assets = { path = "../assets" }
+windows-sys.workspace = true
+windows.workspace = true
+
+[build-dependencies]
+windows = { version = "0.62.2", default-features = false, features = ["Win32_Graphics_Direct3D_Fxc"] }

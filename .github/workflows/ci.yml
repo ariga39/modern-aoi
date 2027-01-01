@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check architecture and run gate self-tests
+        run: |
+          python3 scripts/check_arch.py --self-test
+          python3 scripts/check_gates.py --self-test
+          python3 scripts/check_arch.py
+      - &read-toolchain
+        name: Read Rust toolchain
+        id: rust
+        shell: python
+        run: |
+          import os, tomllib
+          with open("rust-toolchain.toml", "rb") as source:
+              config = tomllib.load(source)["toolchain"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("toolchain=" + config["channel"], file=output)
+              for key in ("components", "targets"):
+                  print(key + "=" + ",".join(config[key]), file=output)
+      - &install-toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          components: ${{ steps.rust.outputs.components }}
+          targets: ${{ steps.rust.outputs.targets }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p aoi-core -p aoi-title-kaitou -p aoi-cli -p aoi-gdext --all-targets -- -D warnings
+      - run: cargo clippy --locked -p aoi-gdext --no-default-features --all-targets -- -D warnings
+      - run: cargo test --locked -p aoi-core -p aoi-title-kaitou -p aoi-cli
+      - run: cargo test --locked -p aoi-assets
+
+  windows-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - *read-toolchain
+      - *install-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked -p launcher --all-targets -- -D warnings
+      - run: cargo clippy --locked -p aoi-assets -p adm41 -p adm40 -p probe -p acv --all-targets --target i686-pc-windows-msvc -- -D warnings
+      - run: cargo test --locked -p launcher
+      - run: cargo test --locked --target i686-pc-windows-msvc -p adm40 -p adm41 -p probe -p acv
+      - run: cargo test --locked --release --target i686-pc-windows-msvc -p acv

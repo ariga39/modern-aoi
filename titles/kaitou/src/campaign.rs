@@ -1,0 +1,362 @@
+use super::{
+    rules::{
+        BuildSlot, RivalRankingDef, RivalRankingSlot, TreaSlot, run_ranking_week,
+        run_rival_action_week, run_rival_season_start, trea_data_create,
+    },
+    tables::Tables,
+};
+use aoi_core::vm::{calc::Vars, prng::Random};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeckCard {
+    pub instance_id: String,
+    pub card_id: i32,
+    pub power: i32,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PlayedTurn {
+    pub cards: Vec<DeckCard>,
+    pub combos: Vec<i32>,
+    pub success: bool,
+    #[serde(default)]
+    pub category_id: i32,
+    pub points: i32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RaidState {
+    pub current_room_id: i32,
+    pub visited_rooms: BTreeSet<i32>,
+    pub played_history: Vec<PlayedTurn>,
+    pub bonus_draw_next: usize,
+    pub hand_power_boost: i32,
+    pub extra_mod_disabled: bool,
+    pub use_counts: BTreeMap<i32, i32>,
+    pub pending_retreat_or_move: bool,
+    pub build_id: i32,
+    pub floor: i32,
+    pub room_index: usize,
+    pub cleared_rooms: Vec<i32>,
+    pub deck: Vec<DeckCard>,
+    pub hand: Vec<DeckCard>,
+    pub discard: Vec<DeckCard>,
+    pub selected_cards: Vec<String>,
+    pub collected_treasures: Vec<i32>,
+    pub room_points: i32,
+    pub combo_count: i32,
+    pub room_clears: i32,
+    pub alarms_triggered: i32,
+    pub prepara_used: i32,
+    pub last_outcome: String,
+    pub finished: bool,
+    pub arrested: bool,
+    pub difficulty_override: Option<i32>,
+    pub power_bonus: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CampaignState {
+    pub week: usize,
+    pub season: i32,
+    pub total_points: i32,
+    pub season_points: i32,
+    pub carryover_points: i32,
+    pub player_rank: i32,
+    pub ranking_published: bool,
+    pub levels: Vec<usize>,
+    pub buildings: Vec<BuildSlot>,
+    pub rivals: Vec<RivalRankingSlot>,
+    pub rival_bonus: Vec<i32>,
+    pub sorted_ranking: Vec<(i32, i32)>,
+    pub prepara_stock: Vec<i32>,
+    pub deck: Vec<DeckCard>,
+    pub loot_held: BTreeSet<i32>,
+    pub loot_ever: BTreeSet<i32>,
+    pub card_combo_counts: BTreeMap<i32, i32>,
+    pub res_combo_counts: BTreeMap<i32, i32>,
+    pub trea_combo_counts: BTreeMap<i32, i32>,
+    pub target_building: Option<i32>,
+    pub raid_diff_mod: i32,
+    pub raid_rival_active: bool,
+    #[serde(default)]
+    pub raid_rival_id: i32,
+    #[serde(default)]
+    pub route_view_visible: bool,
+    #[serde(default)]
+    pub ng_plus_carryover: i32,
+    #[serde(default)]
+    pub trea_slots: Vec<TreaSlot>,
+    #[serde(default)]
+    pub global_card_combo_counts: BTreeMap<i32, i32>,
+    #[serde(default)]
+    pub global_res_combo_counts: BTreeMap<i32, i32>,
+    #[serde(default)]
+    pub global_trea_combo_counts: BTreeMap<i32, i32>,
+    pub raid: Option<RaidState>,
+}
+
+impl Default for CampaignState {
+    fn default() -> Self {
+        Self {
+            week: 0,
+            season: 0,
+            total_points: 0,
+            season_points: 0,
+            carryover_points: 0,
+            player_rank: 0,
+            ranking_published: false,
+            levels: vec![0; 20],
+            buildings: vec![],
+            rivals: vec![],
+            rival_bonus: vec![],
+            sorted_ranking: vec![],
+            prepara_stock: vec![0; 10],
+            deck: vec![],
+            loot_held: BTreeSet::new(),
+            loot_ever: BTreeSet::new(),
+            card_combo_counts: BTreeMap::new(),
+            res_combo_counts: BTreeMap::new(),
+            trea_combo_counts: BTreeMap::new(),
+            target_building: None,
+            raid_diff_mod: 0,
+            raid_rival_active: false,
+            raid_rival_id: 0,
+            route_view_visible: false,
+            ng_plus_carryover: 0,
+            trea_slots: vec![],
+            global_card_combo_counts: BTreeMap::new(),
+            global_res_combo_counts: BTreeMap::new(),
+            global_trea_combo_counts: BTreeMap::new(),
+            raid: None,
+        }
+    }
+}
+
+impl CampaignState {
+    pub fn new(t: &Tables) -> Self {
+        let mut levels = vec![0usize; t.stats.len().max(20)];
+        // Initial levels matching status.obj zero-cost Lv1 entries (actor_1 [0,1,0,1,0], actor_2 [1,0,0,0,1])
+        for (idx, st) in t.stats.iter().enumerate() {
+            if st.cost.get(1) == Some(&0) && !st.powers[1].is_empty() {
+                levels[idx] = 1;
+            }
+        }
+        let buildings = t
+            .buildings
+            .iter()
+            .map(|b| BuildSlot {
+                id: b.id,
+                info: 0,
+                info_max: b.info_max,
+                visited: 0,
+                open_week: if b.start == 0 { 0 } else { -1 },
+                force_open: 0,
+                vigilance: 0,
+                rival_id: 0,
+                rival_start_week: 0,
+                sabotage: 0,
+            })
+            .collect();
+        let rivals = t
+            .rivals
+            .iter()
+            .map(|r| RivalRankingSlot {
+                id: r.id,
+                points: 0,
+                scheduled_weeks: vec![2, 6, 10, 14, 18],
+                override_flag: 0,
+            })
+            .collect();
+        let rival_bonus = vec![0; t.rivals.len()];
+        let mut trea_slots = Vec::new();
+        for tr in &t.treasures {
+            if let Some(idx) = trea_data_create(&mut trea_slots, tr.id) {
+                trea_slots[idx].state = 1;
+                trea_slots[idx].build_id = tr.build_id;
+            }
+        }
+        let mut st = Self {
+            levels,
+            buildings,
+            rivals,
+            rival_bonus,
+            trea_slots,
+            prepara_stock: vec![0; t.preparations.len().max(10)],
+            ..Default::default()
+        };
+        st.rebuild_deck(t);
+        st
+    }
+
+    pub fn sync_counters(&self, t: &Tables, vars: &mut Vars) {
+        let Some(w) = t.weeks.get(self.week) else {
+            return;
+        };
+        for (k, v) in [
+            (30, self.week as i32),
+            (31, w.season),
+            (32, w.year),
+            (33, w.month),
+            (35, w.week_of_month),
+        ] {
+            vars.set((2, k), v);
+        }
+    }
+
+    pub fn rebuild_deck(&mut self, t: &Tables) {
+        let prev_disabled: BTreeSet<String> = self
+            .deck
+            .iter()
+            .filter(|c| !c.enabled)
+            .map(|c| c.instance_id.clone())
+            .collect();
+        let mut cards = Vec::new();
+        for (stat_idx, st) in t.stats.iter().enumerate() {
+            let lv = self.levels.get(stat_idx).copied().unwrap_or(0).min(5);
+            if stat_idx >= 18 {
+                continue;
+            }
+            let card_id = if stat_idx < 10 {
+                (stat_idx + 1) as i32
+            } else {
+                (stat_idx + 11) as i32
+            };
+            let fixed = t
+                .cards
+                .iter()
+                .find(|card| card.id == card_id)
+                .map(|card| card.fixed_power)
+                .filter(|&value| value != -100);
+            for (copy_idx, &power) in st.powers[lv].iter().enumerate() {
+                let instance_id = format!("c_{stat_idx}_{copy_idx}");
+                cards.push(DeckCard {
+                    enabled: !prev_disabled.contains(&instance_id),
+                    instance_id,
+                    card_id,
+                    power: fixed.unwrap_or(power),
+                });
+            }
+        }
+        self.deck = cards;
+    }
+
+    pub fn build_week_init(&mut self, t: &Tables, vars: &mut Vars) {
+        let week = self.week as i32;
+        for (slot, def) in self.buildings.iter_mut().zip(t.buildings.iter()) {
+            let flag_ok = def.flag == 0 || vars.get((0, def.flag)) != 0;
+            let in_window = week >= def.start && (def.end < 0 || week < def.end);
+            if flag_ok && in_window {
+                if slot.open_week < 0 {
+                    slot.open_week = week;
+                }
+            } else if slot.open_week > 0 {
+                slot.open_week = -1;
+            }
+        }
+    }
+
+    pub fn advance_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
+        self.week = (self.week + 1).min(t.weeks.len().saturating_sub(1));
+        if let Some(w) = t.weeks.get(self.week)
+            && w.season != self.season
+            && w.season > 0
+        {
+            self.season = w.season;
+            // Season-start rival placement across open buildings with treasures
+            for b in &mut self.buildings {
+                b.rival_id = 0;
+            }
+            let unlock_23 = vars.get((0, 90)) != 0;
+            let has_tr: Vec<bool> = self
+                .buildings
+                .iter()
+                .map(|b| {
+                    self.trea_slots
+                        .iter()
+                        .any(|s| s.state == 1 && s.build_id == b.id)
+                        || t.treasures.iter().any(|tr| tr.build_id == b.id)
+                })
+                .collect();
+            let _ = run_rival_season_start(
+                &mut self.buildings,
+                &has_tr,
+                self.week as i32,
+                0,
+                0,
+                unlock_23,
+                rng,
+            );
+        }
+        self.build_week_init(t, vars);
+        let unlock_23 = vars.get((0, 90)) != 0;
+        let _ = run_rival_action_week(&mut self.buildings, self.week as i32, unlock_23, rng);
+
+        let defs: Vec<RivalRankingDef> = t
+            .rivals
+            .iter()
+            .map(|r| {
+                let s_idx = (self.season.saturating_sub(1) as usize).min(4);
+                RivalRankingDef {
+                    id: r.id,
+                    target_points: r.targets[s_idx],
+                    var_min: r.var_min,
+                    var_max: r.var_max,
+                    cap: r.cap,
+                }
+            })
+            .collect();
+        let rank_res = run_ranking_week(
+            &defs,
+            &mut self.rivals,
+            self.week as i32,
+            self.season_points,
+            rng,
+        );
+        self.player_rank = rank_res.player_rank;
+        self.sorted_ranking = rank_res
+            .sorted_ids
+            .into_iter()
+            .zip(rank_res.sorted_pts)
+            .collect();
+        self.ranking_published = true;
+        self.sync_counters(t, vars);
+    }
+
+    pub fn recompute_trea_combos(&mut self, t: &Tables) -> i32 {
+        let held_names: BTreeSet<&str> = self
+            .loot_held
+            .iter()
+            .filter_map(|id| t.treasures.iter().find(|tr| tr.id == *id))
+            .map(|tr| tr.name.as_str())
+            .collect();
+        let mut newly_awarded = 0;
+        for c in &t.trea_combos {
+            if !c.items.is_empty()
+                && c.items
+                    .iter()
+                    .all(|name| held_names.contains(name.as_str()))
+            {
+                let entry = self.trea_combo_counts.entry(c.id).or_insert(0);
+                if *entry == 0 {
+                    *entry = 1;
+                    newly_awarded += c.points;
+                }
+            }
+        }
+        newly_awarded
+    }
+
+    pub fn ranking_rank_of(&self, id: i32) -> i32 {
+        let key = if id == 0 { -1 } else { id };
+        self.sorted_ranking
+            .iter()
+            .position(|(rid, _)| *rid == key)
+            .map(|i| (i + 1) as i32)
+            .unwrap_or(50)
+    }
+}

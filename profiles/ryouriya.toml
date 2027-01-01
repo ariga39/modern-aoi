@@ -1,0 +1,29 @@
+id = "ryouriya"
+title = "悪魔娘の看板料理"
+exe = "RyouriyaDMM.exe"
+engine = "acv_d3d9"
+pack_name = "ryouriya"
+dialogue_scale = 118
+
+[script_vm]
+main_timestamp = 0x562f0751
+main_size_of_image = 0x000a3000
+dialogue_caller_rva = 0xd094
+log_caller_rva = 0x150e
+vm_ptr_rva = 0x89b78
+buf_offset = 0x34
+len_offset = 0x44
+pc_offset = 0x40
+
+[[editions]]
+name = "DMM"
+ags_dll = "Ags5.dll"
+ags_sha256 = "a5557e916592207a38136d6fa905636641036817392f9a697ec98e9c1100e8f3"
+acv_original_sha256 = "dd7c27bde30acb2ee068de672ca8b6593246fa5e4d488b5e39b8a5c13d9a3b4b"
+certified_files = [
+    { name = "Aoi5.dll", sha256 = "cbd4cc3fc9e3dbf7f9055cd0c3c9d04c56896d8464780bb01e093feb260ef1a8" },
+    { name = "AoiCmp5.dll", sha256 = "7ded06a9fc082bc64efbdf5e1772cef802004fc073c0b5537fc5dc7ac4657812" },
+    { name = "pgsv.dll", sha256 = "fac9a20ef256417dcc42d85aa7a0db0ee5eaa6acff94fb5e633d172d40f8fe32" },
+    { name = "PgsvTd.dll", sha256 = "dba5a8cae6fd8c084d788e6f044280bdff3ae4ae18530de05a9b902d67225df3" },
+    { name = "RyouriyaDMM.exe", sha256 = "2d8d7ce69b9c88704042c09cf870a8266349897d11983f259eca8286a88dcb0c" },
+]

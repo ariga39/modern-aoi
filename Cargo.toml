@@ -1,0 +1,12 @@
+[workspace]
+members = ["assets", "proxy", "adm40", "probe", "launcher", "acv", "aoi-core", "aoi-cli", "aoi-gdext", "titles/kaitou"]
+default-members = ["assets"]
+resolver = "3"
+
+[workspace.package]
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/ariga39/modern-aoi"
+
+[workspace.dependencies]
+windows = { version = "0.62.2", default-features = false, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_Memory"] }

@@ -1,0 +1,276 @@
+class_name AoiViewportShell
+extends Control
+
+const DebugOverlay = preload("res://common/AoiDebugOverlay.gd")
+const SKIP_INTERVAL: float = 1.0 / 25.0
+
+var title_id: String = ""
+var key_actions: Array[String] = []
+var confirm_actions: Array[String] = ["advance"]
+var cancel_actions: Array[String] = ["modal:cancel", "detail:close", "back"]
+var option_actions: Array[String] = ["open:option"]
+var active_tick_screens: Array[String] = []
+
+var bridge: AoiBridge
+var loader: BlueprintLoader
+var debug_overlay: DebugOverlay
+var streamer_on: bool = false
+var skip_held: bool = false
+var _skip_keys: Array[Key] = []
+var _skip_elapsed: float = 0.0
+var _tick_elapsed: float = 0.0
+var _focused: bool = true
+var _idle: float = 0.0
+var _fullscreen: Variant = null
+var _dialogue: AoiTextBox
+var _line_id: Variant
+var _history_len: Variant
+
+func boot_shell(game_dir: String, profile_dir: String, tsv_path: String, hd_dir: String, streamer: bool) -> String:
+	mouse_filter = MOUSE_FILTER_IGNORE
+	streamer_on = streamer
+	bridge = AoiBridge.new()
+	var error: String = bridge.boot(title_id, game_dir, profile_dir, tsv_path, hd_dir, streamer)
+	if not error.is_empty():
+		return error
+	loader = BlueprintLoader.new()
+	add_child(loader)
+	if loader.rendered.connect(_sync_page) != OK:
+		return "Could not connect page updates"
+	loader.start(bridge)
+	debug_overlay = DebugOverlay.new()
+	add_child(debug_overlay)
+	debug_overlay.attach(loader)
+	return ""
+
+# Run after reconciliation and before the new page's audio commands are consumed.
+func _sync_page() -> void:
+	var values: Dictionary = loader.view["values"]
+	var changed: bool = _line_id != values.get("line_id") or _history_len != values.get("history_len")
+	if changed and _line_id != null and not loader.audio.keep_voice_on_advance:
+		loader.audio.stop_channel("voice")
+	loader.audio.keep_voice_on_advance = BlueprintData.flag(values.get("page_voice_keep", false))
+	_line_id = values.get("line_id")
+	_history_len = values.get("history_len")
+	var roles: Dictionary = BlueprintData.dict(loader.blueprint.get("roles", {}))
+	var box_id: String = str(roles.get("dialogue_box", ""))
+	var box: AoiTextBox = null if box_id.is_empty() else loader.find_child(box_id, true, false) as AoiTextBox
+	if box != null and (changed or box != _dialogue):
+		var cps: float = BlueprintData.number(values.get("text_speed_cps", 0.0))
+		box.start_reveal(0.0 if skip_held or BlueprintData.flag(values.get("skip_mode", false)) else cps)
+	_dialogue = box
+	for node_id: String in BlueprintData.array(roles.get("alpha_nodes", [])):
+		var backing: CanvasItem = loader.find_child(node_id, true, false) as CanvasItem
+		if backing != null:
+			backing.modulate.a = clampf(BlueprintData.number(values.get("window_alpha_opacity", 1.0)), 0.15, 1.0)
+
+func _process(delta: float) -> void:
+	if loader == null or loader.view.is_empty():
+		return
+	var view: Dictionary = loader.view
+	if view.get("feedback") == "quit":
+		get_tree().quit()
+		return
+	var values: Dictionary = view["values"]
+	var fullscreen: bool = BlueprintData.flag(values.get("fullscreen", false))
+	if _fullscreen != fullscreen:
+		_fullscreen = fullscreen
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED)
+	var timeout: float = BlueprintData.number(values.get("cursor_hide_secs", 0.0))
+	if _focused and timeout > 0.0:
+		_idle += delta
+		if _idle >= timeout and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE:
+			Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+	elif _idle > 0.0:
+		_show_cursor()
+	var skipping: bool = BlueprintData.flag(values.get("skip_mode", false))
+	if _dialogue != null:
+		if skipping or skip_held:
+			_dialogue.complete_reveal()
+		else:
+			_dialogue.step_reveal(delta)
+	_tick(delta, values, skipping)
+
+func _tick(delta: float, values: Dictionary, skipping: bool) -> void:
+	var view: Dictionary = loader.view
+	var avail: Array = view["available_actions"]
+	if view.get("modal") != null:
+		_tick_elapsed = 0.0
+		_skip_elapsed = 0.0
+		return
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		return
+	if skip_held and avail.has("advance"):
+		_tick_elapsed = 0.0
+		if _has_choices() or not (BlueprintData.flag(values.get("skip_all", false)) or BlueprintData.flag(values.get("was_read", true))):
+			_skip_elapsed = 0.0
+			return
+		_skip_elapsed += delta
+		if _skip_elapsed >= SKIP_INTERVAL:
+			_skip_elapsed = fmod(_skip_elapsed, SKIP_INTERVAL)
+			loader.send("advance")
+		return
+	_skip_elapsed = 0.0
+	var auto_mode: bool = BlueprintData.flag(values.get("auto_mode", false))
+	var active: bool = view["screen_id"] in active_tick_screens or BlueprintData.flag(values.get("wait_active", false))
+	var roles: Dictionary = BlueprintData.dict(loader.blueprint.get("roles", {}))
+	for track: String in BlueprintData.array(roles.get("tick_tracks", [])):
+		if BlueprintData.dict(view["tracks"]).has(track):
+			active = true
+			break
+	if not avail.has("tick") or not (active or auto_mode or skipping):
+		_tick_elapsed = 0.0
+		return
+	if auto_mode and not skipping and not skip_held and BlueprintData.flag(values.get("auto_voice_wait", false)) and loader.audio.is_channel_playing("voice"):
+		return
+	_tick_elapsed += delta
+	var ticks: int = floori(_tick_elapsed * 60.0)
+	if ticks > 0:
+		_tick_elapsed -= ticks / 60.0
+		loader.send("tick", ticks)
+
+func _show_cursor() -> void:
+	_idle = 0.0
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+
+func _notification(what: int) -> void:
+	if what not in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_IN]:
+		return
+	_focused = what == NOTIFICATION_APPLICATION_FOCUS_IN
+	if not _focused:
+		_skip_keys.clear()
+		skip_held = false
+		_show_cursor()
+	if loader != null and not loader.view.is_empty():
+		var values: Dictionary = loader.view["values"]
+		loader.audio.set_focus_attenuation(0.0 if _focused else BlueprintData.number(values.get("inactive_audio_db", 0.0)))
+
+func _exit_tree() -> void:
+	_show_cursor()
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_show_cursor()
+	if loader == null or loader.view.is_empty():
+		return
+	if event is InputEventKey:
+		var key: InputEventKey = event as InputEventKey
+		if not key.pressed:
+			_skip_keys.erase(key.keycode)
+			skip_held = not _skip_keys.is_empty()
+			if not skip_held:
+				_skip_elapsed = 0.0
+			return
+		var slot: Variant = BlueprintData.dict(loader.view["values"]).get("keyconfig_listening")
+		if slot != null:
+			get_viewport().set_input_as_handled()
+			var key_name: String = OS.get_keycode_string(key.keycode)
+			if not key.echo and not key_name.is_empty():
+				loader.send("keyconfig:rebind:%d" % BlueprintData.integer(slot), key_name)
+	# GUI controls with STOP consume even secondary clicks before unhandled input.
+	elif event is InputEventMouseButton and event.is_pressed() and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_RIGHT:
+		var hovered: Control = get_viewport().gui_get_hovered_control()
+		if loader.view.get("modal") != null or (hovered != null and hovered.mouse_filter == MOUSE_FILTER_STOP):
+			_unhandled_input(event)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if loader == null or loader.view.is_empty() or not event.is_pressed() or event.is_echo():
+		return
+	var handled: bool = false
+	if event is InputEventMouseButton:
+		match (event as InputEventMouseButton).button_index:
+			MOUSE_BUTTON_LEFT:
+				handled = _confirm()
+			MOUSE_BUTTON_RIGHT:
+				handled = _cancel(true)
+	elif event is InputEventKey:
+		handled = _key_pressed((event as InputEventKey).keycode)
+	if handled:
+		get_viewport().set_input_as_handled()
+
+func _key_pressed(code: Key) -> bool:
+	match code:
+		KEY_F3:
+			debug_overlay.toggle()
+		KEY_F4:
+			var _path: String = debug_overlay.dump_trace()
+		KEY_F9:
+			streamer_on = not streamer_on
+			var _snapshot: String = bridge.set_streamer(streamer_on)
+		KEY_F11:
+			loader.send("ui:fullscreen")
+		_:
+			var values: Dictionary = loader.view["values"]
+			var action: String = _key_action(code, BlueprintData.array(values.get("key_bindings", [])))
+			match action:
+				"confirm":
+					return _confirm()
+				"cancel":
+					return _cancel(false)
+				"skip_hold":
+					if not _skip_keys.has(code):
+						_skip_keys.append(code)
+					skip_held = true
+				"open:option":
+					return _send_first(option_actions)
+				_:
+					return not action.is_empty() and _send_first([action])
+	return true
+
+func _key_action(code: Key, bindings: Array) -> String:
+	if code == KEY_CTRL:
+		return "skip_hold"
+	var key_name: String = OS.get_keycode_string(code)
+	for i: int in bindings.size():
+		if bindings[i] == key_name or bindings[i] == "Key" + key_name:
+			if i < key_actions.size():
+				return key_actions[i]
+	var confirm_idx: int = key_actions.find("confirm")
+	var cancel_idx: int = key_actions.find("cancel")
+	if code in [KEY_SPACE, KEY_ENTER] and (confirm_idx < 0 or confirm_idx >= bindings.size() or bindings[confirm_idx] == null):
+		return "confirm"
+	if code == KEY_ESCAPE and (cancel_idx < 0 or cancel_idx >= bindings.size() or bindings[cancel_idx] == null):
+		return "cancel"
+	return ""
+
+func _has_choices() -> bool:
+	var lists: Dictionary = loader.view["lists"]
+	var roles: Dictionary = BlueprintData.dict(loader.blueprint.get("roles", {}))
+	var key: String = str(roles.get("choice_list", ""))
+	return not key.is_empty() and not BlueprintData.array(lists.get(key, [])).is_empty()
+
+func _confirm() -> bool:
+	if loader.view.get("modal") != null:
+		return false
+	var values: Dictionary = loader.view["values"]
+	if _dialogue != null and _dialogue.is_revealing() and BlueprintData.flag(values.get("click_all", true)):
+		_dialogue.complete_reveal()
+		return true
+	if _has_choices():
+		return false
+	return _send_first(confirm_actions, true)
+
+func _cancel(mouse: bool) -> bool:
+	var avail: Array = loader.view["available_actions"]
+	var values: Dictionary = loader.view["values"]
+	if loader.view.get("modal") != null and avail.has("modal:cancel"):
+		loader.send("modal:cancel")
+	elif avail.has("detail:close"):
+		loader.send("detail:close")
+	elif mouse and avail.has("ui:hide_box"):
+		loader.send("ui:hide_box" if BlueprintData.flag(values.get("right_click_hide", true)) else "ui:skip")
+	elif not mouse and avail.has("ui:hide_box") and not BlueprintData.flag(values.get("show_message_box", true)):
+		loader.send("ui:hide_box")
+	else:
+		return _send_first(cancel_actions) or _send_first(option_actions)
+	return true
+
+func _send_first(actions: Array[String], confirming: bool = false) -> bool:
+	var avail: Array = loader.view["available_actions"]
+	for action: String in actions:
+		if avail.has(action):
+			if confirming and _line_id == null and not loader.audio.keep_voice_on_advance:
+				loader.audio.stop_channel("voice")
+			loader.send(action)
+			return true
+	return false
