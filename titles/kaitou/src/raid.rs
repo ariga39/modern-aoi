@@ -1651,3 +1651,257 @@ fn escape_retreat_and_capture_settle_once() {
         assert_eq!(c.carryover_points, i32::from(!arrested));
     }
 }
+
+#[cfg(test)]
+mod settlement {
+    use super::*;
+    use crate::{
+        Data, flow_raid,
+        rules::CardComboKind,
+        state::{KaitouState, Screen},
+        tables::*,
+    };
+    use aoi_core::{
+        profile::{Profile, Progress},
+        session::{SemanticAction, TitleProjection},
+    };
+    use serde_json::json;
+
+    fn fixture() -> Data {
+        let mut data = Data::default();
+        data.scripts.insert(
+            "bo0100.box".into(),
+            vec![aoi_core::vm::runtime::Script {
+                path: "week".into(),
+                code: vec![aoi_core::vm::Instruction {
+                    pc: 0,
+                    end_pc: 1,
+                    opcode: aoi_core::vm::Opcode::Non,
+                    operands: vec![],
+                    target: None,
+                }],
+            }],
+        );
+        let t = &mut data.tables;
+        for i in 1..=2 {
+            t.weeks.push(WeekDef {
+                calendar_week: i,
+                banner_idx: None,
+                year: 1,
+                month: 1,
+                week_of_month: i,
+                season: 1,
+                actionable: true,
+                label: "Week".into(),
+            });
+        }
+        t.rooms.push(RoomDef {
+            id: 1,
+            build_id: 1,
+            floor: 1,
+            base_diff: 1,
+            ..Default::default()
+        });
+        t.room_types.push(RoomTypeDef {
+            points: 20,
+            category_id: 1,
+            ..Default::default()
+        });
+        t.cards.push(CardDef {
+            id: 1,
+            attr: 1,
+            skill_flag: -1,
+            ..Default::default()
+        });
+        t.card_combos.push(CardComboDef {
+            id: 2,
+            kind: CardComboKind::AnyCards,
+            min_cards: 2,
+            pt_bonus: 4,
+            ..Default::default()
+        });
+        t.res_combos.push(ResComboDef {
+            id: 3,
+            name: "Clean".into(),
+            cond: ResComboCond::EveryTurnClear,
+            points: 6,
+            ..Default::default()
+        });
+        t.treasures.push(TreasureDef {
+            id: 7,
+            name: "Gem".into(),
+            category: "Stone".into(),
+            rank: 1,
+            build_id: 1,
+            points: 12,
+            growth_points: 3,
+        });
+        t.trea_combos.push(TreaComboDef {
+            id: 4,
+            name: "Set".into(),
+            items: vec!["Gem".into()],
+            points: 8,
+            desc: String::new(),
+        });
+        data
+    }
+
+    #[test]
+    fn combined_rewards_and_repeat_pickup() {
+        transaction(0, 0, 0, 0);
+        transaction(1, 1, 0, 3);
+    }
+
+    #[test]
+    fn inherited_discovery_and_independent_counts() {
+        transaction(0, 7, 14, 14);
+        transaction(2, 9, 5, 96);
+    }
+
+    #[test]
+    fn growth_at_and_across_cap() {
+        transaction(3, 12, 11, 98);
+        transaction(4, 14, 12, 99);
+    }
+
+    fn transaction(current: i32, lifetime: i32, inherited: i32, growth: i32) {
+        let data = fixture();
+        let t = &data.tables;
+        let mut c = CampaignState::new(t);
+        c.ng_plus_carryover = inherited;
+        c.total_points = 100 + inherited;
+        c.season_points = 11;
+        c.carryover_points = growth;
+        c.levels[10] = 5;
+        c.deck = (0..6)
+            .map(|i| DeckCard {
+                instance_id: i.to_string(),
+                card_id: 1,
+                power: 3,
+                enabled: true,
+            })
+            .collect();
+        if lifetime > 0 {
+            c.loot_ever.insert(7);
+            c.global_loot_counts.insert(7, lifetime);
+            c.global_trea_combo_counts.insert(4, 2);
+        }
+        if current > 0 {
+            c.loot_held.insert(7);
+            c.loot_counts.insert(7, current);
+            c.trea_slots[0].state = 2;
+            c.trea_slots[0].build_id = 0;
+            c.trea_combo_counts.insert(4, 1);
+        }
+        c.card_combo_counts.insert(2, 2);
+        c.global_card_combo_counts.insert(2, 9);
+        c.res_combo_counts.insert(3, 1);
+        c.global_res_combo_counts.insert(3, 8);
+        let mut rng = Random::new(17);
+        start_raid(&mut c, t, 1, &mut rng).unwrap();
+        let r = c.raid.as_mut().unwrap();
+        r.selected_cards = r.hand[..2].iter().map(|d| d.instance_id.clone()).collect();
+        let mut st = KaitouState {
+            screen: Screen::InfiltrationWnd,
+            campaign: c.clone(),
+            ..Default::default()
+        };
+        let mut p = Progress::default();
+        p.vm.rng = rng.clone();
+        assert!(execute_play(&mut c, t, &mut rng).unwrap());
+        assert_eq!(c.raid.as_ref().unwrap().collected_treasures, [7]);
+        assert_eq!(c.loot_counts.get(&7).copied().unwrap_or(0), current);
+        assert_eq!(c.global_loot_counts.get(&7).copied().unwrap_or(0), lifetime);
+        assert_eq!(
+            (c.total_points, c.season_points, c.carryover_points),
+            (100 + inherited, 11, growth)
+        );
+        let result = settle_raid(&mut c, t);
+        let set = if current == 0 { 8 } else { 0 };
+        let points = 42 + set;
+        assert!(!result.arrested);
+        assert_eq!(result.rooms_cleared, 1);
+        assert_eq!(result.treasure_names, ["Gem"]);
+        assert_eq!(result.res_combo_names, ["Clean"]);
+        assert_eq!(result.trea_combo_names.len(), usize::from(current == 0));
+        assert_eq!(
+            [
+                result.room_points,
+                result.res_combo_points,
+                result.treasure_points,
+                result.trea_combo_points,
+                result.total_points
+            ],
+            [24, 6, 12, set, points]
+        );
+        assert_eq!(
+            (c.total_points, c.season_points),
+            (100 + inherited + points, 11 + points)
+        );
+        assert_eq!(
+            (c.carryover_points, c.ng_plus_carryover, c.levels[10]),
+            ((growth + 3).min(99), inherited, 5)
+        );
+        assert!(c.loot_held.contains(&7) && c.loot_ever.contains(&7) && c.trea_slots[0].is_held());
+        assert_eq!(
+            (c.loot_counts[&7], c.global_loot_counts[&7]),
+            (current + 1, lifetime + 1)
+        );
+        assert_eq!(
+            (c.card_combo_counts[&2], c.global_card_combo_counts[&2]),
+            (3, 10)
+        );
+        assert_eq!(
+            (c.res_combo_counts[&3], c.global_res_combo_counts[&3]),
+            (2, 9)
+        );
+        assert_eq!(
+            (c.trea_combo_counts[&4], c.global_trea_combo_counts[&4]),
+            (1, 2 * i32::from(lifetime > 0) + i32::from(current == 0))
+        );
+        let after = json!(c);
+        assert_eq!(settle_raid(&mut c, t).total_points, 0);
+        assert_eq!(json!(c), after);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = Profile::open(dir.path()).unwrap();
+        let send = |st: &mut KaitouState, p: &mut Progress, profile: &mut Profile, target: &str| {
+            flow_raid::apply_action(
+                &data,
+                st,
+                p,
+                profile,
+                &SemanticAction {
+                    target: target.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        };
+        send(&mut st, &mut p, &mut profile, "raid:execute");
+        assert_eq!(st.screen, Screen::BuildResult);
+        assert_eq!(json!(st.campaign), after);
+        assert!(st.campaign.raid.is_none());
+        let mut view = TitleProjection::default();
+        flow_raid::populate_projection(&data, &st, false, &Default::default(), &mut view);
+        assert_eq!(view.values["treasure_0"], "Gem");
+        assert_eq!(view.values["result_0"], 12);
+        assert_eq!(view.variants["result_1"], "off");
+        assert_eq!(view.values["result_xp_gain_0"], "  2");
+        assert_eq!(view.values["result_xp_level_0"], " 5");
+        for (i, n) in [20, 4, 6, 12, set, points].into_iter().enumerate() {
+            assert_eq!(view.values[&format!("points_{i}")], n);
+        }
+        let ui = json!(st.ui);
+        settle_raid(&mut st.campaign, &data.tables);
+        assert_eq!(json!(st.ui), ui);
+        assert_eq!(json!(st.campaign), after);
+        send(&mut st, &mut p, &mut profile, "raid:finish");
+        assert_eq!(st.screen, Screen::OfficeWnd);
+        assert_eq!(st.campaign.week, 1);
+        assert_eq!(st.campaign.total_points, c.total_points);
+        assert_eq!(st.campaign.loot_counts, c.loot_counts);
+        assert_eq!(st.campaign.carryover_points, c.carryover_points);
+    }
+}
