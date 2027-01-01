@@ -29,6 +29,16 @@ pub struct Progress {
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub title_state: serde_json::Value,
 }
+impl Progress {
+    fn valid_for_save(&self) -> bool {
+        self.vm.valid()
+            && matches!(
+                (&self.boundary, self.checkpoint.is_some()),
+                (Boundary::End | Boundary::Custom(_), true)
+                    | (Boundary::Line(_) | Boundary::Movie(_), false)
+            )
+    }
+}
 const SAVE_VERSION: u32 = 2;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Save {
@@ -191,6 +201,7 @@ pub enum ProfileError {
     Corrupt(PathBuf),
     Io(io::Error),
     InvalidSlot,
+    InvalidProgress,
 }
 impl From<io::Error> for ProfileError {
     fn from(e: io::Error) -> Self {
@@ -386,13 +397,7 @@ impl Profile {
         let path = self.slot(n)?;
         let s: Option<Save> = read(&path)?;
         if let Some(save) = &s
-            && (save.version != SAVE_VERSION
-                || !save.progress.vm.valid()
-                || !matches!(
-                    (&save.progress.boundary, save.progress.checkpoint.is_some()),
-                    (Boundary::End | Boundary::Custom(_), true)
-                        | (Boundary::Line(_) | Boundary::Movie(_), false)
-                ))
+            && (save.version != SAVE_VERSION || !save.progress.valid_for_save())
         {
             return Err(ProfileError::Corrupt(path));
         }
@@ -400,6 +405,9 @@ impl Profile {
     }
     pub fn save(&self, n: u8, note: String, progress: &Progress) -> Result<()> {
         self.load(n)?;
+        if !progress.valid_for_save() {
+            return Err(ProfileError::InvalidProgress);
+        }
         let save = Save {
             version: SAVE_VERSION,
             note,
