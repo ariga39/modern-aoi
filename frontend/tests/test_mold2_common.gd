@@ -101,6 +101,23 @@ func check_popup_regions(panel: Dictionary, origin: Vector2) -> void:
 		check(atlas.region == regions[i], "Popup piece %d expected %s, got %s" % [i, regions[i], atlas.region])
 	popup.free()
 
+func check_variant_dim() -> void:
+	var button: AoiSpriteButton = loader.get_node("double") as AoiSpriteButton
+	var inactive: Dictionary = loader.view.duplicate()
+	inactive["available_actions"] = ["open"]
+	loader.render(inactive)
+	check(loader.dim_z == RenderingServer.CANVAS_ITEM_Z_MIN, "Inactive variant cast a shade")
+	check(not loader.behind_dim(button) and button.disabled and button.modulate != Color.WHITE, "Inactive overlay lost disabled tint")
+
+	loader.send("open")
+	var shade: Control = loader.get_node("overlay/shade") as Control
+	var panel: Control = loader.get_node("overlay/editor") as Control
+	check(loader.dim_z == 20, "Expected overlay z 10 plus shade z 10")
+	check(loader.behind_dim(button) and button.disabled and button.modulate == Color.WHITE, "Backdrop shaded twice")
+	check(not loader.behind_dim(shade) and not loader.behind_dim(panel), "Shade affected controls at or above it")
+	loader.send("cancel")
+	check(loader.dim_z == RenderingServer.CANVAS_ITEM_Z_MIN, "Closed variant retained its shade")
+
 func run() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	tmp = args[0]
@@ -127,6 +144,7 @@ func run() -> void:
 	if args[2] == "reload":
 		await verify_reload()
 		return
+	check_variant_dim()
 	check(gate(), "geometry")
 	var cards: Control = loader.get_node("cards") as Control
 	cards.position.x += 1
@@ -335,6 +353,8 @@ func verify_reload() -> void:
 	bridge = null
 	await process_frame
 	await verify_orbit()
+	# The Dummy mixer releases stopped playbacks asynchronously.
+	await create_timer(0.15).timeout
 	if not failed:
 		print("MOLD2 PASS")
 	quit(1 if failed else 0)

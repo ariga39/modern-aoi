@@ -670,6 +670,12 @@ mod tests {
         }
     }
 
+    // Each fixture starts with a fresh seed and consumes less than one MT block.
+    fn assert_draws(rng: &Random, seed: u32, expected: usize) {
+        let state = serde_json::to_value(rng).unwrap();
+        assert_eq!(state["index"], expected, "draw count for seed={seed}");
+    }
+
     #[test]
     fn ranking_transaction_matches_oracle_seeds() {
         let defs = vec![
@@ -785,6 +791,7 @@ mod tests {
             assert_eq!(res.sorted_pts, exp_pts);
             assert_eq!(res.player_rank, exp_rank);
             assert!(slots.iter().all(|s| s.override_flag == 0));
+            assert_draws(&rng, seed, 2);
             assert_eq!(rng.aoi_random(0, 0x7fff_ffff), exp_next_mt);
         }
     }
@@ -890,6 +897,7 @@ mod tests {
             assert_eq!(out.active_count, 3, "seed={seed}");
             let got: Vec<(i32, i32)> = b.iter().map(|s| (s.rival_id, s.rival_start_week)).collect();
             assert_eq!(got, exp_slots, "seed={seed}");
+            assert_draws(&rng, seed, 3);
             assert_eq!(rng.aoi_random(0, 0x7fff_ffff), exp_next_mt, "seed={seed}");
         }
     }
@@ -915,6 +923,7 @@ mod tests {
             assert_eq!(placed, 2);
             let got: Vec<i32> = b.iter().map(|s| s.rival_id).collect();
             assert_eq!(got, exp_rivals, "seed={seed}");
+            assert_draws(&rng, seed, 7);
             assert_eq!(rng.aoi_random(0, 0x7fff_ffff), exp_next_mt, "seed={seed}");
         }
     }

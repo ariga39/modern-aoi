@@ -87,6 +87,13 @@ func _exercise() -> void:
 	_expect(str(_values().get("deck_all_on")).to_int() == count - 1, "Toggle failed")
 	_send("cards:apply")
 	_expect(_screen() == "OfficeWnd", "Apply failed")
+	# Verify persistence, then take the full deck so the raid can outlast three rooms.
+	_send("office:cardctrl")
+	_expect(str(_values().get("deck_all_on")).to_int() == count - 1, "Deck change was lost")
+	_send("deck:select_all")
+	_expect(_values()["deck_all_on"] == _values()["deck_all_tot"], "Incomplete raid deck")
+	_send("cards:apply")
+	_expect(_screen() == "OfficeWnd", "Full deck apply failed")
 	var date: String = str(_values().get("calendar_date"))
 	var stock: Variant = _values().get("stock")
 	_send("office:prepara")

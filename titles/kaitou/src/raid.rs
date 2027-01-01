@@ -246,13 +246,10 @@ fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) ->
         }
         let effect = def.effect;
         let param = def.effect_param;
-        let count = |played: bool| {
-            r.hand
-                .iter()
-                .filter(|x| {
-                    x.card_id == card.card_id
-                        && (!played || r.selected_cards.contains(&x.instance_id))
-                })
+        let copies = || r.hand.iter().filter(|x| x.card_id == card.card_id);
+        let count_selected = |selected: bool| {
+            copies()
+                .filter(|x| r.selected_cards.contains(&x.instance_id) == selected)
                 .count()
         };
         if held.insert(card.card_id) {
@@ -261,9 +258,9 @@ fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) ->
                     result.extra_power += param;
                     result.disabled = true;
                 }
-                Hold3AddDiff if count(false) >= 3 => result.diff += param,
-                Hold3AddEnc if count(false) >= 3 => result.encounter += param,
-                Hold3DivEnc if count(false) >= 3 => result.encounter /= param.max(1),
+                Hold3AddDiff if count_selected(false) >= 3 => result.diff += param,
+                Hold3AddEnc if copies().count() >= 3 => result.encounter += param,
+                Hold3DivEnc if copies().count() >= 3 => result.encounter /= param.max(1),
                 _ => {}
             }
         }
@@ -273,11 +270,11 @@ fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) ->
         match effect {
             DisableExtraMod => result.disabled = true,
             Use3Draw | Use3Return | Use3Salvage | Use3Power
-                if count(true) < 3 || !used.insert(card.card_id) =>
+                if count_selected(true) < 3 || !used.insert(card.card_id) =>
             {
                 continue;
             }
-            Use2SetVal if count(true) < 2 => continue,
+            Use2SetVal if count_selected(true) < 2 => continue,
             _ => {}
         }
         result.active.push((index, effect, param, def.target_card));
@@ -1381,6 +1378,20 @@ mod raid_tests {
         assert_eq!(c.raid.unwrap().room_points, 42);
         assert_eq!(c.card_combo_counts[&77], 1);
         assert_eq!(c.global_card_combo_counts[&77], 1);
+    }
+
+    #[test]
+    fn held_difficulty_excludes_selected_cards_but_encounter_counts_the_hand() {
+        let (mut c, mut t, _) = fixture();
+        c.raid.as_mut().unwrap().hand.truncate(4);
+        for (selected, delta) in [(1, 2), (2, 0)] {
+            select(&mut c, selected);
+            let r = c.raid.as_ref().unwrap();
+            t.cards[0].effect = CardEffectId::Hold3AddDiff;
+            assert_eq!(effects(r, &t, &t.rooms[0]).diff, delta);
+            t.cards[0].effect = CardEffectId::Hold3AddEnc;
+            assert_eq!(effects(r, &t, &t.rooms[0]).encounter, 42);
+        }
     }
 
     #[test]

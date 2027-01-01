@@ -3,7 +3,7 @@ use aoi_core::blueprint::{
     ActiveCells, ButtonCells, CropMode, MediaId, NodeKind as Node, PlacementRule,
 };
 use aoi_core::ui::{
-    controls::{CounterStrip, SpriteBtn, TabStrip},
+    controls::{CounterStrip, SpriteBtn},
     grid::PagedGrid,
     map::{MapPin, WorldMap},
     scene::{Layer, SceneBuilder, UiComponent},
@@ -248,7 +248,7 @@ pub(super) fn detail(key: &str, panel: MediaId, x: i32, y: i32, children: Vec<No
 pub(super) fn dim() -> Node {
     Node::ModalDim {
         id: "dim".into(),
-        color_rgba: [0., 0., 0., 0.55],
+        color_rgba: [0., 0., 0., 136. / 255.],
         z: 0,
     }
 }
@@ -786,15 +786,35 @@ fn cards() -> Vec<Node> {
     ]
     .into_iter()
     .enumerate()
-    .map(|(i, (x, target))| (media(A, &format!("ccb_b{i:02}")), x, 24, target.into()))
-    .collect();
-    n.extend(
-        TabStrip {
-            id_prefix: "deck_tab".into(),
-            items: tabs,
-        }
-        .build(6),
-    );
+    .map(|(i, (x, target))| {
+        SpriteBtn::new(
+            format!("deck_tab_{i}"),
+            media(A, &format!("ccb_b{i:02}")),
+            target,
+        )
+        .pos(x, 24)
+        .crop(CropMode::ButtonStates {
+            cols: 2,
+            rows: 2,
+            cells: ButtonCells {
+                idle: 0,
+                hover: 2,
+                pressed: 2,
+                disabled: 0,
+            },
+            active: Some(ActiveCells {
+                value_key: target.into(),
+                cells: ButtonCells {
+                    idle: 3,
+                    hover: 3,
+                    pressed: 3,
+                    disabled: 3,
+                },
+            }),
+        })
+        .node(6)
+    });
+    n.extend(tabs);
     for (y, category) in [(97, "actor_1"), (120, "actor_2"), (143, "skill")] {
         for (x, suffix) in [(1102, "on"), (1171, "tot")] {
             n.push(digits(
@@ -1094,7 +1114,11 @@ mod tests {
                                     assert_eq!(indices(cells), [0, 2, 2, 0]);
                                     assert_eq!(
                                         indices(&active.as_ref().unwrap().cells),
-                                        [1, 3, 3, 1]
+                                        if id.starts_with("deck_tab_") {
+                                            [3, 3, 3, 3]
+                                        } else {
+                                            [1, 3, 3, 1]
+                                        }
                                     );
                                 }
                                 _ => panic!("unexpected button grid"),
@@ -1842,6 +1866,26 @@ mod tests {
     }
 
     #[test]
+    fn season_opener_places_anonymous_rival_before_first_action() {
+        let mut r = Run::new();
+        let t = &mut r.data.tables;
+        t.weeks[0].actionable = false;
+        t.weeks[0].season = 0;
+        t.buildings[0].start = 1;
+        let mut st = KaitouState::with_tables(t);
+        st.reset_nav(Screen::OfficeWnd);
+        let mut rng = aoi_core::vm::prng::Random::new(1);
+        st.campaign.advance_week(t, &mut r.p.vm.vars, &mut rng);
+        assert_eq!(st.campaign.buildings[0].rival_id, -1);
+        assert_eq!(st.campaign.buildings[0].rival_start_week, 1);
+        assert_eq!(rng.mt_next(), aoi_core::vm::prng::Random::new(1).mt_next());
+        r.p.title_state = st.to_value().unwrap();
+        let view = r.view();
+        assert_eq!(view.variants["rival_1"], "on");
+        assert_eq!(view.variants["rival_2"], "");
+    }
+
+    #[test]
     fn sidebar_only_binds_rival_rows_to_rankings() {
         let mut r = Run::new();
         let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
@@ -2228,6 +2272,26 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn deck_page_stays_highlighted_over_a_single_dim_layer() {
+        let mut r = Run::new();
+        r.actions(&["office:cards"]);
+        let bp = blueprints::screen_with_data("CardCtrl", &r.data).unwrap();
+        let dims: Vec<_> = bp
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::ModalDim { color_rgba, .. } => Some(color_rgba[3]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dims, [136. / 255.]);
+        assert_eq!(r.view().values["deck:page:0"], true);
+        assert!(bp.nodes.iter().any(|n| matches!(n, Node::SpriteButton {
+            crop: CropMode::ButtonStates {active: Some(active), ..}, ..
+        } if active.value_key == "deck:page:0" && active.cells.idle == 3)));
+    }
+
     #[test]
     fn dynamic_cells_and_tab_selection() {
         let mut r = Run::new();

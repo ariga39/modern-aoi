@@ -23,7 +23,9 @@ def godot():
         local = Path(appdata) / "modern-aoi/godot" / EXE
         if local.is_file():
             binary = local
-    if not binary or not subprocess.check_output([binary, "--version"]).startswith(b"4.7.2."):
+    if not binary or not subprocess.check_output(
+        [binary, "--audio-driver", "Dummy", "--version"]
+    ).startswith(b"4.7.2."):
         raise SystemExit("Set GODOT_BIN to Godot 4.7.2")
     return binary
 
@@ -130,7 +132,7 @@ def fixtures(root):
 
 
 def run_engine(binary, *args):
-    proc = subprocess.run([binary, "--path", FRONT, *args], stdout=subprocess.PIPE,
+    proc = subprocess.run([binary, "--audio-driver", "Dummy", "--path", FRONT, *args], stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, timeout=100)
     log = proc.stdout.decode("utf8", "replace")
     print(log.encode("ascii", "backslashreplace").decode(), flush=True)
@@ -149,7 +151,7 @@ def import_project(binary):
     if not extensions.exists():
         extensions.parent.mkdir(exist_ok=True)
         extensions.write_text("res://aoi.gdextension\n", encoding="utf8")
-    run_engine(binary, "--headless", "--audio-driver", "Dummy", "--import")
+    run_engine(binary, "--headless", "--import")
     marker.touch()
 
 
