@@ -181,6 +181,22 @@ pub struct SpActPlayer {
     pub frame: Option<String>,
 }
 
+#[test]
+fn cutin_waits_for_tlplay_with_or_without_a_mode() {
+    for mode in ["NEXT ", "", "FREE ", "PLAY "] {
+        let source = format!(
+            ";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 2\nTL 0 1 1\nWAIT 1\n{mode}TLPLAY 1\nTL 1 1 1\nSP 2 LOAD spark.agf 0"
+        );
+        let script = aoi_assets::spact::script(source.as_bytes()).unwrap();
+        let mut player = SpActPlayer::default();
+        let target = Some((1, 2));
+        player.advance_selected(Some(&script), target, 0).unwrap();
+        assert_eq!(player.frame, None, "{mode}TLPLAY started early");
+        player.advance_selected(Some(&script), target, 1).unwrap();
+        assert_eq!(player.frame.as_deref(), Some("spark"), "{mode}TLPLAY");
+    }
+}
+
 impl SpActPlayer {
     pub fn advance(
         &mut self,
@@ -215,8 +231,11 @@ impl SpActPlayer {
         if self.player.tracks.is_empty() && frame_track != root {
             let linked = script.tracks.values().flatten().any(|line| {
                 let mut words = line.split_ascii_whitespace();
-                matches!(words.next(), Some("FREE" | "PLAY"))
-                    && words.next() == Some("TLPLAY")
+                let op = match words.next() {
+                    Some("FREE" | "PLAY" | "NEXT") => words.next(),
+                    first => first,
+                };
+                op == Some("TLPLAY")
                     && words.next().and_then(|id| id.parse().ok()) == Some(frame_track)
             });
             if !linked {
