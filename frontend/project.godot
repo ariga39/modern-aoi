@@ -1,6 +1,7 @@
 config_version=5
 
 [application]
+run/main_scene="res://main.tscn"
 config/name="Modern Aoi"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 

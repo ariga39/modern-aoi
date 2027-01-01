@@ -1,0 +1,96 @@
+name: Windows release
+
+"on":
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v-tag at the selected commit (leave blank for artifacts only)
+        type: string
+        required: false
+      draft:
+        description: Create a draft release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select archive name
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          $ref = $env:TAG
+          if (!$ref) {
+            $ref = git rev-parse --short HEAD
+          } else {
+            if ($ref -cnotmatch '^v[0-9A-Za-z._+-]+$') { throw 'Invalid release tag' }
+            git fetch --no-tags origin "refs/tags/$ref"
+            if ($LASTEXITCODE -or (git rev-parse 'FETCH_HEAD^{commit}') -ne $env:GITHUB_SHA) {
+              throw 'Tag must point to the selected commit'
+            }
+          }
+          "ARCHIVE=modern-aoi-$ref-windows-x86_64.zip" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Locate Godot
+        run: |
+          "TEMPLATES=$env:APPDATA/Godot/export_templates/4.7.2.stable" >> $env:GITHUB_ENV
+          "GODOT_BIN=$PWD/godot/Godot_v4.7.2-stable_win64_console.exe" >> $env:GITHUB_ENV
+      - uses: actions/cache@v4
+        id: godot
+        with:
+          key: godot-4.7.2-stable-windows-x86_64-v2
+          path: |
+            godot
+            ${{ env.TEMPLATES }}
+      - name: Install Godot and Windows templates
+        if: steps.godot.outputs.cache-hit != 'true'
+        run: |
+          $base = 'https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable'
+          Invoke-WebRequest "$base/Godot_v4.7.2-stable_win64.exe.zip" -OutFile engine.zip
+          Expand-Archive engine.zip godot
+          Invoke-WebRequest "$base/Godot_v4.7.2-stable_export_templates.tpz" -OutFile templates.tpz
+          7z e templates.tpz 'templates/version.txt' 'templates/windows_*_x86_64*.exe' "-o$env:TEMPLATES" -y
+      - name: Export and verify
+        run: |
+          python scripts/package_release.py --out dist/modern-aoi --zip "dist/$env:ARCHIVE" --verify-empty
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash "dist/$env:ARCHIVE" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:ARCHIVE" | Set-Content dist/SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+
+  release:
+    needs: build
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x86_64
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          draft: ${{ inputs.draft || false }}
+          fail_on_unmatched_files: true
+          files: |
+            *.zip
+            SHA256SUMS

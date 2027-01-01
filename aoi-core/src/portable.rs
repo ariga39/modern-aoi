@@ -90,21 +90,7 @@ pub fn save_config(base_dir: &Path, cfg: &PortableConfig) -> Result<()> {
 }
 
 pub fn default_config_toml() -> String {
-    r#"# Leave title and ui_lang commented to detect the game and system language.
-schema_version = 1
-# title = "orbit"
-# ui_lang = "en"  # zh, ja or en
-
-# auto uses a valid HD pack when available. Other modes are hd and original.
-graphics = "auto"
-hd_path = "modern-aoi/hd"
-
-# Omit for Japanese, or choose a file in modern-aoi/translations.
-# translation = "example.tsv"
-save_dir = "modern-aoi/saves"
-streamer = false
-"#
-    .into()
+    include_str!("../modern-aoi.toml").into()
 }
 
 #[derive(Debug, Serialize)]

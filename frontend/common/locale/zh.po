@@ -77,3 +77,12 @@ msgstr "无法应用此更改"
 
 msgid "aoi.config_error"
 msgstr "无法读取设置"
+
+msgid "aoi.boot_error"
+msgstr "Modern Aoi 无法启动"
+
+msgid "aoi.boot_help"
+msgstr "请将 modern-aoi.exe、aoi_gdext.dll 和 modern-aoi.toml 一起放入游戏目录。检查游戏资源包和配置文件后重试。"
+
+msgid "aoi.quit"
+msgstr "退出"

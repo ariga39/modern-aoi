@@ -77,3 +77,12 @@ msgstr "変更を適用できませんでした"
 
 msgid "aoi.config_error"
 msgstr "設定を読み込めませんでした"
+
+msgid "aoi.boot_error"
+msgstr "Modern Aoi を起動できません"
+
+msgid "aoi.boot_help"
+msgstr "modern-aoi.exe、aoi_gdext.dll、modern-aoi.toml をゲームフォルダーに置いてください。ゲームデータと設定ファイルを確認してから、もう一度お試しください。"
+
+msgid "aoi.quit"
+msgstr "終了"

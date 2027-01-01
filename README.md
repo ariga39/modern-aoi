@@ -4,7 +4,23 @@ Play classic 32-bit SystemAoi titles on Windows with 2× display scaling, scalab
 
 You need a legally acquired copy of each game. This project distributes no game files, assets, scripts, translations or model weights. It leaves game archives, activation and DRM untouched.
 
-## Compatibility
+## Modern Aoi (Standalone Runtime)
+
+Extract the Windows x86_64 release into a supported game folder, alongside the original archives. Run `modern-aoi.exe` and press **F1** to open settings.
+
+```text
+modern-aoi.exe
+aoi_gdext.dll
+modern-aoi.toml
+modern-aoi/
+  hd/             Optional HD pack (manifest.tsv and PNG files)
+  translations/   Optional translation files (*.tsv)
+  saves/          Independent saves, created on first start
+```
+
+Choose graphics, game text and interface language in settings. Keep your `modern-aoi/` folder and customized `modern-aoi.toml` when updating.
+
+## Launcher Compatibility
 
 | Title | Renderer | Launch | Playtested | Notes |
 | --- | --- | :---: | :---: | --- |
@@ -17,7 +33,7 @@ You need a legally acquired copy of each game. This project distributes no game 
 
 `○` = confirmed in 2× mode; `—` = not yet thoroughly playtested. Eight additional experimental ACV profiles in [profiles/](profiles/) default to 1× and are untested in live play; unknown games launch natively.
 
-## Quick Start
+## Launcher Quick Start
 
 1. [Build from source](#build--test) or run `modern-aoi-launcher.exe`. In a checkout, `modern-aoi.cmd` builds the launcher only when missing. Rebuild after source changes.
 2. Add a game folder or scan its parent. Check the selected game and back up your saves before first launch.

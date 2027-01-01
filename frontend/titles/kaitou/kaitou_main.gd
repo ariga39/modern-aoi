@@ -26,6 +26,8 @@ func _key_action(code: Key, bindings: Array) -> String:
 	return action
 
 func _ready() -> void:
+	if not auto_boot:
+		return
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	var error: String
 	if args.is_empty():
