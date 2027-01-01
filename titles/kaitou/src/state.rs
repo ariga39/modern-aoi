@@ -105,6 +105,8 @@ pub enum ModalState {
 pub struct OfficeState {
     #[serde(skip)]
     pub hovered: Option<i32>,
+    #[serde(skip)]
+    pub preparation_preview: bool,
     pub selected: Option<i32>,
     pub growth_stat: usize,
     pub card: Option<String>,
@@ -380,7 +382,7 @@ impl Default for KaitouState {
             feedback: String::new(),
             campaign: CampaignState::default(),
             deck_filter: "all".into(),
-            combo_tab: "card".into(),
+            combo_tab: "trea".into(),
             prepara_selected: 0,
             extra_cg_page: 0,
             extra_evnt_page: 0,
@@ -418,8 +420,11 @@ impl KaitouState {
     pub fn from_progress(p: &Progress) -> Result<Self> {
         let mut st = Self::from_value(&p.title_state)?;
         if !p.transient.is_null() {
-            (st.office.hovered, st.ui.backlog_scroll) =
-                serde_json::from_value(p.transient.clone())?;
+            (
+                st.office.hovered,
+                st.ui.backlog_scroll,
+                st.office.preparation_preview,
+            ) = serde_json::from_value(p.transient.clone())?;
         }
         Ok(st)
     }

@@ -96,7 +96,7 @@ fn chip_btn(id: &str, entry: &str, crop: CropMode, target: &str, z: i32) -> Blue
         .node(z)
 }
 
-fn modal() -> ModalOverlay {
+pub(super) fn modal() -> ModalOverlay {
     let pieces = [
         media("chipa", "pop_a04.agf"),
         media("chipa", "pop_a00.agf"),
@@ -283,6 +283,10 @@ pub(super) fn screen_with_data(id: &str, data: &super::Data) -> Option<ScreenBlu
         }
         "InfiltrationWnd" => super::bp_raid::raid(scene.tick_track("cutin"), data),
         _ => {
+            if super::bp_office::has_backdrop(id) {
+                super::bp_office::map_scene(&mut scene, id, data);
+                scene.layer(Layer::Panel, vec![super::bp_office::dim()]);
+            }
             let nodes = panels(id)
                 .or_else(|| super::bp_office::screen(id))
                 .or_else(|| super::bp_records::screen(id))

@@ -260,7 +260,6 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 					button.set_meta("selected", selected)
 					button.self_modulate = Color.WHITE if selected or values.get("selected_item", "") == "" else Color(0.72,0.76,0.84)
 				button.self_modulate.a = 0.0 if BlueprintData.flag(spec.get("hit_only", false)) else 1.0
-				button.update_disabled_tint()
 				var popup: AoiNineSlicePopup = node.get_parent() as AoiNineSlicePopup
 				if popup and popup.edit and popup.get_meta("target") == spec["action_target"]:
 					button.action = popup.submit
@@ -271,6 +270,10 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 					sprite.texture = AoiSprite.atlas(data, AoiSprite.cells(crop), BlueprintData.integer(crop["index"]))
 				if kind == "Sprite" and not BlueprintData.flag(item_entry.get("enabled", true)):
 					node.visible = false
+			var tint_key: String = item if not item.is_empty() else str(spec["id"])
+			node.modulate = Color(1.0, 0.95, 0.38) if BlueprintData.flag(values.get("tint:" + tint_key, false)) else Color.WHITE
+			if node is AoiSpriteButton and (node as AoiSpriteButton).disabled:
+				(node as AoiSpriteButton).update_disabled_tint()
 			AoiSprite.place(node, BlueprintData.dict(spec["placement"]), data, values)
 		"Repeated":
 			repeat_items(node, spec, BlueprintData.array(lists[spec["list_key"]]))

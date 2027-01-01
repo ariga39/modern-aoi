@@ -3,8 +3,8 @@ use super::{
     Data,
     bp_extra::track,
     bp_office::{
-        A, B, BUILD, button, cell, digits, digits_at, grid, item_button, items, origin, sheet,
-        show, sprite, text, variant,
+        A, B, BUILD, button, cell, digits, digits_at, grid, item_button, items, sheet, show,
+        sprite, text, variant,
     },
 };
 use aoi_core::blueprint::NodeKind as Node;
@@ -29,20 +29,24 @@ pub(super) fn screen(id: &str) -> Option<Vec<Node>> {
 pub(super) fn map(data: &Data, interactive: bool) -> IsoGridMap {
     let mut floors = BTreeMap::<_, Vec<_>>::new();
     for room in &data.tables.rooms {
-        let icon = format!("icon{:02}.agf", room.obstacle_id);
-        floors
-            .entry((room.build_id, room.floor))
-            .or_default()
-            .push(RoomTile {
-                id: room.id,
-                gx: room.gx,
-                gy: room.gy,
-                sprite_entry: format!("rmap{:03}.agf", room.sprite_id),
-                obstacle_entry: (room.obstacle_id > 0
-                    && (data.assets.is_empty()
-                        || data.assets.contains(&(BUILD.into(), icon.clone()))))
-                .then_some(icon),
-            });
+        for (gx, gy) in
+            std::iter::once((room.gx, room.gy)).chain(room.other_positions.iter().copied())
+        {
+            floors
+                .entry((room.build_id, room.floor))
+                .or_default()
+                .push(RoomTile {
+                    id: room.id,
+                    gx,
+                    gy,
+                    sprite_entry: if interactive && room.sprite_id == 507 {
+                        "rmap000.agf".into()
+                    } else {
+                        format!("rmap{:03}.agf", room.sprite_id)
+                    },
+                    obstacle_entry: None,
+                });
+        }
     }
     let floors = floors
         .into_iter()
@@ -112,21 +116,74 @@ pub(super) fn map(data: &Data, interactive: bool) -> IsoGridMap {
     }
 }
 
+pub(super) fn floor_nodes(data: &Data, interactive: bool) -> Vec<Node> {
+    map(data, interactive).build_decorated(0, &data.line_origins, |id, x, y| {
+        let mut nodes = Vec::new();
+        if interactive {
+            nodes.push(
+                SpriteBtn::new(
+                    format!("enter_{id}"),
+                    media(BUILD, "rmap000"),
+                    "raid:toggle_map",
+                )
+                .pos(x - 87, y - 44)
+                .hit_only()
+                .visible_when(&format!("current_{id}"))
+                .node(3),
+            );
+            nodes.push(track(&format!("marker_{id}"), x - 35, y + 23, 4));
+            nodes.push(track(&format!("unit_{id}"), x - 52, y - 61, 5));
+            nodes.push(track(&format!("partner_{id}"), x - 22, y - 48, 5));
+        } else if !data
+            .tables
+            .rooms
+            .iter()
+            .any(|r| r.id == id && r.sprite_id == 507)
+        {
+            let mut bar = sprite(B, "act_g00", x - 35, y + 23, 4);
+            if let Node::Sprite { id: key, .. } = &mut bar {
+                *key = format!("bar_{id}");
+            }
+            nodes.push(bar);
+        }
+        Some(nodes)
+    })
+}
+
+pub(super) fn building_hud() -> Vec<Node> {
+    vec![
+        sprite(B, "act_b04", 0, 0, 1),
+        track("landmark", 3, 20, 2),
+        sprite(B, "act_b00", 25, 198, 3),
+        grid(A, "ofc_g01", "raid_name", 40, 198, 1, 25),
+        grid(A, "ofc_g02", "raid_vigil", 42, 197, 1, 7),
+        grid(B, "act_b01", "info_max_cell", 112, 233, 1, 12),
+        cell(
+            B,
+            "act_b02",
+            (112, 233),
+            (1, 12),
+            "info_cell",
+            5,
+            Some("has_info".into()),
+        ),
+        digits(B, "act_b03", (20, 23), 143, 252, "building_loot"),
+        text("vigilance", [122, 275, 104, 26]),
+        text("rival", [106, 296, 115, 26]),
+    ]
+}
+
 pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
+    scene.layer(Layer::Background, vec![track("raid_background", 0, 0, 0)]);
     scene.layer(
         Layer::Map,
         vec![variant(
             "raid_view",
             [
-                (
-                    "map".into(),
-                    std::iter::once(track("raid_background", 0, 0, 0))
-                        .chain(map(data, true).build_with_anchors(0, &data.line_origins))
-                        .collect(),
-                ),
+                ("map".into(), floor_nodes(data, true)),
                 ("room".into(), {
                     let mut nodes =
-                        vec![track("interior", 270, 56, 1), track("obstacle", 270, 56, 2)];
+                        vec![track("interior", 291, 0, 1), track("obstacle", 291, 0, 2)];
                     for i in 0..UNIT_LAYERS {
                         let key = format!("actor_{i}");
                         nodes.push(Node::TimelineTrack {
@@ -146,69 +203,74 @@ pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
             0,
         )],
     );
-    let mut n = vec![
-        sprite(B, "act_b05", 0, 0, 1),
-        origin(B, "act_b04", 2),
-        sprite(B, "act_b00", 25, 198, 3),
-        track("landmark", 20, 30, 3),
-        sprite(B, "act_a00", 0, 11, 3),
-        grid(A, "ofc_g01", "raid_name", 40, 198, 1, 25),
-        grid(A, "ofc_g02", "raid_vigil", 42, 197, 1, 7),
-        cell(
-            B,
-            "act_b01",
-            (112, 233),
-            (1, 12),
-            "raid_attr_icon",
-            14,
-            None,
-        ),
-        cell(
-            B,
-            "act_b02",
-            (112, 233),
-            (1, 12),
-            "raid_attr_bonus_icon",
-            15,
-            Some("raid_attr_bonus_active".into()),
-        ),
-        digits(B, "act_b03", (20, 23), 125, 252, "deck"),
-        track("deck_card", 25, 268, 4),
-        track("discard_card", 154, 268, 4),
-        grid(B, "act_c00", "raid_prep_bar", 12, 333, 2, 9),
-        sprite(B, "act_c01", 16, 362, 3),
-        digits(B, "act_c02", (17, 18), 16, 382, "difficulty"),
-        {
-            let mut header = sheet(B, "act_e00", 355, 14, "raid:toggle_map", (1, 1));
-            if let Node::SpriteButton { alpha_mask, .. } = &mut header {
-                *alpha_mask = false;
-            }
-            header
-        },
-        sprite(B, "act_e01", 1015, 14, 3),
-        text("room_name", [365, 23, 235, 29]),
-        sprite(B, "act_j00", 1024, 230, 4),
-        digits(B, "act_h01", (29, 31), 1140, 231, "difficulty"),
-        sprite(B, "act_h00", 1024, 310, 4),
-        digits(B, "act_h01", (29, 31), 1204, 304, "power"),
+    let mut map_hud = vec![
+        sprite(B, "act_a00", 0, 11, 5),
+        button(B, "act_i00", 1112, 480, "raid:retreat"),
+        sprite(B, "act_h00", 205, 477, 4),
+        digits(B, "act_h01", (29, 31), 344, 471, "power"),
+    ];
+    for (x, key) in [(47, "raid_year"), (86, "raid_month"), (160, "raid_week")] {
+        map_hud.push(digits(B, "act_a01", (18, 22), x, 11, key));
+    }
+    let mut room_hud = vec![
+        sheet(B, "act_e00", 355, 14, "raid:toggle_map", (1, 1)),
+        text("room_name", [444, 24, 160, 29]),
+        sprite(B, "act_e01", 539, 66, 3),
+        sprite(B, "act_j00", 549, 316, 4),
+        digits(B, "act_h01", (29, 31), 719, 317, "difficulty"),
+        sprite(B, "act_h00", 580, 373, 4),
+        digits(B, "act_h01", (29, 31), 719, 367, "power"),
+        digits(B, "act_b03", (20, 23), 702, 413, "margin"),
+        button(B, "act_j02", 590, 430, "raid:execute"),
+    ];
+    for i in 0..4 {
+        room_hud.push(show(
+            &format!("obstacle_row_{i}"),
+            vec![
+                track(&format!("obstacle_bar_{i}"), 611, 90 + i * 26, 4),
+                digits(
+                    B,
+                    "act_g06",
+                    (17, 18),
+                    702,
+                    91 + i * 26,
+                    &format!("obstacle_{i}"),
+                ),
+            ],
+        ));
+    }
+    let mut hud = variant(
+        "raid_view",
+        [("map".into(), map_hud), ("room".into(), room_hud)],
+        6,
+    );
+    if let Node::Variant { id, .. } = &mut hud {
+        *id = "raid_hud".into();
+    }
+    let mut n = building_hud();
+    n.extend([
+        hud,
+        button(A, "ofc_b00", 1215, 543, "open:backlog"),
+        button(A, "ofc_b01", 1215, 588, "open:load"),
+        button(A, "ofc_b03", 1215, 678, "open:option"),
         sprite(B, "act_d00", 205, 549, 3),
         sheet(B, "act_d01", 1118, 553, "raid:sort", (2, 2)),
         sheet(B, "act_d02", 1118, 596, "raid:sort_type", (2, 2)),
-        digits(B, "act_d03", (29, 31), 1120, 646, "power"),
-        button(B, "act_i00", 1112, 480, "raid:retreat"),
-        button(B, "act_j02", 590, 430, "raid:execute"),
+        digits(B, "act_b03", (20, 23), 249, 662, "discard"),
+        digits(B, "act_b03", (20, 23), 1167, 662, "deck"),
         button(B, "act_i01", 20, 610, "office:treasures"),
         button(B, "act_i02", 20, 654, "office:combos"),
         show(
             "hand_overflow",
             vec![button(B, "acr_b03", 1210, 553, "raid:hand_page")],
         ),
-    ];
-    for i in 0..5 {
+    ]);
+    for i in 0..9 {
         let target = format!("raid:prep:{i}");
         n.push(
             SpriteBtn::new(format!("prep_{i}"), media(B, "act_c00"), &target)
-                .pos(16, 420 + i * 32)
+                .pos(18, 336 + i * 26)
+                .visible_when(&format!("prep_visible_{i}"))
                 .crop(aoi_core::blueprint::CropMode::Cell {
                     cols: 2,
                     rows: 9,
@@ -217,19 +279,13 @@ pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
                 .alpha_mask(false)
                 .node(6),
         );
-    }
-    for (x, k) in [(47, "raid_year"), (87, "raid_month"), (160, "raid_week")] {
-        n.push(digits(B, "act_a01", (18, 22), x, 11, k));
-    }
-    for i in 0..4 {
-        n.push(sprite(B, &format!("act_g0{}", i + 1), 1024, 54 + i * 40, 4));
         n.push(digits(
             B,
-            "act_g06",
+            "act_c02",
             (17, 18),
-            1144,
-            56 + i * 40,
-            &format!("obstacle_{i}"),
+            160,
+            339 + i * 26,
+            &format!("raid_stock_{i}"),
         ));
     }
     for i in 0..12 {
@@ -239,20 +295,20 @@ pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
         let key = format!("hand_{i}");
         n.push(variant(
             &key,
-            [("selected", 532), ("idle", 556)].map(|(state, y)| {
+            [("selected", 535), ("idle", 559)].map(|(state, y)| {
                 (
                     state.into(),
                     vec![items(
                         &key,
-                        224 + i as i32 * 122,
+                        287 + i as i32 * 115,
                         y,
                         1,
                         0,
                         0,
                         vec![
                             item_button(B, "crd_a50", "raid:select_card"),
-                            digits(B, "crd_z00", (18, 21), 6, 124, &key),
-                            digits(B, "crd_z00", (18, 21), 6, 4, &format!("hand_top_{i}")),
+                            digits(B, "crd_z00", (18, 21), 89, 124, &key),
+                            grid(B, "crd_z00", &format!("hand_top_{i}"), 94, 4, 14, 4),
                         ],
                     )],
                 )
@@ -270,12 +326,10 @@ fn result() -> Vec<Node> {
         sprite(B, "acr_a00", 134, 24, 0),
         variant(
             "outcome",
-            (1..=4).map(|i| {
-                (
-                    i.to_string(),
-                    vec![sprite(B, &format!("acr_a0{i}"), 551, 29, 1)],
-                )
-            }),
+            ["acr_a01", "acr_a04", "acr_a03", "acr_a04"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| ((i + 1).to_string(), vec![sprite(B, name, 551, 29, 1)])),
             1,
         ),
         button(B, "acr_b02", 146, 89, "raid:prev"),
@@ -405,6 +459,7 @@ mod tests {
                 build_id: 1,
                 floor: 1,
                 sprite_id: id,
+                interior_id: id,
                 obstacle_id: 2,
                 ..Default::default()
             });
@@ -513,27 +568,50 @@ mod tests {
         assert!(st.campaign.route_view_visible);
         let p = view(&data, &st);
         assert_eq!(p.variants["raid_view"], "map");
-        assert_eq!(p.tracks["unit_41"].entry, "mu0000.agf");
+        assert_eq!(p.tracks["unit_41"].entry, "mu00a0.agf");
         assert_eq!(p.values["raid_year"], 2);
         assert_eq!(p.values["raid_month"], " 8");
         assert_eq!(p.values["raid_week"], 4);
         let bp = blueprints::screen_with_data("InfiltrationWnd", &data).unwrap();
-        let check_strip = |key: &str, entry: &str, x: i32, y: i32| {
-            assert!(bp.nodes.iter().any(|node| matches!(node,
+        let hud = bp
+            .nodes
+            .iter()
+            .find_map(|n| match n {
+                Node::Variant { id, variants, .. } if id == "raid_hud" => Some(variants),
+                _ => None,
+            })
+            .unwrap();
+        let check_strip = |nodes: &[Node], key: &str, entry: &str, x: i32, y: i32| {
+            assert!(nodes.iter().any(|node|matches!(node,
                 Node::DigitStrip { value_key, media_id, placement: PlacementRule::ExplicitPos { x: px, y: py }, .. }
                 if value_key == key && media_id.entry == entry && (*px, *py) == (x as f32, y as f32)
             )), "{key}");
         };
-        for (key, x) in [("raid_year", 47), ("raid_month", 87), ("raid_week", 160)] {
-            check_strip(key, "act_a01.agf", x, 11);
+        for (key, x) in [("raid_year", 47), ("raid_month", 86), ("raid_week", 160)] {
+            check_strip(&hud["map"], key, "act_a01.agf", x, 11);
         }
-        check_strip("power", "act_h01.agf", 1204, 304);
-        check_strip("difficulty", "act_h01.agf", 1140, 231);
+        check_strip(&hud["map"], "power", "act_h01.agf", 344, 471);
+        check_strip(&hud["room"], "power", "act_h01.agf", 719, 367);
+        check_strip(&hud["room"], "difficulty", "act_h01.agf", 719, 317);
         for i in 0..4 {
-            assert!(bp.nodes.iter().any(|node| matches!(node,
-                Node::Sprite { media_id, .. } if media_id.entry == format!("act_g0{}.agf", i+1)
-            )));
-            check_strip(&format!("obstacle_{i}"), "act_g06.agf", 1144, 56 + i * 40);
+            let row = hud["room"]
+                .iter()
+                .find_map(|n| match n {
+                    Node::Variant {
+                        state_key,
+                        variants,
+                        ..
+                    } if state_key == &format!("obstacle_row_{i}") => Some(&variants["on"]),
+                    _ => None,
+                })
+                .unwrap();
+            check_strip(
+                row,
+                &format!("obstacle_{i}"),
+                "act_g06.agf",
+                702,
+                91 + i * 26,
+            );
         }
         for expected in ["room", "map"] {
             raid_action(&data, &mut st, &mut profile, "raid:toggle_map", None);
@@ -602,6 +680,40 @@ mod tests {
             for (i, label) in labels.iter().enumerate() {
                 assert_eq!(p.values[&format!("label_{i}")], *label);
             }
+        }
+    }
+
+    #[test]
+    fn room_labels_follow_building_intel() {
+        let (mut data, mut st) = fixture();
+        st.campaign.buildings.push(super::super::rules::BuildSlot {
+            id: 1,
+            info_max: 4,
+            ..Default::default()
+        });
+        for room in &mut data.tables.rooms {
+            room.name_unknown = "Unknown".into();
+            room.name_mid = "Storage".into();
+            room.name_known = "Vault".into();
+        }
+        data.tables.rooms[0].sprite_id = 507;
+        let initial = view(&data, &st);
+        assert_eq!(initial.values["room_name"], "Vault");
+        assert_eq!(initial.lists["move_42"][0].label, "Unknown");
+        let raid = st.campaign.raid.as_mut().unwrap();
+        raid.pending_retreat_or_move = false;
+        raid.room_index = 1;
+        raid.current_room_id = 42;
+        for (info, expected) in [(0, "Unknown"), (1, "Storage"), (3, "Storage"), (4, "Vault")] {
+            st.campaign.buildings[0].info = info;
+            let v = view(&data, &st);
+            assert_eq!(v.values["room_name"], expected);
+            assert!(
+                v.values["raid_info"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("2/2: {expected}\n"))
+            );
         }
     }
 
@@ -683,17 +795,16 @@ mod tests {
         assert_eq!(p.variants["raid_floor"], "1_1");
         assert_eq!(p.variants["tile_41"], "static");
         assert_eq!(p.lists["move_42"][0].instance_id, "room_42");
-        assert_eq!(p.tracks["marker_41"].entry, "icon00.agf");
+        assert!(!p.tracks.contains_key("marker_41"));
+        assert_eq!(p.tracks["marker_42"].entry, "act_g00.agf");
+        assert_eq!(p.tracks["partner_41"].entry, "mu01a0.agf");
         assert_eq!(p.values["hand_0"], 8);
-        let Node::Variant { variants, .. } = map(&data, true)
-            .build_with_anchors(0, &data.line_origins)
-            .remove(0)
-        else {
+        let Node::Variant { variants, .. } = floor_nodes(&data, true).remove(0) else {
             panic!()
         };
         let floor = &variants["1_1"];
         assert!(floor.iter().any(|n|matches!(n,Node::Sprite{media_id,placement:PlacementRule::ExplicitPos{x:1037.,y:121.},..} if media_id.entry=="line02.agf")));
-        assert!(floor.iter().any(|n|matches!(n,Node::TimelineTrack{track_key,placement:PlacementRule::ExplicitPos{x:1047.,y:126.},..} if track_key=="unit_41")));
+        assert!(floor.iter().any(|n|matches!(n,Node::TimelineTrack{track_key,placement:PlacementRule::ExplicitPos{x:995.,y:65.},..} if track_key=="unit_41")));
         let tile = floor
             .iter()
             .find_map(|n| match n {
@@ -722,7 +833,7 @@ mod tests {
             "crd_a50.agf"
         );
         let bp = blueprints::screen_with_data("InfiltrationWnd", &data).unwrap();
-        assert!(bp.nodes.iter().any(|n|matches!(n,Node::Variant{state_key,variants,..} if state_key=="hand_0"&&matches!(&variants["selected"][0],Node::Repeated{layout:RepeatedLayout::Grid{origin_x:224,origin_y:532,..},..}))));
+        assert!(bp.nodes.iter().any(|n|matches!(n,Node::Variant{state_key,variants,..} if state_key=="hand_0"&&matches!(&variants["selected"][0],Node::Repeated{layout:RepeatedLayout::Grid{origin_x:287,origin_y:535,..},..}))));
         assert!(bp.nodes.iter().any(|n|matches!(n,Node::Sprite{media_id,placement:PlacementRule::ExplicitPos{x:205.,y:549.},..} if media_id.entry=="act_d00.agf")));
         assert!(p.available_actions.contains("raid:execute"));
     }
@@ -776,10 +887,7 @@ mod tests {
         let (mut data, _) = fixture();
         data.tables.routes[0].edges[0].1.clear();
         data.line_sizes.insert(0, (68, 33));
-        let Node::Variant { variants, .. } = map(&data, true)
-            .build_with_anchors(0, &data.line_origins)
-            .remove(0)
-        else {
+        let Node::Variant { variants, .. } = floor_nodes(&data, true).remove(0) else {
             panic!()
         };
         assert!(variants["1_1"].iter().any(|n|matches!(n,Node::Sprite{media_id,placement:PlacementRule::ExplicitPos{x:1013.,y:110.},..} if media_id.entry=="line00.agf")));
@@ -936,7 +1044,7 @@ mod tests {
         };
         assert_eq!(
             tick(&fixture, &mut p, &mut profile, 1).tracks["unit_41"].entry,
-            "mu0000.agf"
+            "mu00a0.agf"
         );
         std::fs::write(
             dir.path().join("unit.vfs"),

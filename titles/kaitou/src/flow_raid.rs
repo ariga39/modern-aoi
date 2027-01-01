@@ -66,10 +66,7 @@ pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<Vec<Audi
         let player = &mut st.ui.unit_motion;
         let unit = match &player.action {
             Some(name) => data.motion("unit", name),
-            None => data
-                .motions_for("unit", "mu00")
-                .next()
-                .or_else(|| data.motion("unit", "ra00a")),
+            None => data.motions_for("unit", "mu00").next(),
         };
         audio.extend(player.advance(unit.as_ref(), n)?);
     }
@@ -117,6 +114,64 @@ fn unrelated_unit_commands_are_not_map_frames() {
     assert!(st.ui.unit_motion.frame.is_none());
 }
 
+pub(super) fn building_hud(
+    data: &Data,
+    c: &super::campaign::CampaignState,
+    id: i32,
+    zh: bool,
+    p: &mut TitleProjection,
+) {
+    let def = data.tables.buildings.iter().find(|d| d.id == id);
+    let slot = c.buildings.iter().find(|s| s.id == id);
+    let info = slot.map_or(0, |s| s.info);
+    let vigilance = slot.map_or(0, |s| s.vigilance);
+    let rival = slot.and_then(|s| {
+        data.tables
+            .rivals
+            .iter()
+            .find(|r| i32::from(r.id) == s.rival_id)
+    });
+    let sprite = def.map_or(id, |d| d.sprite_id);
+    if def.is_some() {
+        p.tracks
+            .insert("landmark".into(), media(B, &format!("landm{sprite:02}x")));
+    }
+    let v = &mut p.values;
+    v.insert("raid_name".into(), (id - 1).clamp(0, 24).into());
+    v.insert(
+        "raid_vigil".into(),
+        def.map_or(0, |d| 6 - d.rank.clamp(0, 6)).into(),
+    );
+    v.insert(
+        "info_max_cell".into(),
+        def.map_or(0, |d| (d.info_max - 1).clamp(0, 11)).into(),
+    );
+    v.insert("info_cell".into(), (info - 1).clamp(0, 11).into());
+    v.insert("has_info".into(), (info > 0).into());
+    v.insert(
+        "building_loot".into(),
+        slot.map_or(0, |s| super::flow_office::visible_loot(c, s))
+            .into(),
+    );
+    v.insert(
+        "vigilance".into(),
+        if vigilance == 0 {
+            if zh { "正常" } else { "通常" }.to_string()
+        } else {
+            format!("警戒 {vigilance}")
+        }
+        .into(),
+    );
+    let unknown = if zh { "未确认" } else { "未確認" };
+    v.insert(
+        "rival".into(),
+        rival
+            .filter(|_| info > 0)
+            .map_or(unknown, |r| &r.name)
+            .into(),
+    );
+}
+
 pub fn populate_projection(
     data: &Data,
     st: &KaitouState,
@@ -134,6 +189,11 @@ pub fn populate_projection(
             media(B, st.ui.cutin_motion.frame.as_deref().unwrap_or(name)),
         );
     }
+    if st.screen == Screen::InfiltrationWnd
+        && let Some(r) = &st.campaign.raid
+    {
+        building_hud(data, &st.campaign, r.build_id, zh, proj);
+    }
     let avail = &mut proj.available_actions;
     let values = &mut proj.values;
     let lists = &mut proj.lists;
@@ -143,7 +203,9 @@ pub fn populate_projection(
     if !modal_open {
         match st.screen {
             Screen::InfiltrationWnd => {
-                avail.insert("raid:retreat".into());
+                avail.extend(
+                    ["raid:retreat", "open:backlog", "open:load", "open:option"].map(String::from),
+                );
                 if let Some(r) = &c.raid {
                     avail.insert("raid:toggle_map".into());
                     avail.extend(
@@ -213,7 +275,21 @@ pub fn populate_projection(
                     values.insert("raid_month".into(), format!("{:2}", w.month).into());
                     values.insert("raid_week".into(), w.week_of_month.into());
                 }
-                for i in 0..5 {
+                let lv = c.levels.get(19).copied().unwrap_or(0).min(5);
+                for i in 0..9 {
+                    let stock = c.prepara_stock.get(i).copied().unwrap_or(0);
+                    let visible =
+                        stock > 0 || t.preparations.get(i).is_some_and(|pr| pr.gains[lv] > 0);
+                    values.insert(format!("prep_visible_{i}"), visible.into());
+                    values.insert(
+                        format!("raid_stock_{i}"),
+                        if visible {
+                            stock.to_string()
+                        } else {
+                            String::new()
+                        }
+                        .into(),
+                    );
                     values.insert(format!("raid_prep_cell_{i}"), (i * 2).into());
                 }
                 let target = target_difficulty(c, r, t);
@@ -221,14 +297,9 @@ pub fn populate_projection(
                 let b = c.buildings.iter().find(|x| x.id == r.build_id);
                 let bdef = t.buildings.iter().find(|x| x.id == r.build_id);
                 let rooms = building_rooms(t, r.build_id);
+                let (info, info_max) = b.map_or((0, 0), |s| (s.info, s.info_max));
                 let rm_name = current_room(r, t)
-                    .map(|rm| {
-                        room_display_name(
-                            rm,
-                            b.map(|x| x.info).unwrap_or(0),
-                            b.map(|x| x.info_max).unwrap_or(0),
-                        )
-                    })
+                    .map(|rm| room_display_name(rm, info, info_max))
                     .unwrap_or_else(|| "脱出".into());
                 values.insert("room_name".into(), rm_name.clone().into());
                 let combo_str = if combos.triggered_names.is_empty() {
@@ -252,6 +323,8 @@ pub fn populate_projection(
                     "raid_diff_text".into(),
                     format!("戦力 {power} / 難度 {target}").into(),
                 );
+                let map = c.route_view_visible || r.pending_retreat_or_move;
+                let powers = super::raid::hand_powers(r, t, map);
                 let hand_items: Vec<ListItem> = r
                     .hand
                     .iter()
@@ -284,7 +357,16 @@ pub fn populate_projection(
                         let mut slot = row.clone();
                         slot.instance_id = format!("slot_{}", row.instance_id);
                         lists.insert(key.clone(), vec![slot]);
-                        values.insert(format!("hand_top_{i}"), r.hand[start + i].power.into());
+                        let effective = powers[start + i];
+                        let color = match effective.cmp(&r.hand[start + i].power) {
+                            std::cmp::Ordering::Equal => 0,
+                            std::cmp::Ordering::Greater => 14,
+                            std::cmp::Ordering::Less => 28,
+                        };
+                        values.insert(
+                            format!("hand_top_{i}"),
+                            (color + effective.clamp(0, 9)).into(),
+                        );
                         values.insert(key, r.hand[start + i].power.into());
                     }
                 }
@@ -301,8 +383,8 @@ pub fn populate_projection(
                 }
                 let v = &mut proj.variants;
                 let tracks = &mut proj.tracks;
-                let map = c.route_view_visible || r.pending_retreat_or_move;
-                if map {
+
+                {
                     tracks.insert(
                         "raid_background".into(),
                         data.building_background(&c.building_bg),
@@ -320,18 +402,7 @@ pub fn populate_projection(
                     "raid:clear_sel".into(),
                     (!r.selected_cards.is_empty()).into(),
                 );
-                let rt = current_room(r, t)
-                    .and_then(|rm| t.room_types.iter().find(|x| x.id == rm.obstacle_id));
-                let affinity = rt.map_or(0, |d| d.stat_affinity.clamp(0, 11));
-                let bonus = (1..=5).contains(&affinity)
-                    && r.hand.iter().any(|card| {
-                        r.selected_cards.contains(&card.instance_id)
-                            && t.cards
-                                .iter()
-                                .any(|def| def.id == card.card_id && def.attr == affinity)
-                    });
-                values.insert("raid_attr_bonus_active".into(), bonus.into());
-                let category = rt.map_or(0, |def| (def.category_id - 1).max(0));
+                let rt = current_room(r, t).and_then(|room| super::raid::obstacle(room, t));
                 for (key, n) in [
                     ("floor", r.floor),
                     ("room", r.room_index as i32 + 1),
@@ -341,35 +412,40 @@ pub fn populate_projection(
                     ("treasures", r.collected_treasures.len() as i32),
                     ("power", power),
                     ("difficulty", target),
-                    ("raid_attr_icon", affinity),
-                    ("raid_attr_bonus_icon", affinity),
-                    ("raid_name", (r.build_id - 1).clamp(0, 24)),
-                    ("raid_vigil", b.map_or(0, |x| x.vigilance.clamp(0, 6))),
-                    (
-                        "raid_prep_bar",
-                        category.min(8) * 2 + i32::from(power >= target),
-                    ),
+                    ("margin", power - target),
                 ] {
                     values.insert(key.into(), n.into());
                 }
-                for (i, value) in [
-                    current_room(r, t).map_or(0, |room| room.base_diff.max(1)),
-                    rt.map_or(0, |def| def.diff_base),
-                    b.map_or(0, |s| s.vigilance),
-                    r.alarms_triggered,
+                let category = rt.map_or(1, |d| d.category_id.clamp(1, 5));
+                for (i, (bar, value)) in [
+                    (
+                        category,
+                        current_room(r, t).map_or(0, |room| room.base_diff.max(1))
+                            + rt.map_or(0, |d| d.diff_base),
+                    ),
+                    (5, b.map_or(0, |s| s.vigilance)),
+                    (5, r.alarms_triggered),
+                    (
+                        5,
+                        b.and_then(|s| t.rivals.iter().find(|d| i32::from(d.id) == s.rival_id))
+                            .map_or(0, |d| d.difficulty),
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
                 {
-                    values.insert(format!("obstacle_{i}"), value.into());
-                }
-                for (k, stack) in [("deck_card", &r.deck), ("discard_card", &r.discard)] {
-                    if let Some(dc) = stack.last() {
-                        tracks.insert(k.into(), card(data, "crd_b", dc.card_id));
+                    v.insert(
+                        format!("obstacle_row_{i}"),
+                        if value > 0 { "on" } else { "" }.into(),
+                    );
+                    if value > 0 {
+                        tracks.insert(
+                            format!("obstacle_bar_{i}"),
+                            media(B, &format!("act_g0{bar}")),
+                        );
+                        values.insert(format!("obstacle_{i}"), value.into());
                     }
                 }
-                let landmark = bdef.map_or(r.build_id, |x| x.sprite_id);
-                tracks.insert("landmark".into(), media(B, &format!("landm{landmark:02}x")));
                 for (i, id) in combos
                     .triggered_ids
                     .iter()
@@ -386,7 +462,7 @@ pub fn populate_projection(
                 {
                     values.insert("selected_item".into(), format!("room_{}", room.id).into());
                 }
-                project_rooms(data, r, map, &st.ui.unit_motion, proj);
+                project_rooms(data, r, map, (info, info_max), &st.ui.unit_motion, proj);
             }
         }
         Screen::BuildResult => {
@@ -520,6 +596,7 @@ fn project_rooms(
     data: &Data,
     r: &RaidState,
     map: bool,
+    (info, info_max): (i32, i32),
     unit: &super::state::SpActPlayer,
     proj: &mut TitleProjection,
 ) {
@@ -553,7 +630,7 @@ fn project_rooms(
         }
         tracks.insert("interior".into(), media(B, "landbg00"));
         if let Some(room) = current_room(r, t) {
-            let base = format!("m{:03}", room.sprite_id);
+            let base = format!("m{:03}", room.interior_id);
             for (key, name) in [
                 ("obstacle", format!("{base}s{:02}", room.obstacle_id)),
                 ("interior", base),
@@ -579,47 +656,36 @@ fn project_rooms(
             if movable { "move" } else { "static" }.into(),
         );
         if movable {
-            let mut row = ListItem::new(format!("room_{id}"), "room", &room.name_known);
+            let mut row = ListItem::new(
+                format!("room_{id}"),
+                "room",
+                room_display_name(room, info, info_max),
+            );
             row.thumbnail = Some(media(BUILD, &format!("rmap{:03}", room.sprite_id)));
             proj.lists.insert(format!("move_{id}"), vec![row]);
         }
-        let icon = if id == r.current_room_id {
-            if !unit.scripted
-                || unit.frame.is_some()
-                || unit.action.is_some()
-                || data.assets.contains(&("unit".into(), "ra00a.txt".into()))
-            {
-                let name = unit
-                    .frame
-                    .as_deref()
-                    .or_else(|| {
-                        data.assets.iter().find_map(|(a, n)| {
-                            (a == "unit" && n.starts_with("mu") && n.len() == 10)
-                                .then(|| n.strip_suffix(".agf"))
-                                .flatten()
-                        })
-                    })
-                    .unwrap_or("mu0000");
-                tracks.insert(format!("unit_{id}"), media("unit", name));
-            }
-            0
-        } else if r.cleared_rooms.contains(&id) {
-            1
-        } else if !room.guard_name.is_empty() && room.guard_name != "*" {
-            3
-        } else if !room.special.is_empty() && room.special != "*" {
-            if matches!(room.special.as_str(), "stairs" | "exit") {
-                4
-            } else {
-                2
-            }
-        } else {
-            room.obstacle_id.clamp(5, 7)
-        };
-        tracks.insert(
-            format!("marker_{id}"),
-            media(BUILD, &format!("icon{icon:02}")),
+        let current = id == r.current_room_id;
+        proj.values.insert(
+            format!("current_{id}"),
+            (current && !r.pending_retreat_or_move).into(),
         );
+        proj.values.insert(
+            format!("tint:room_{id}"),
+            adjacent.iter().any(|rm| rm.id == id).into(),
+        );
+        if current {
+            if let Some(name) = unit.frame.as_deref() {
+                tracks.insert(format!("unit_{id}"), media("unit", name));
+            } else if !unit.scripted
+                || unit.action.is_some()
+                || data.assets.contains(&("unit".into(), "mu00a0.agf".into()))
+            {
+                tracks.insert(format!("unit_{id}"), media("unit", "mu00a0"));
+            }
+            tracks.insert(format!("partner_{id}"), media("unit", "mu01a0"));
+        } else if !r.cleared_rooms.contains(&id) {
+            tracks.insert(format!("marker_{id}"), media(B, "act_g00"));
+        }
     }
 }
 
@@ -772,6 +838,7 @@ pub fn apply_action(
             let index = st.office.room.take().ok_or("missing room focus")?;
             let id = adjacent_rooms(raid, t).get(index).ok_or("missing room")?.id;
             move_room(raid, t, id)?;
+            st.campaign.route_view_visible = false;
         }
         "raid:move" => {
             st.office.room = None;
@@ -782,6 +849,7 @@ pub fn apply_action(
                 .ok_or("missing room id")?
                 .parse()?;
             move_room(st.campaign.raid.as_mut().ok_or("not in raid")?, t, id)?;
+            st.campaign.route_view_visible = false;
         }
         "raid:select_card" | "raid:confirm_card" => {
             let r = st.campaign.raid.as_mut().ok_or("not in raid")?;
@@ -826,6 +894,7 @@ pub fn apply_action(
                 st.office.room = None;
                 let id = default_move(r, t).ok_or("no route")?;
                 move_room(r, t, id)?;
+                st.campaign.route_view_visible = false;
                 return Ok(Some(audio));
             }
             let before = st.campaign.raid.as_ref().ok_or("not in raid")?;
@@ -946,6 +1015,7 @@ fn concurrent_raid_audio_resumes_on_each_track() {
         &data,
         &RaidState::default(),
         false,
+        (0, 0),
         &restored.ui.unit_motion,
         &mut projection,
     );

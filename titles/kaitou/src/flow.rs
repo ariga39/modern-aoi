@@ -794,7 +794,14 @@ pub fn project_session(
         feedback: st.feedback.clone(),
         tracks,
     };
-    flow_office::populate_projection(data, &st, modal.is_some(), translations, &mut proj);
+    flow_office::populate_projection(
+        data,
+        &st,
+        &p.vm.vars,
+        modal.is_some(),
+        translations,
+        &mut proj,
+    );
     flow_raid::populate_projection(data, &st, modal.is_some(), translations, &mut proj);
     flow_extra::populate_projection(data, &st, profile, policy, modal.is_some(), &mut proj);
     for &(key, action) in nav_aliases(&st.screen) {
@@ -1005,6 +1012,12 @@ pub fn apply_session(
             }
         }
         "back" if st.office.detail.is_some() => st.office.detail = None,
+        "back" if st.screen == Screen::CardCtrl => {
+            if let Some(deck) = st.office.deck_before.take() {
+                st.campaign.deck = deck;
+            }
+            st.pop_screen();
+        }
         target @ ("choose" | "advance" | "calendar:confirm" | "movie:complete" | "movie:skip"
         | "back" | "ranking:close") => {
             if let Some(commands) = script_flow::complete(data, &mut st, p, profile, a)? {
@@ -1261,7 +1274,11 @@ pub fn apply_session(
     {
         audio.push(sound("bgm", id));
     }
-    p.transient = json!((st.office.hovered, st.ui.backlog_scroll));
+    p.transient = json!((
+        st.office.hovered,
+        st.ui.backlog_scroll,
+        st.office.preparation_preview
+    ));
     p.title_state = st.to_value()?;
     Ok(Some(audio))
 }
@@ -1902,6 +1919,7 @@ mod tests {
             name: "Target".into(),
             short_name: "T".into(),
             sprite_id: 1,
+            rank: 0,
             flag: 0,
             start: 0,
             end: -1,
@@ -1912,8 +1930,8 @@ mod tests {
             id: 1,
             name: "Item".into(),
             desc: String::new(),
-            max_charges: [5; 6],
-            param: 0,
+            gains: [1; 6],
+            capacity: 5,
         });
         let mut script = |name: &str, code| {
             r.data.scripts.insert(

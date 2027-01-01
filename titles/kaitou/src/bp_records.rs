@@ -8,7 +8,7 @@ use aoi_core::ui::{controls::TabStrip, scene::UiComponent};
 
 pub(super) const RANKS: usize = 16;
 pub(super) const TREASURES: usize = 50;
-pub(super) const COMBOS: usize = 30;
+pub(super) const COMBOS: usize = 24;
 pub(super) const TABS: [&str; 3] = ["trea", "card", "res"];
 
 pub(super) fn screen(id: &str) -> Option<Vec<Node>> {
@@ -60,7 +60,6 @@ fn ranking() -> Vec<Node> {
                 button(B, "cml_b03", 530, 644, "list:next"),
             ],
         ),
-        text("unpublished", [490, 118, 360, 36]),
     ];
     for (i, y) in RANK_YS.into_iter().enumerate() {
         let mut row = vec![];
@@ -98,7 +97,48 @@ fn ranking() -> Vec<Node> {
         ));
         n.push(show(&format!("rank_{i}"), row));
     }
-    n
+    let popup = super::blueprints::modal();
+    let notice = Node::NineSlicePopup {
+        id: "rank_notice".into(),
+        pieces: popup.pieces,
+        edge_strips: true,
+        placement: aoi_core::blueprint::PlacementRule::NineSliceMargins {
+            x: 438,
+            y: 332,
+            w: 404,
+            h: 56,
+            margin_l: 16,
+            margin_t: 16,
+            margin_r: 16,
+            margin_b: 16,
+        },
+        text_box: Some(Box::new(text("unpublished", [16, 16, 372, 24]))),
+        input_box: None,
+        buttons: vec![],
+        z: 2,
+    };
+    vec![variant(
+        "ranking_state",
+        [
+            ("list".into(), n),
+            (
+                "notice".into(),
+                vec![
+                    notice,
+                    aoi_core::ui::controls::SpriteBtn::new(
+                        "dismiss",
+                        media(A, "pop_a04"),
+                        "ranking:close",
+                    )
+                    .pos(0, 0)
+                    .hit_only()
+                    .alpha_mask(false)
+                    .node(3),
+                ],
+            ),
+        ],
+        1,
+    )]
 }
 
 fn count(x: i32, y: i32, key: &str) -> Node {
@@ -112,13 +152,6 @@ fn treasures() -> Vec<Node> {
         count(95, 656, "owned_str"),
         count(176, 656, "total_treasures_str"),
         button(B, "trl_b00", 1104, 644, "treasures:close"),
-        show(
-            "pages",
-            vec![
-                button(B, "cml_b02", 780, 654, "list:prev"),
-                button(B, "cml_b03", 834, 654, "list:next"),
-            ],
-        ),
         items(
             "treasure_page",
             40,
@@ -179,10 +212,6 @@ fn treasures() -> Vec<Node> {
 fn combos() -> Vec<Node> {
     let mut n = vec![
         sprite(B, "cml_a00", 32, 70, 1),
-        button(B, "cml_b02", 50, 96, "list:prev"),
-        sprite(B, "cml_b00", 50, 129, 2),
-        sprite(B, "cml_b01", 50, 129, 3),
-        button(B, "cml_b03", 50, 642, "list:next"),
         button(B, "cml_c00", 1104, 644, "combos:close"),
     ];
     n.extend(
@@ -204,7 +233,7 @@ fn combos() -> Vec<Node> {
         .build(6),
     );
     for i in 0..COMBOS {
-        let (x, y) = (103 + (i % 2) as i32 * 338, 100 + (i / 2) as i32 * 39);
+        let (x, y) = (80 + (i % 2) as i32 * 350, 90 + (i / 2) as i32 * 40);
         n.push(variant(
             &format!("combo_{i}"),
             (0..4).map(|kind| {
@@ -215,6 +244,7 @@ fn combos() -> Vec<Node> {
                     y,
                     &format!("combo:inspect:{i}"),
                 )];
+                row.push(text(&format!("name_{i}"), [x + 37, y + 6, 210, 24]));
                 if kind != 3 {
                     row.extend([
                         sprite(
@@ -224,7 +254,6 @@ fn combos() -> Vec<Node> {
                             y + 10,
                             7,
                         ),
-                        text(&format!("name_{i}"), [x + 38, y + 6, 210, 24]),
                         digits(B, "act_c02", (17, 18), x + 252, y + 8, &format!("hits_{i}")),
                     ]);
                 }
@@ -236,17 +265,21 @@ fn combos() -> Vec<Node> {
     n.push(variant(
         "combo_popup",
         TABS.into_iter()
-            .zip(["pcc_a00", "pcr_a00", "pct_a00"])
+            .zip(["pct_a00", "pcc_a00", "pcr_a00"])
             .map(|(tab, name)| {
-                let mut detail = vec![
-                    sheet(B, name, 812, 110, "detail:close", (1, 1)),
-                    sprite(B, "pcm_a01", 847, 394, 8),
-                    count(960, 403, "bonus"),
-                    text("combo_text", [830, 136, 396, 136]),
+                let detail = vec![
+                    sprite(B, "pct_a01", 820, 100, 1),
+                    sprite(B, name, 820, 266, 1),
+                    text("combo_text", [846, 310, 388, 145]),
+                    count(1090, 480, "bonus"),
+                    show(
+                        "combo_details",
+                        vec![
+                            sprite(B, "pcm_a01", 855, 548, 2),
+                            count(1114, 561, "combo_hits"),
+                        ],
+                    ),
                 ];
-                if tab == "trea" {
-                    detail.push(sprite(B, "pct_a01", 812, 276, 7));
-                }
                 (tab.into(), detail)
             }),
         12,

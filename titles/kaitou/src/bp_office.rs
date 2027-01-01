@@ -290,14 +290,25 @@ pub(super) fn screen(id: &str) -> Option<Vec<Node>> {
     })
 }
 
+pub(super) fn has_backdrop(id: &str) -> bool {
+    matches!(
+        id,
+        "PreparaWnd"
+            | "CardCtrl"
+            | "TreasureList"
+            | "ComboList"
+            | "RankingWnd"
+            | "StatusGrowth"
+            | "BuildResult"
+    )
+}
+
 pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
     if id == "OfficeMapView" {
         scene
             .layer(Layer::Background, vec![origin(BUILD, "rmap_bg", 0)])
-            .layer(
-                Layer::Map,
-                super::bp_raid::map(data, false).build_with_anchors(0, &data.line_origins),
-            )
+            .layer(Layer::Map, super::bp_raid::floor_nodes(data, false))
+            .layer(Layer::Hud, super::bp_raid::building_hud())
             .layer(Layer::Hud, map_controls());
         return;
     }
@@ -337,7 +348,6 @@ pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
         digits(A, "ofc_f_2023", (20, 23), 457, 215, "carryover_p_str"),
         sprite(A, "ofc_f00", 782, 5, 1),
         sprite(A, "ofc_d00", 1087, 5, 1),
-        sprite(A, "ofc_d07", 1087, 5, 2),
     ];
     let mut modes = vec![
         (
@@ -406,18 +416,13 @@ pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
     }
     for i in 0..10 {
         let y = 13 + i * 23;
-        n.extend([
-            cell(
-                A,
-                "ofc_e03",
-                (646, y),
-                (1, 10),
-                &format!("skill_label_{i}"),
-                4,
-                None,
-            ),
-            digits(A, "ofc_e_2023", (20, 23), 736, y, &format!("skill_lv_{i}")),
-        ]);
+        n.push(show(
+            &format!("skill_{i}"),
+            vec![
+                grid(A, "ofc_e03", &format!("skill_label_{i}"), 646, y, 1, 10),
+                digits(A, "ofc_e_2023", (20, 23), 736, y, &format!("skill_lv_{i}")),
+            ],
+        ));
     }
     let counter = |x, y, key: &str| digits(A, "ofc_f_2023", (20, 23), x, y, key);
     n.extend([
@@ -472,7 +477,11 @@ pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
         ("b02", 1215, 633, "office:save"),
         ("b03", 1215, 678, "office:option"),
     ] {
-        n.push(button(A, &format!("ofc_{name}"), x, y, target));
+        let mut control = sheet_button(A, &format!("ofc_{name}"), x, y, target, (1, 2));
+        if matches!(name, "b11" | "d05" | "d06") {
+            control = control.visible_when(target);
+        }
+        n.push(control.node(6));
     }
     for i in 0..9 {
         let y = 118 + i * 42;
@@ -488,29 +497,21 @@ pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
                     4,
                     Some(format!("side_{i}")),
                 ),
-                SpriteBtn::new(
-                    format!("side_label_{i}"),
-                    media(A, "ofc_d02"),
-                    format!("office:side:{i}"),
-                )
-                .pos(1110, y + 19)
-                .crop(CropMode::Cell {
-                    cols: 1,
-                    rows: 24,
-                    index_key: format!("side_label_{i}"),
-                })
-                .node(6),
-                variant(
-                    &format!("badge_{i}"),
-                    ["ofc_d03", "ofc_d04"]
-                        .map(|name| (name.into(), vec![sprite(A, name, 1239, y, 1)])),
-                    5,
+                sidebar_label(i, y + 19),
+                grid(
+                    A,
+                    "ofc_d02",
+                    &format!("side_action_{i}"),
+                    1110,
+                    y + 19,
+                    1,
+                    24,
                 ),
                 digits(
                     A,
                     "ofc_d_1517",
                     (15, 17),
-                    1131,
+                    1134,
                     y + 4,
                     &format!("side_month_{i}"),
                 ),
@@ -526,6 +527,9 @@ pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
         ));
     }
     scene.layer(Layer::Hud, n);
+    if has_backdrop(id) {
+        return;
+    }
     scene.layer(
         Layer::Overlay,
         vec![variant(
@@ -544,6 +548,28 @@ pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
             0,
         )],
     );
+}
+
+fn sidebar_label(i: i32, y: i32) -> Node {
+    let key = format!("side_label_{i}");
+    let label = grid(A, "ofc_d02", &key, 1110, y, 1, 24);
+    let button = SpriteBtn::new(&key, media(A, "ofc_d02"), format!("office:side:{i}"))
+        .pos(1110, y)
+        .alpha_mask(false)
+        .crop(CropMode::Cell {
+            cols: 1,
+            rows: 24,
+            index_key: key,
+        })
+        .node(4);
+    variant(
+        "sidebar_mode",
+        [
+            ("weeks".into(), vec![label]),
+            ("rivals".into(), vec![button]),
+        ],
+        0,
+    )
 }
 
 fn world(data: &Data) -> WorldMap {
@@ -588,19 +614,34 @@ fn world(data: &Data) -> WorldMap {
                 action: format!("office:select:{id}"),
                 hover: format!("office:hover:{id}"),
                 attachments: vec![
-                    badge("ofc_g01", format!("pin_name_{id}"), x, y + 15, 1, 25),
+                    badge("ofc_g01", format!("pin_name_{id}"), x, y, 1, 25),
                     badge("ofc_g02", format!("pin_vigil_{id}"), x + 2, y - 1, 1, 7),
-                    sprite(A, "ofc_g03", x + 16, y - 17, 4),
-                    sprite(A, "ofc_g04", x + 33, y - 17, 4),
+                    show(
+                        &format!("rival_{id}"),
+                        vec![sprite(A, "ofc_g03", x + 16, y - 17, 4)],
+                    ),
+                    show(
+                        &format!("alert_{id}"),
+                        vec![sprite(A, "ofc_g04", x + 33, y - 17, 4)],
+                    ),
                     badge("ofc_g05", format!("pin_info_{id}"), x + 50, y - 15, 2, 12),
-                    sprite(A, "ofc_g08", x + 78, y - 16, 4),
+                    cell(
+                        A,
+                        "ofc_g05",
+                        (x + 50, y - 15),
+                        (2, 12),
+                        &format!("pin_progress_{id}"),
+                        5,
+                        Some(format!("has_info_{id}")),
+                    ),
+                    sprite(A, "ofc_g08", x + 79, y - 16, 4),
                     digits(
                         A,
                         "ofc_g07",
                         (14, 15),
                         x + 102,
                         y - 14,
-                        &format!("floors_{id}"),
+                        &format!("pin_loot_{id}"),
                     ),
                 ],
             }
@@ -637,7 +678,6 @@ fn map_controls() -> Vec<Node> {
             ],
             5,
         ),
-        text("map_name", [36, 36, 350, 40]),
     ]
 }
 fn confirm(name: &str) -> Vec<Node> {
@@ -650,37 +690,46 @@ fn confirm(name: &str) -> Vec<Node> {
 
 fn prepara() -> Vec<Node> {
     let mut n = vec![
-        sprite(A, "ofc_a00", 0, 0, -2),
-        dim(),
-        sprite(A, "ofc_c11", 12, 5, 1),
         sprite(A, "pre_a00", 297, 112, 1),
         button(A, "pre_a01", 835, 609, "prepara:close"),
-        button(A, "pre_a19", 312, 524, "office:cardctrl"),
+        show(
+            "pre_control",
+            vec![button(A, "pre_a19", 312, 524, "office:cardctrl")],
+        ),
         text("pre_desc", [643, 144, 326, 360]),
     ];
     for i in 0..9 {
-        n.push(
-            sheet_button(
-                A,
-                &format!("pre_a1{i}"),
-                317,
-                135 + i * 40,
-                &format!("prepara:pick:{i}"),
-                (1, 2),
-            )
-            .hover_target(format!("prepara:select:{i}"))
-            .node(6),
-        );
-        for (x, key) in [(517, "cur"), (567, "max")] {
-            n.push(digits(
-                A,
-                "pre_a_2427",
-                (24, 27),
-                x,
-                141 + i * 40,
-                &format!("pre_{key}_{i}"),
-            ));
-        }
+        let y = 135 + i * 40;
+        n.push(show(
+            &format!("prep_{i}"),
+            vec![
+                sheet_button(
+                    A,
+                    &format!("pre_a1{i}"),
+                    317,
+                    y,
+                    &format!("prepara:pick:{i}"),
+                    (1, 2),
+                )
+                .hover_target(format!("prepara:select:{i}"))
+                .node(1),
+                digits(
+                    A,
+                    "pre_a_2427",
+                    (24, 27),
+                    517,
+                    y + 6,
+                    &format!("pre_cur_{i}"),
+                ),
+                show(
+                    &format!("gain_{i}"),
+                    vec![
+                        grid(A, "pre_a_2427", &format!("pre_plus_{i}"), 567, y + 6, 14, 3),
+                        grid(A, "pre_a_2427", &format!("pre_gain_{i}"), 591, y + 6, 14, 3),
+                    ],
+                ),
+            ],
+        ));
     }
     n
 }
@@ -689,27 +738,23 @@ pub(super) const FILTERS: [&str; 6] = ["all", "actor_1", "actor_2", "skill", "en
 pub(super) const CARDS: usize = 25;
 pub(super) fn card_origin(i: usize) -> (i32, i32) {
     let i = i as i32;
-    (46 + i % 5 * 170, 89 + i / 5 * 119)
+    (48 + i % 5 * 170, 89 + i / 5 * 119)
 }
 fn cards() -> Vec<Node> {
     let mut n = vec![
-        sprite(A, "ofc_a00", 0, 0, -2),
-        sprite(A, "ofc_c13", 12, 5, -1),
-        dim(),
         sprite(A, "ccb_a00", 20, 70, 1),
         sprite(A, "ccb_a07", 21, 1, 2),
         sprite(A, "ccb_a08", 358, 1, 2),
         button(A, "ccb_a02", 1056, 483, "deck:select_all"),
         button(A, "ccb_a03", 1056, 553, "deck:reset"),
         sheet(A, "ccb_a04", 1103, 635, "cards:apply", (1, 3)),
-        button(A, "ccb_a05", 930, 635, "cards:cancel"),
-        digits(A, "ccb__2427", (24, 27), 1064, 48, "deck_all_on"),
-        digits(A, "ccb__2427", (24, 27), 1159, 48, "deck_all_tot"),
+        digits(A, "ccb__2427", (24, 27), 1088, 48, "deck_all_on"),
+        digits(A, "ccb__2427", (24, 27), 1183, 48, "deck_all_tot"),
         sheet(A, "ccb_a01", 936, 12, "cards:inspect", (1, 1)),
         text("card_text", [948, 224, 296, 228]),
         items(
             "card_page",
-            46,
+            48,
             89,
             5,
             170,
@@ -751,7 +796,7 @@ fn cards() -> Vec<Node> {
         .build(6),
     );
     for (y, category) in [(97, "actor_1"), (120, "actor_2"), (143, "skill")] {
-        for (x, suffix) in [(1084, "on"), (1153, "tot")] {
+        for (x, suffix) in [(1102, "on"), (1171, "tot")] {
             n.push(digits(
                 A,
                 "ccb__1820",
@@ -775,15 +820,21 @@ fn cards() -> Vec<Node> {
         for copy in 0..6 {
             overlay.push(show(
                 &format!("card_copy_{i}_slot_{copy}"),
-                vec![grid(
-                    A,
-                    "ccb_a06",
-                    &format!("card_copy_{i}_slot_{copy}"),
-                    x + 91 + copy * 12,
-                    y + 17,
-                    4,
-                    3,
-                )],
+                vec![
+                    SpriteBtn::new(
+                        format!("card_copy_{i}_slot_{copy}"),
+                        media(A, "ccb_a06"),
+                        format!("deck:copy:{}", i * 6 + copy as usize),
+                    )
+                    .pos(x + 91 + copy * 12, y + 17)
+                    .alpha_mask(false)
+                    .crop(CropMode::Cell {
+                        cols: 4,
+                        rows: 3,
+                        index_key: format!("card_copy_{i}_slot_{copy}"),
+                    })
+                    .node(4),
+                ],
             ));
         }
         n.push(variant(&format!("card_{i}"), [("on".into(), overlay)], 6));
@@ -891,6 +942,7 @@ mod tests {
                 name: format!("Site {id}"),
                 short_name: String::new(),
                 sprite_id: id,
+                rank: 0,
                 flag: 0,
                 start: 0,
                 end: -1,
@@ -934,13 +986,13 @@ mod tests {
                 powers: std::array::from_fn(|_| vec![1, 2]),
             });
         }
-        for id in 0..9 {
+        for id in 0..10 {
             t.preparations.push(PreparaDef {
                 id,
                 name: format!("Prep {id}"),
                 desc: "Sample".into(),
-                max_charges: [2; 6],
-                param: 0,
+                gains: [1; 6],
+                capacity: 2,
             });
         }
         t.cards.push(CardDef {
@@ -970,13 +1022,15 @@ mod tests {
             id: 1,
             ..Default::default()
         });
-        t.trea_combos.push(TreaComboDef {
-            id: 1,
-            name: "Set".into(),
-            desc: String::new(),
-            points: 12,
-            items: vec![],
-        });
+        for id in 1..=26 {
+            t.trea_combos.push(TreaComboDef {
+                id,
+                name: "Set".into(),
+                desc: String::new(),
+                points: 12,
+                items: vec![],
+            });
+        }
         data.scripts.insert(
             "bo0100.box".into(),
             vec![Script {
@@ -1321,21 +1375,21 @@ mod tests {
                     (1122, 43),
                     (1117, 65),
                     (1192, 65),
-                    (1131, 122),
-                    (1131, 458),
+                    (1134, 122),
+                    (1134, 458),
                     (1195, 122),
                 ][..],
             ),
-            ("PreparaWnd", &[(517, 141), (567, 461)]),
+            ("PreparaWnd", &[(517, 141), (517, 461)]),
             (
                 "CardCtrl",
                 &[
-                    (1064, 48),
-                    (1159, 48),
-                    (1084, 97),
-                    (1153, 143),
-                    (108, 89),
-                    (788, 565),
+                    (1088, 48),
+                    (1183, 48),
+                    (1102, 97),
+                    (1171, 143),
+                    (110, 89),
+                    (790, 565),
                 ],
             ),
             ("StatusGrowth", &[(421, 97), (421, 657), (680, 142)]),
@@ -1344,11 +1398,14 @@ mod tests {
             (
                 "InfiltrationWnd",
                 &[
-                    (125, 252),
-                    (1144, 56),
-                    (1144, 176),
-                    (1140, 231),
-                    (1204, 304),
+                    (143, 252),
+                    (702, 91),
+                    (702, 169),
+                    (719, 317),
+                    (719, 367),
+                    (344, 471),
+                    (249, 662),
+                    (1167, 662),
                 ],
             ),
             (
@@ -1418,21 +1475,29 @@ mod tests {
         for (name, x, y) in [
             ("rmap001.agf", 900, 112),
             ("line02.agf", 977, 151),
-            ("icon04.agf", 973, 128),
+            ("act_g00.agf", 952, 179),
         ] {
             assert!(tiles.iter().any(|n|matches!(n,Node::Sprite{media_id,placement:PlacementRule::ExplicitPos{x:px,y:py},..} if media_id.entry==name && (*px,*py)==(x as f32,y as f32))));
         }
         assert!(
             matches!(&rooms[0],Node::Sprite{media_id,placement:PlacementRule::AgfOrigin,z:0,..} if media_id.entry=="rmap_bg.agf")
         );
-        assert_eq!(tiles.len(), 4);
+        assert_eq!(tiles.len(), 5);
         assert!(
             variants["1_2"]
                 .iter()
                 .any(|n| matches!(n,Node::Sprite{media_id,..} if media_id.entry=="rmap002.agf"))
         );
         for (nodes, prefix, w, h, count) in [
-            (prepara(), "pre_a1", 305, 38, 9),
+            (
+                (0..9)
+                    .flat_map(|i| branch(&prepara(), &format!("prep_{i}"), "on").to_vec())
+                    .collect(),
+                "pre_a1",
+                305,
+                38,
+                9,
+            ),
             (growth(), "acg_a", 282, 22, 22),
             (cards(), "ccb_b", 100, 56, 6),
         ] {
@@ -1470,6 +1535,14 @@ mod tests {
             st.reset_nav(Screen::OfficeWnd);
             let c = &mut st.campaign;
             c.carryover_points = 10;
+            for id in 30..40 {
+                c.deck.push(super::super::campaign::DeckCard {
+                    card_id: id,
+                    instance_id: format!("extra_{id}"),
+                    power: 1,
+                    enabled: true,
+                });
+            }
             c.loot_ever.insert(1);
             c.card_combo_counts.insert(1, 1);
             c.res_combo_counts.insert(1, 1);
@@ -1768,6 +1841,36 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_only_binds_rival_rows_to_rankings() {
+        let mut r = Run::new();
+        let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
+        st.campaign.rivals = vec![super::super::rules::RivalRankingSlot {
+            id: 18,
+            points: 1,
+            scheduled_weeks: vec![1],
+            override_flag: 0,
+        }];
+        r.p.title_state = st.to_value().unwrap();
+        let bp = blueprints::screen_with_data("OfficeWnd", &r.data).unwrap();
+        let row = branch(&bp.nodes, "side_0", "on");
+        let v = r.view();
+        assert!(!v.available_actions.contains("office:side:0"));
+        let normal = branch(row, "sidebar_mode", &v.variants["sidebar_mode"]);
+        assert!(
+            matches!(normal, [Node::Sprite {media_id, crop: CropMode::Cell {cols:1, rows:24,index_key}, ..}] if media_id.entry=="ofc_d02.agf" && index_key=="side_label_0")
+        );
+        r.actions(&["office:sidebar"]);
+        let v = r.view();
+        let rival = branch(row, "sidebar_mode", &v.variants["sidebar_mode"]);
+        assert!(
+            matches!(rival, [Node::SpriteButton {action_target, alpha_mask:false, crop: CropMode::Cell {cols:1, rows:24,index_key}, ..}] if action_target=="office:side:0" && index_key=="side_label_0")
+        );
+        assert!(!v.available_actions.contains("office:side:1"));
+        r.actions(&["office:side:0"]);
+        assert_eq!(r.view().screen_id, "RankingWnd");
+    }
+
+    #[test]
     fn schedule_labels_follow_the_week_and_action() {
         let mut r = Run::new();
         r.data.tables.buildings[0].end = 1;
@@ -1784,19 +1887,75 @@ mod tests {
                 override_flag: 0,
             });
         r.p.title_state = st.to_value().unwrap();
-        assert_eq!(r.view().values["side_label_0"], 3);
-        assert_eq!(r.view().values["side_label_1"], 2);
+        assert_eq!(r.view().values["side_action_1"], 3);
+        assert_eq!(r.view().values["side_bg_1"], 2);
+        assert_eq!(r.view().values["side_label_0"], 4);
         r.actions(&["office:tab_gather"]);
-        assert_eq!(r.view().values["side_label_1"], 0);
+        assert_eq!(r.view().values["side_action_0"], 4);
         r.data.tables.weeks[2].banner_idx = Some(19);
-        assert_eq!(r.view().values["side_label_1"], 23);
+        assert_eq!(r.view().values["side_label_2"], 23);
         r.actions(&["office:sidebar"]);
-        assert_eq!(r.view().values["side_label_0"], 2);
+        assert_eq!(r.view().values["side_action_1"], 2);
         assert_eq!(r.view().values["side_label_1"], 23);
         r.data.tables.weeks[1].banner_idx = Some(1);
         assert_eq!(r.view().values["side_label_0"], 5);
         r.actions(&["office:sidebar"]);
-        assert_eq!(r.view().values["side_label_0"], 5);
+        assert_eq!(r.view().values["side_label_1"], 5);
+    }
+
+    #[test]
+    fn preparation_gain_is_capped_and_control_follows_the_script_flag() {
+        let mut r = Run::new();
+        r.data.tables.preparations[0].gains = [3; 6];
+        r.p.vm.vars.set((4, 38), 1);
+        r.actions(&["office:prepara"]);
+        let p = r.view();
+        assert_eq!(p.variants["pre_control"], "");
+        assert_eq!(p.values["pre_gain_0"], 30);
+        assert!(!p.available_actions.contains("office:cardctrl"));
+        r.actions(&["prepara:pick:0", "modal:confirm"]);
+        assert_eq!(r.p.title_state["campaign"]["prepara_stock"][0], 2);
+    }
+
+    #[test]
+    fn grouped_tiles_keep_individual_copy_actions_and_back_rolls_back() {
+        let mut r = Run::new();
+        r.actions(&["office:cards"]);
+        let p = r.view();
+        assert_eq!(p.lists["card_page"].len(), CARDS);
+        assert_eq!(p.lists["card_page"][1].instance_id, "page_c_1_0");
+        assert_eq!(p.values["card_copy_0_slot_1"], 4);
+        r.actions(&["deck:copy:1"]);
+        assert_eq!(r.view().values["card_copy_0_slot_1"], 6);
+        assert_eq!(r.view().values["card_copy_0_slot_0"], 4);
+        r.actions(&["back", "office:cards"]);
+        assert_eq!(r.view().values["card_copy_0_slot_1"], 4);
+    }
+
+    #[test]
+    fn copy_selection_tracks_the_second_group() {
+        let mut r = Run::new();
+        r.data.tables.cards.push(CardDef {
+            id: 2,
+            name: "Second".into(),
+            desc: "Sample".into(),
+            ..Default::default()
+        });
+        r.actions(&["office:cards", "deck:copy:7"]);
+        let p = r.view();
+        assert_eq!(p.values["card_copy_1_slot_1"], 6);
+        assert_eq!(p.values["card_copy_1_slot_0"], 4);
+        assert_eq!(p.values["selected_item"], "page_c_1_0");
+        assert_eq!(p.values["card_text"], "Second\nSample");
+        r.actions(&["cards:inspect"]);
+        assert_eq!(r.view().values["card_text"], "Second\nSample");
+        assert!(matches!(
+            KaitouState::from_value(&r.p.title_state)
+                .unwrap()
+                .office
+                .detail,
+            Some(super::super::state::Detail::Card(2))
+        ));
     }
 
     #[test]
@@ -1817,20 +1976,24 @@ mod tests {
     #[test]
     fn preparation_preview_is_independent_of_stock() {
         let mut r = Run::new();
-        r.data.tables.preparations[0].max_charges = [1; 6];
-        r.data.tables.preparations[1].max_charges = [0; 6];
-        r.data.tables.preparations[1].desc = "例文".into();
+        r.data.tables.preparations[0].gains = [1; 6];
+        r.data.tables.preparations[1].gains = [0; 6];
+        r.data.tables.preparations[2].desc = "例文".into();
         r.actions(&["office:prepara"]);
         let v = r.view();
         assert!(v.available_actions.contains("prepara:pick:0"));
         assert!(!v.available_actions.contains("prepara:pick:1"));
         for i in 0..9 {
             let select = format!("prepara:select:{i}");
-            assert!(v.available_actions.contains(&select));
-            assert!(prepara().iter().any(|n|matches!(n,Node::SpriteButton{action_target,hover_target:Some(h),media_id,..} if action_target==&format!("prepara:pick:{i}") && h==&select && media_id.entry==format!("pre_a1{i}.agf"))));
+            assert_eq!(v.available_actions.contains(&select), i != 1);
+            assert_eq!(
+                v.variants[&format!("prep_{i}")],
+                if i == 1 { "" } else { "on" }
+            );
+            assert!(branch(&prepara(),&format!("prep_{i}"),"on").iter().any(|n|matches!(n,Node::SpriteButton{action_target,hover_target:Some(h),media_id,..} if action_target==&format!("prepara:pick:{i}") && h==&select && media_id.entry==format!("pre_a1{i}.agf"))));
         }
-        r.actions(&["prepara:select:1"]);
-        assert!(!r.view().available_actions.contains("prepara:exec"));
+        r.actions(&["prepara:select:2"]);
+        assert!(r.view().available_actions.contains("prepara:exec"));
         assert_eq!(r.view().values["pre_desc"], "例文");
         let zh =
             aoi_core::text::Translations::parse("context\tsource\ttarget\nprepara.obj\t例文\t示例")
@@ -1955,15 +2118,15 @@ mod tests {
         assert_eq!(v.variants["season_panel"], "break");
         assert_eq!(v.values["month_tens"], "1");
         assert_eq!(v.values["month_ones"], 2);
-        assert_eq!(v.values["side_week_0"], 3);
-        assert_eq!(v.values["side_month_0"], " 5");
+        assert_eq!(v.values["side_week_0"], 1);
+        assert_eq!(v.values["side_month_0"], "12");
         assert_eq!(v.values["side_0"], true);
-        assert_eq!(v.values["side_1"], false);
-        r.actions(&["office:side:0"]);
+        assert_eq!(v.values["side_1"], true);
+        assert!(!v.available_actions.contains("office:side:0"));
         assert_eq!(r.view().variants["mode"], "break");
         r.actions(&["office:next_week"]);
         assert_eq!(r.view().screen_id, "CalendarTransition");
-        assert_eq!(v.values["side_label_0"], 2);
+        assert_eq!(v.values["side_action_0"], 3);
         assert!(prepara().iter().any(|n| matches!(
             n,
             Node::TextBox {
@@ -2190,6 +2353,7 @@ mod tests {
     #[test]
     fn launch_selected_target_and_preserve_legacy_actions() {
         let mut r = Run::new();
+        r.p.vm.vars.set((4, 38), 0);
         r.actions(&["office:prepara", "office:cardctrl"]);
         r.send("deck:toggle", Some("c_0_0"));
         r.actions(&[

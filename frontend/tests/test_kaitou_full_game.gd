@@ -67,6 +67,11 @@ func _exercise() -> void:
 	_expect(_screen() == "MessageWnd", "Missing opening")
 	await _advance("OfficeWnd")
 	await _capture("office", "OfficeWnd")
+	_expect(_values()["rank_str"] == "--", "Unexpected initial rank")
+	_send("office:ranking")
+	_expect(_rows("ranking_rows").is_empty() and _values().has("unpublished"), "Missing publication notice")
+	await _capture("rank_notice", "RankingWnd")
+	_send("back")
 	await _streamer("office")
 	if failed:
 		return
@@ -75,6 +80,7 @@ func _exercise() -> void:
 	_send("back")
 	_send("office:cardctrl")
 	await _capture("cardctrl", "CardCtrl")
+	_expect(_rows("card_page").size() == 4, "Expected four distinct opening cards")
 	_expect(_rows("deck_cards").size() >= 6, "Small deck")
 	var count: int = str(_values().get("deck_all_on")).to_int()
 	_send("deck:toggle", _first("card_page"))
@@ -154,9 +160,11 @@ func _exercise() -> void:
 func _raid() -> void:
 	_expect(BlueprintData.dict(loader.view["variants"])["raid_view"] == "map", "Missing route map")
 	_expect(_gate().is_empty(), "Route map geometry")
+	await _capture("raid_map", "InfiltrationWnd")
 	_send("raid:toggle_map")
 	_expect(BlueprintData.dict(loader.view["variants"])["raid_view"] == "room", "Missing room view")
 	_expect(BlueprintData.dict(loader.view["tracks"]).has("interior"), "Missing room interior")
+	await _capture("raid_room", "InfiltrationWnd")
 	_send("raid:toggle_map")
 	_expect(BlueprintData.dict(loader.view["variants"])["raid_view"] == "map", "Route map not restored")
 	_send("raid:prep:1")

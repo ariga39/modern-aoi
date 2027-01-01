@@ -61,7 +61,7 @@ pub fn start_raid(
         .map(|i| deck[i as usize].clone())
         .collect();
     let mut hand = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..5 {
         if let Some(card) = shuffled.pop() {
             hand.push(card);
         }
@@ -90,7 +90,7 @@ pub fn current_room<'a>(r: &RaidState, t: &'a Tables) -> Option<&'a RoomDef> {
 }
 
 pub fn room_display_name(room: &RoomDef, info_points: i32, info_max: i32) -> String {
-    if info_max > 0 && info_points >= info_max {
+    if room.sprite_id == 507 || (info_max > 0 && info_points >= info_max) {
         room.name_known.clone()
     } else if info_points > 0 {
         room.name_mid.clone()
@@ -198,7 +198,7 @@ fn advance(r: &mut RaidState, t: &Tables, room: &RoomDef) {
     }
 }
 
-fn obstacle<'a>(room: &RoomDef, t: &'a Tables) -> Option<&'a RoomTypeDef> {
+pub(super) fn obstacle<'a>(room: &RoomDef, t: &'a Tables) -> Option<&'a RoomTypeDef> {
     t.room_types
         .iter()
         .find(|rt| rt.id == room.obstacle_id)
@@ -396,7 +396,33 @@ pub fn selected_power_and_combos(r: &RaidState, t: &Tables) -> (i32, ComboEval) 
     power(r, t, obstacle(room, t), &effects(r, t, room))
 }
 
-fn power(r: &RaidState, t: &Tables, rt: Option<&RoomTypeDef>, fx: &Effects) -> (i32, ComboEval) {
+pub(super) fn hand_powers(r: &RaidState, t: &Tables, map: bool) -> Vec<i32> {
+    let room = current_room(r, t);
+    let rt = room.filter(|_| !map).and_then(|rm| obstacle(rm, t));
+    let fx = room.map(|rm| effects(r, t, rm)).unwrap_or_default();
+    let mut selected = effective_cards(r, t, rt, &fx).into_iter();
+    r.hand
+        .iter()
+        .map(|card| {
+            if r.selected_cards.contains(&card.instance_id) {
+                return selected.next().unwrap().power;
+            }
+            let view = to_combo_view(card, t);
+            view.power
+                + i32::from(
+                    (1..=5).contains(&view.attr)
+                        && rt.is_some_and(|d| d.stat_affinity == view.attr),
+                )
+        })
+        .collect()
+}
+
+fn effective_cards(
+    r: &RaidState,
+    t: &Tables,
+    rt: Option<&RoomTypeDef>,
+    fx: &Effects,
+) -> Vec<ComboCardView> {
     use CardEffectId::*;
     let mut cards: Vec<_> = r
         .hand
@@ -440,6 +466,11 @@ fn power(r: &RaidState, t: &Tables, rt: Option<&RoomTypeDef>, fx: &Effects) -> (
             card.power += 1;
         }
     }
+    cards
+}
+
+fn power(r: &RaidState, t: &Tables, rt: Option<&RoomTypeDef>, fx: &Effects) -> (i32, ComboEval) {
+    let cards = effective_cards(r, t, rt, fx);
     let combos = combo_views(&cards, r.hand.len(), t);
     (
         cards.iter().map(|c| c.power).sum::<i32>()
@@ -868,6 +899,7 @@ mod tests {
                     name: "A".into(),
                     short_name: "A".into(),
                     sprite_id: 1,
+                    rank: 0,
                     flag: 10,
                     start: 0,
                     end: -1,
@@ -879,6 +911,7 @@ mod tests {
                     name: "B".into(),
                     short_name: "B".into(),
                     sprite_id: 2,
+                    rank: 0,
                     flag: 11,
                     start: 5,
                     end: 10,
@@ -890,6 +923,7 @@ mod tests {
                     name: "C".into(),
                     short_name: "C".into(),
                     sprite_id: 3,
+                    rank: 0,
                     flag: 12,
                     start: 0,
                     end: 8,
@@ -921,9 +955,9 @@ mod tests {
             ..Default::default()
         };
         let mut vars = Vars::default();
-        vars.set((0, 10), 1);
-        vars.set((0, 11), 1);
-        vars.set((0, 12), 1);
+        vars.set((4, 10), 1);
+        vars.set((4, 11), 1);
+        vars.set((4, 12), 1);
         c.build_week_init(&t, &mut vars);
         let got: Vec<i32> = c.buildings.iter().map(|b| b.open_week).collect();
         assert_eq!(got, vec![9, 9, -1]);
@@ -1009,7 +1043,7 @@ mod tests {
                             name: format!("B{id}"),
                             short_name: format!("B{id}"),
                             sprite_id: id,
-                            flag: 0,
+                            rank: 0, flag: 0,
                             start: 0,
                             end: -1,
                             floors: 1,
@@ -1212,6 +1246,11 @@ mod raid_tests {
         };
         let mut rng = Random::new(19);
         start_raid(&mut c, &t, 1, &mut rng).unwrap();
+        let r = c.raid.as_mut().unwrap();
+        assert_eq!((r.hand.len(), r.deck.len()), (5, 15));
+        for _ in 0..2 {
+            r.hand.push(r.deck.pop().unwrap());
+        }
         select(&mut c, 1);
         (c, t, rng)
     }

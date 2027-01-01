@@ -50,6 +50,15 @@ impl IsoGridMap {
         z: i32,
         line_anchors: &BTreeMap<u8, (i32, i32)>,
     ) -> Vec<NodeKind> {
+        self.build_decorated(z, line_anchors, |_, _, _| None)
+    }
+
+    pub fn build_decorated(
+        self,
+        z: i32,
+        line_anchors: &BTreeMap<u8, (i32, i32)>,
+        decorate: impl Fn(i32, i32, i32) -> Option<Vec<NodeKind>>,
+    ) -> Vec<NodeKind> {
         let center = |gx: i32, gy: i32| {
             (
                 self.origin.0 + gx * self.axis_x.0 + gy * self.axis_y.0,
@@ -84,7 +93,9 @@ impl IsoGridMap {
                     1,
                 ));
             }
+            let mut seen = std::collections::BTreeSet::new();
             for room in floor.rooms {
+                let start = nodes.len();
                 let id = room.id;
                 let (x, y) = center(room.gx, room.gy);
                 let (left, top) = (x - self.room_anchor.0, y - self.room_anchor.1);
@@ -115,12 +126,28 @@ impl IsoGridMap {
                         .into(),
                         z: 0,
                     });
-                    nodes.push(track(&format!("marker_{id}"), marker, 4));
-                    nodes.push(track(&format!("unit_{id}"), at(x, y), 5));
                 } else {
                     nodes.push(tile);
-                    if let Some(entry) = room.obstacle_entry {
-                        nodes.push(sprite(&format!("obstacle_{id}"), media(entry), marker, 3))
+                }
+                if let Some(extra) = decorate(id, x, y) {
+                    nodes.extend(extra);
+                } else if self.interactive {
+                    nodes.push(track(&format!("marker_{id}"), marker, 4));
+                    nodes.push(track(&format!("unit_{id}"), at(x, y), 5));
+                } else if let Some(entry) = room.obstacle_entry {
+                    nodes.push(sprite(&format!("obstacle_{id}"), media(entry), marker, 3))
+                }
+                if !seen.insert(id) {
+                    for node in &mut nodes[start..] {
+                        match node {
+                            NodeKind::Sprite { id, .. }
+                            | NodeKind::SpriteButton { id, .. }
+                            | NodeKind::Variant { id, .. }
+                            | NodeKind::TimelineTrack { id, .. } => {
+                                id.push_str(&format!("_{x}_{y}"))
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
