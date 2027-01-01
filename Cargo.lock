@@ -372,6 +372,7 @@ dependencies = [
  "aoi-assets",
  "aoi-core",
  "aoi-title-kaitou",
+ "aoi-title-maken",
  "symphonia",
 ]
 
@@ -394,6 +395,7 @@ dependencies = [
  "aoi-assets",
  "aoi-core",
  "aoi-title-kaitou",
+ "aoi-title-maken",
  "godot",
  "image 0.24.9",
  "serde",
@@ -411,6 +413,15 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "aoi-title-maken"
+version = "0.1.0"
+dependencies = [
+ "aoi-assets",
+ "aoi-core",
  "tempfile",
 ]
 

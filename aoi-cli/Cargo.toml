@@ -7,11 +7,13 @@ repository.workspace = true
 publish = false
 
 [features]
-default = ["kaitou"]
+default = ["kaitou", "maken"]
 kaitou = ["dep:aoi-title-kaitou"]
+maken = ["dep:aoi-title-maken"]
 
 [dependencies]
 aoi-assets = { path = "../assets" }
 aoi-core = { path = "../aoi-core" }
 aoi-title-kaitou = { path = "../titles/kaitou", optional = true }
+aoi-title-maken = { path = "../titles/maken", optional = true }
 symphonia = { version = "0.5.5", default-features = false, features = ["ogg", "vorbis", "wav", "pcm"] }

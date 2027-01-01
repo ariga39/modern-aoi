@@ -87,35 +87,44 @@ impl Audit {
         bgm: &BTreeSet<i32>,
         spec: &Corpus,
     ) -> Result<()> {
+        let events = (spec.named_events)(m)?;
         let mut archives = BTreeMap::new();
         for (a, n) in m
             .entries()
-            .filter(|(a, n)| *a == spec.scripts && n.ends_with(spec.script_suffix))
+            .filter(|(a, n)| spec.scripts.contains(a) && n.ends_with(spec.script_suffix))
         {
-            archives.insert(n, m.read(a, n)?);
+            archives.insert((a, n.to_owned()), m.read(a, n)?);
         }
         let directories = archives
             .iter()
-            .map(|(&n, data)| Ok((n, aoimy01::directory(data)?)))
+            .map(|(n, data)| Ok((n, aoimy01::directory(data)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         self.boxes = directories.len();
-        for (&archive, entries) in &directories {
+        for &source in spec.scripts {
+            let count = directories.keys().filter(|(a, _)| *a == source).count();
+            if count == 0 {
+                return Err(format!("missing script archive {source}").into());
+            }
+            println!("{source}: boxes={count}");
+        }
+        for (&(source, archive), entries) in &directories {
             for (id, entry) in entries.iter().enumerate() {
                 self.scripts += 1;
                 let code = entry
                     .instructions_with(spec.opcode)
-                    .map_err(|e| format!("{archive}[{id}]: {e}"))?;
+                    .map_err(|e| format!("{source}/{archive}[{id}]: {e}"))?;
                 if code.is_empty() {
                     return Err("empty script".into());
                 }
-                if Some(archive) == spec.linear_script {
+                if Some(archive.as_str()) == spec.linear_script {
                     if entries.len() != 1 {
                         return Err("unexpected linear script entry count".into());
                     }
                     self.linear_script = Some(linear_script(&code, archive)?);
                 }
                 for op in &code {
-                    let site = || format!("{archive}[{id}] PC {} {}", op.pc, op.opcode.name());
+                    let site =
+                        || format!("{source}/{archive}[{id}] PC {} {}", op.pc, op.opcode.name());
                     self.record(op, site);
                     use Opcode::*;
                     let value = |i: usize| &op.operands[i].value;
@@ -124,6 +133,12 @@ impl Audit {
                         _ => Err(format!("expected literal at {}", site())),
                     };
                     let (kind, valid) = match op.opcode {
+                        Bgmp if matches!(value(0), Value::Variable(_) | Value::Expression(_))
+                            || !op.operands[0].indirect.is_empty() =>
+                        {
+                            self.dynamic.push(site());
+                            continue;
+                        }
                         Bgmp => (
                             "music",
                             matches!(value(0),Value::Integer(n) if bgm.contains(n)),
@@ -136,7 +151,9 @@ impl Audit {
                             )
                         }
                         Evnt | Evntset => {
-                            if !op.operands[0].indirect.is_empty() {
+                            if !op.operands[0].indirect.is_empty()
+                                || matches!(value(1), Value::Variable(_) | Value::Expression(_))
+                            {
                                 self.dynamic.push(site());
                                 continue;
                             }
@@ -144,22 +161,35 @@ impl Audit {
                                 self.dynamic.push(site());
                                 continue;
                             };
-                            let name = if matches!(value(1), Value::Omitted) && op.opcode == Evnt {
-                                archive
-                            } else {
-                                text(1)?
-                            };
+                            let (entries, index) =
+                                if matches!(value(1), Value::Omitted) && op.opcode == Evnt {
+                                    (Some(entries), index as usize)
+                                } else {
+                                    let name = text(1)?.to_lowercase();
+                                    let (file, index) = if op.opcode == Evnt && index == -1 {
+                                        let (file, id) = events.get(&name).ok_or_else(|| {
+                                            format!("unresolved event at {}", site())
+                                        })?;
+                                        (file.as_str(), *id)
+                                    } else {
+                                        (name.as_str(), index as usize)
+                                    };
+                                    (
+                                        spec.scripts
+                                            .iter()
+                                            .find_map(|&a| directories.get(&(a, file.to_owned()))),
+                                        index,
+                                    )
+                                };
                             (
                                 "script",
-                                directories.get(name.to_lowercase().as_str()).is_some_and(
-                                    |entries| {
-                                        if op.opcode == Evntset {
-                                            !entries.is_empty()
-                                        } else {
-                                            (index as usize) < entries.len()
-                                        }
-                                    },
-                                ),
+                                entries.is_some_and(|entries| {
+                                    if op.opcode == Evntset {
+                                        !entries.is_empty()
+                                    } else {
+                                        index < entries.len()
+                                    }
+                                }),
                             )
                         }
                         _ => {

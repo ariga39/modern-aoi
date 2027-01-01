@@ -10,6 +10,7 @@ pub const CONFIG: TitleConfig<Data> = TitleConfig {
     mount: |dir| Mount::open(dir)?.with_numeric_overlays(PATCH_PREFIX),
     load: Data::load,
     corpus: Corpus {
+        named_events: |_| Ok(Default::default()),
         detection_markers: &[
             ("box", "pro.box"),
             ("obj", "calend.obj"),
@@ -24,7 +25,7 @@ pub const CONFIG: TitleConfig<Data> = TitleConfig {
         strategic: |op| matches!(op,Opcode::Host(h) if h.byte>=0x94||h.byte==0x82),
         reference,
         music: "bgm",
-        scripts: "box",
+        scripts: &["box"],
         linear_script: Some("pro.box"),
         tables: &["obj", "chipa", "unit"],
         motions: &["chipb", "unit"],
