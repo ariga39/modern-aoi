@@ -310,7 +310,7 @@ impl TitleAdapter for TestScriptTitle {
         p: &Progress,
         profile: &Profile,
         policy: &StreamerPolicy,
-        _: &Translations,
+        translations: &Translations,
     ) -> TitleProjection {
         let d = dock(&p.title_state).unwrap_or_default();
         let mut view = TitleProjection {
@@ -342,7 +342,7 @@ impl TitleAdapter for TestScriptTitle {
                 if p.route != "recording" {
                     actions.push("save");
                 }
-                caption.clone_from(&m.text);
+                caption = translations.dialogue(&m.path, m.end, &m.text).to_owned();
                 line_id = Some(m.id());
                 actions.push("advance");
             }

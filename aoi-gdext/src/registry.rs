@@ -55,6 +55,34 @@ pub static TITLES: &[(&str, Title)] = &[
     ),
 ];
 
+pub fn detect_title(game_dir: &Path) -> Result<&'static str> {
+    let mut detected = None;
+    for &(id, ref entry) in TITLES {
+        let Title::Game(game) = entry else { continue };
+        let Ok(mount) = game.mount(game_dir) else {
+            continue;
+        };
+        let corpus = game.corpus();
+        if corpus
+            .linear_script
+            .is_some_and(|file| mount.origin(corpus.scripts, file).is_none())
+            || game.load(&mount).is_err()
+        {
+            continue;
+        }
+        if detected.replace(id).is_some() {
+            return Err("multiple titles detected, specify title in modern-aoi.toml".into());
+        }
+    }
+    detected.ok_or_else(|| "no supported title detected in game directory".into())
+}
+
+#[test]
+fn fixtures_require_an_explicit_title() {
+    assert!(detect_title(Path::new(env!("CARGO_MANIFEST_DIR"))).is_err());
+    assert!(matches!(lookup("orbit"), Ok(Title::Fixture(_))));
+}
+
 pub fn lookup(title: &str) -> Result<&'static Title> {
     TITLES
         .iter()

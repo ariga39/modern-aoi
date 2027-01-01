@@ -8,6 +8,7 @@ use aoi_assets::vfs_mount::Overrides;
 use aoi_core::{
     adapter::Result,
     blueprint::MediaId,
+    portable::{self, PortableConfig},
     profile::Profile,
     session::{AudioCmd, GameSession, SemanticAction},
     streamer::{AudioPolicy, StreamerPolicy},
@@ -17,7 +18,29 @@ use godot::prelude::*;
 use serde_json::json;
 use std::{collections::HashMap, fs, path::Path, time::Instant};
 
+fn response(result: Result<serde_json::Value>) -> GString {
+    let value = result.unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()}));
+    value.to_string().as_str().into()
+}
+
+fn read_translations(path: &str) -> Result<Translations> {
+    if path.is_empty() {
+        return Ok(Translations::default());
+    }
+    Ok(Translations::parse(&fs::read_to_string(path)?)?)
+}
+
+fn open_hd(path: &str) -> Result<Option<Overrides>> {
+    if path.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Overrides::open(Path::new(path))?))
+}
+
 struct Runtime {
+    title_id: String,
+    hd_path: String,
+    tsv_path: String,
     game_root: std::path::PathBuf,
     movie: Option<MovieSession>,
     thumbnails: crate::thumbnails::Queue,
@@ -43,18 +66,10 @@ impl Runtime {
         let (adapter, read) = registry::open(title, game)?;
         profiler.stats.registry_open_ms = profiler.boot("registry_open", boot);
         let start = Instant::now();
-        let translations = if tsv.is_empty() {
-            Translations::default()
-        } else {
-            Translations::parse(&fs::read_to_string(tsv)?)?
-        };
+        let translations = read_translations(tsv)?;
         profiler.stats.translations_ms = profiler.boot("translations", start);
         let start = Instant::now();
-        let hd = if hd.is_empty() {
-            None
-        } else {
-            Some(Overrides::open(Path::new(hd))?)
-        };
+        let pack = open_hd(hd)?;
         profiler.stats.hd_scan_ms = profiler.boot("hd_scan", start);
         let start = Instant::now();
         let policy = StreamerPolicy {
@@ -79,7 +94,10 @@ impl Runtime {
             movie: None,
             audio: session.take_initial_audio(),
             session,
-            hd,
+            title_id: title.into(),
+            hd_path: hd.into(),
+            tsv_path: tsv.into(),
+            hd: pack,
             read,
             cache: HashMap::new(),
         })
@@ -100,6 +118,9 @@ impl Runtime {
     }
     fn clear_caches(&mut self) {
         self.movie = None;
+        self.clear_generation_caches();
+    }
+    fn clear_generation_caches(&mut self) {
         self.cache.clear();
         self.audio_cache.clear();
         self.thumbnails.clear();
@@ -145,6 +166,91 @@ impl AoiBridge {
             rt.clear_caches();
         }
     }
+    #[func]
+    fn set_hd_pack(&mut self, hd_pack_dir: GString) -> GString {
+        response((|| {
+            let rt = self.runtime.as_mut().ok_or("runtime unavailable")?;
+            let path = hd_pack_dir.to_string();
+            rt.hd = open_hd(&path)?;
+            rt.hd_path = path;
+            rt.clear_generation_caches();
+            let view = rt.session.bump_visual_gen();
+            Ok(json!({"ok":true,"view":view,"hd_active":rt.hd.is_some()}))
+        })())
+    }
+
+    #[func]
+    fn set_translations(&mut self, tsv_path: GString) -> GString {
+        response((|| {
+            let rt = self.runtime.as_mut().ok_or("runtime unavailable")?;
+            let path = tsv_path.to_string();
+            let parsed = read_translations(&path)?;
+            rt.tsv_path = path;
+            rt.clear_generation_caches();
+            let view = rt.session.set_translations(parsed);
+            Ok(json!({"ok":true,"view":view,"translation_path":rt.tsv_path}))
+        })())
+    }
+
+    #[func]
+    fn runtime_info_json(&self) -> GString {
+        response(
+            self.runtime
+                .as_ref()
+                .map(|rt| {
+                    json!({
+                        "app_version":env!("CARGO_PKG_VERSION"),
+                        "git_commit":option_env!("MODERN_AOI_GIT_COMMIT").unwrap_or("dev"),
+                        "license":"PolyForm-Noncommercial-1.0.0",
+                        "title_id":rt.title_id,"game_dir":rt.game_root,
+                        "hd_active":rt.hd.is_some(),"hd_path":rt.hd_path,
+                        "translation_path":rt.tsv_path,"streamer":rt.session.policy().active,
+                    })
+                })
+                .ok_or_else(|| "runtime unavailable".into()),
+        )
+    }
+
+    #[func]
+    fn load_portable_setup_json(&self, base_dir: GString) -> GString {
+        response((|| {
+            let base = base_dir.to_string();
+            let root = Path::new(&base);
+            let cfg = portable::load_config(root)?;
+            let title = match cfg.title.as_deref() {
+                Some(id) => {
+                    registry::lookup(id)?;
+                    id
+                }
+                None => registry::detect_title(root)?,
+            };
+            let mut setup = serde_json::to_value(portable::discover_assets(root, &cfg))?;
+            setup["detected_title"] = json!(title);
+            setup["config"] = json!(cfg);
+            setup["ok"] = json!(true);
+            setup["error"] = json!("");
+            Ok(setup)
+        })())
+    }
+
+    #[func]
+    fn save_portable_config_json(&self, base_dir: GString, config_json: GString) -> GString {
+        response((|| {
+            // Godot decodes all JSON numbers as floats, including the schema version.
+            let mut value: serde_json::Value = serde_json::from_str(&config_json.to_string())?;
+            if let Some(version) = value.get_mut("schema_version")
+                && let Some(n) = version.as_f64()
+                && n.fract() == 0.0
+                && (0.0..=u32::MAX as f64).contains(&n)
+            {
+                *version = json!(n as u32);
+            }
+            let cfg: PortableConfig = serde_json::from_value(value)?;
+            portable::save_config(Path::new(&base_dir.to_string()), &cfg)?;
+            Ok(json!({"ok":true,"error":""}))
+        })())
+    }
+
     #[func]
     fn movie_close(&mut self) {
         if let Some(rt) = &mut self.runtime {

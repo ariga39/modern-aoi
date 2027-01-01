@@ -66,6 +66,16 @@ def fixtures(root):
     draw.text((72, 478), "OUTPUT LEVEL", fill=ink, font=small)
     draw.text((1020, 62), "SYSTEM   ONLINE", fill=mint, font=small)
     asset("background", bg)
+    hd = root / "modern-aoi/hd"
+    hd.mkdir(parents=True)
+    bg.resize((2560, 1440)).save(hd / "panel.png")
+    (hd / "manifest.tsv").write_text(
+        "archive\tentry\tfile\nart\tbackground.agf\tpanel.png\n", encoding="utf8")
+    translations = root / "modern-aoi/translations"
+    translations.mkdir()
+    (translations / "sample.tsv").write_text(
+        "context\tsource\ttarget\nsignal#4\tSignal acquired\tConnected\n", encoding="utf8")
+    (root / "broken.tsv").write_text("invalid", encoding="utf8")
     for key, label, scale, accent in [
         ("card1", "Alpha", 1, mint), ("card2", "Reorder", 2, "#ecb57d"),
         ("card4", "Next page", 4, "#acafff"), ("edit", "Edit note", 0, ink),

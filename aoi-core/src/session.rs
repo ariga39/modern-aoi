@@ -228,6 +228,16 @@ impl GameSession {
             projection,
         }
     }
+    pub fn set_translations(&mut self, translations: Translations) -> SemanticSnapshot {
+        self.translations = translations;
+        self.bump_visual_gen()
+    }
+
+    pub fn bump_visual_gen(&mut self) -> SemanticSnapshot {
+        self.policy.policy_gen += 1;
+        self.observe()
+    }
+
     pub fn set_streamer(&mut self, on: bool) -> SemanticSnapshot {
         if self.policy.toggle(on) {
             self.profile.settings.streamer = on;
@@ -526,6 +536,41 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn refresh_preserves_progress() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut session = GameSession::new(
+            Box::new(TestAdapter(Default::default())),
+            Profile::open(dir.path())?,
+            Default::default(),
+            Default::default(),
+        )?;
+        let line = Message {
+            path: "story".into(),
+            end: 7,
+            text: "Hello".into(),
+            ..Default::default()
+        };
+        session.progress.history.push(line.clone());
+        session.progress.boundary = Boundary::Line(line);
+        session.progress.transient = serde_json::json!({"nav":["home"],"modal":"save"});
+        let before = serde_json::to_value(&session.progress)?;
+        let transient = session.progress.transient.clone();
+        let view = session.observe();
+        let translated = session.set_translations(Translations::parse(
+            "context\tsource\ttarget\nstory#7\tHello\tHi",
+        )?);
+        assert_eq!(translated.projection.values["body"], "Hi");
+        assert_eq!(translated.policy_gen, view.policy_gen + 1);
+        let refreshed = session.bump_visual_gen();
+        assert_eq!(refreshed.policy_gen, view.policy_gen + 2);
+        assert_eq!(refreshed.screen_rev, view.screen_rev);
+        assert_eq!(refreshed.projection.values["body"], "Hi");
+        assert_eq!(serde_json::to_value(&session.progress)?, before);
+        assert_eq!(session.progress.transient, transient);
+        Ok(())
+    }
+
     #[test]
     fn snapshot_filters_adapter_text_and_skips_other_screens() -> Result<()> {
         let dir = tempfile::tempdir()?;

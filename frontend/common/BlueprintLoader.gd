@@ -80,6 +80,13 @@ func dispatch(value: Variant, target: String, stamp: Dictionary) -> void:
 			if child is AoiNineSlicePopup:
 				(child as AoiNineSlicePopup).reset_submit()
 
+func apply_update(response: String) -> String:
+	var update: Dictionary = JSON.parse_string(response)
+	if not update["ok"]:
+		return update["error"]
+	render(BlueprintData.dict(update["view"]))
+	return ""
+
 func policy_changed(snapshot: String) -> void:
 	render(BlueprintData.dict(JSON.parse_string(snapshot)))
 
