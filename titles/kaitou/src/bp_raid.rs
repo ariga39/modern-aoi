@@ -15,6 +15,7 @@ use aoi_core::ui::{
 };
 use std::collections::BTreeMap;
 
+pub(super) const UNIT_LAYERS: usize = 8;
 pub(super) const HAND: usize = 7;
 pub(super) const RESULTS: usize = 3;
 
@@ -102,7 +103,7 @@ pub(super) fn map(data: &Data, interactive: bool) -> IsoGridMap {
         archive: BUILD.into(),
         line_sizes: data.line_sizes.clone(),
         floors,
-        backdrop: interactive.then(|| media(BUILD, "rmap_bg")),
+        backdrop: None,
         origin: (839, -98),
         axis_x: (-60, 30),
         axis_y: (82, 41),
@@ -119,12 +120,28 @@ pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
             [
                 (
                     "map".into(),
-                    map(data, true).build_with_anchors(0, &data.line_origins),
+                    std::iter::once(track("raid_background", 0, 0, 0))
+                        .chain(map(data, true).build_with_anchors(0, &data.line_origins))
+                        .collect(),
                 ),
-                (
-                    "room".into(),
-                    vec![track("interior", 270, 56, 1), track("obstacle", 270, 56, 2)],
-                ),
+                ("room".into(), {
+                    let mut nodes =
+                        vec![track("interior", 270, 56, 1), track("obstacle", 270, 56, 2)];
+                    for i in 0..UNIT_LAYERS {
+                        let key = format!("actor_{i}");
+                        nodes.push(Node::TimelineTrack {
+                            id: key.clone(),
+                            track_key: key.clone(),
+                            placement: aoi_core::blueprint::PlacementRule::TrackPos {
+                                key: format!("track_pos:{key}"),
+                                fallback_x: 0.,
+                                fallback_y: 0.,
+                            },
+                            z: 3 + i as i32,
+                        });
+                    }
+                    nodes
+                }),
             ],
             0,
         )],
@@ -923,6 +940,7 @@ mod tests {
         let (mut data, mut st) = fixture();
         st.ui.cutin = Some("acc_d03".into());
         data.tables.treasures.push(TreasureDef {
+            growth_points: 1,
             id: 7,
             name: "Token".into(),
             rank: 1,

@@ -121,6 +121,7 @@ fn raid_host_commands_and_count_scopes() {
     use aoi_core::vm::runtime::VmHost;
     let mut data = Data::default();
     data.tables.treasures.push(TreasureDef {
+        growth_points: 1,
         id: 7,
         name: "Gem".into(),
         points: 9,
@@ -131,11 +132,22 @@ fn raid_host_commands_and_count_scopes() {
     data.tables.cards.push(CardDef {
         id: 8,
         name: "Key".into(),
+        fixed_power: 4,
         ..Default::default()
     });
     let mut state = KaitouState::default();
     let c = &mut state.campaign;
-    c.raid = Some(RaidState::default());
+    c.raid = Some(RaidState {
+        build_id: 1,
+        collected_treasures: vec![7, 9],
+        ..Default::default()
+    });
+    c.buildings.push(super::rules::BuildSlot {
+        id: 1,
+        ..Default::default()
+    });
+    c.loot_counts = [(7, 3)].into();
+    c.global_loot_counts = [(7, 5), (9, 2)].into();
     c.ng_plus_carryover = 17;
     c.loot_held.insert(7);
     c.loot_ever.extend([7, 9]);
@@ -146,12 +158,13 @@ fn raid_host_commands_and_count_scopes() {
     c.res_combo_counts = [(1, 8)].into();
     c.global_res_combo_counts = [(1, 9), (2, 1)].into();
     let mut json = state.to_value().unwrap();
+    let mut rng = aoi_core::vm::prng::Random::new(42);
     let mut run = |code: &[u8]| {
         let instructions = aoi_assets::aoimy01::decode_with(code, host::opcode).unwrap();
         let mut vars = Vars::default();
         vars.set((2, 1), -1);
         for i in instructions {
-            data.execute(&i, &mut vars, &mut Stage::default(), &mut json)
+            data.execute(&i, &mut vars, &mut Stage::default(), &mut json, &mut rng)
                 .unwrap();
         }
         vars.get((2, 1))
@@ -165,6 +178,8 @@ fn raid_host_commands_and_count_scopes() {
         assert_eq!(run(&[op, 130, 0, 0, 0, 9, 2, 0, 1]), i32::from(op == 0xc7));
     }
     for (op, local, global) in [
+        (0xc8, 1, 2),
+        (0xc9, 3, 7),
         (0xca, 1, 2),
         (0xcb, 2, 4),
         (0xd1, 1, 2),
@@ -184,11 +199,13 @@ fn raid_host_commands_and_count_scopes() {
     assert_eq!(c.raid_rival_id, 4);
     let raid = c.raid.unwrap();
     assert_eq!(raid.alarms_triggered, 3);
+    assert_ne!(raid.deck[0].instance_id, raid.deck[1].instance_id);
+    assert!(raid.deck.iter().all(|card| card.power == 4));
     assert_eq!(
         raid.deck
             .iter()
             .map(|card| card.card_id)
             .collect::<Vec<_>>(),
-        [8, 8, 6]
+        [8, 8]
     );
 }

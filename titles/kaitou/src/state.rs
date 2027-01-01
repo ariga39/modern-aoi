@@ -6,6 +6,7 @@ use serde_json::Value;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TitleGlobal {
+    pub loot_counts: std::collections::BTreeMap<i32, i32>,
     pub ng_plus_carryover: i32,
 }
 
@@ -162,41 +163,94 @@ pub struct ScreenState {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+pub struct MotionSprite {
+    pub position: [i32; 3],
+    pub image: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SpActPlayer {
+    #[serde(default)]
+    pub sprites: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, MotionSprite>>,
     pub scripted: bool,
+    #[serde(default)]
+    pub player: aoi_core::spact_rt::MultiTrackState,
+    #[serde(default)]
+    pub action: Option<String>,
     ticks: u32,
     pub frame: Option<String>,
 }
 
 impl SpActPlayer {
-    // Timeline borrows the mounted script. Rebuild the cursor from saved logical time.
     pub fn advance(
         &mut self,
-        motion: Option<(&aoi_assets::spact::Script, u32)>,
+        motion: Option<&aoi_assets::spact::Script>,
         n: u32,
-    ) -> Result<()> {
-        use aoi_core::spact_rt::{Tick, Timeline};
+    ) -> Result<Vec<aoi_core::session::AudioCmd>> {
+        use aoi_core::{
+            session::AudioCmd,
+            spact_rt::{SpActEvent, Tick, step_multi},
+        };
         self.ticks = self.ticks.saturating_add(n);
         self.scripted = motion.is_some();
-        self.frame = None;
-        let Some((script, track)) = motion else {
-            return Ok(());
+        let mut audio = Vec::new();
+        let Some(script) = motion else {
+            self.frame = None;
+            return Ok(audio);
         };
-        let mut timeline = Timeline::new(script, track)?;
-        for line in timeline.step(Tick(self.ticks.saturating_add(1)))? {
-            let mut words = line.split_ascii_whitespace();
-            match words.next() {
-                Some("SP") => {
-                    let name = words.nth(1).ok_or("missing sprite")?.to_ascii_lowercase();
-                    self.frame = Some(name.strip_suffix(".agf").unwrap_or(&name).into());
+        let ticks = n.saturating_add(u32::from(self.player.tracks.is_empty()));
+        let root = *script.tracks.keys().next().ok_or("missing track")?;
+        for event in step_multi(script, &mut self.player, Tick(ticks))? {
+            match event {
+                SpActEvent::Voice { cue, .. } => audio.push(AudioCmd {
+                    channel: "voice".into(),
+                    source: None,
+                    cue,
+                }),
+                SpActEvent::Wave { file, .. } => audio.push(AudioCmd {
+                    channel: "se".into(),
+                    source: Some("unit".into()),
+                    cue: file,
+                }),
+                SpActEvent::Sprite {
+                    track,
+                    slot,
+                    command,
+                    ..
+                } => {
+                    let mut words = command.split_ascii_whitespace();
+                    let Some(op) = words.next() else { continue };
+                    let slots = self.sprites.entry(track).or_default();
+                    match op {
+                        "DEL" => {
+                            slots.remove(&slot);
+                        }
+                        "POS" | "POSSPD" => {
+                            let sprite = slots.entry(slot).or_default();
+                            for coord in &mut sprite.position {
+                                *coord = words.next().ok_or("missing coordinate")?.parse()?;
+                            }
+                        }
+                        "LOAD" | "SPANI" => {
+                            slots.entry(slot).or_default().image =
+                                words.next().ok_or("missing sprite")?.into()
+                        }
+                        _ if words.next().is_none() => {
+                            slots.entry(slot).or_default().image = op.into()
+                        }
+                        _ => {}
+                    }
                 }
-                Some("FREE") => {
-                    self.frame = None;
-                }
-                _ => {}
             }
         }
-        Ok(())
+        self.frame = self
+            .sprites
+            .get(&root)
+            .and_then(|slots| slots.get(&0))
+            .map(|sprite| sprite.image.to_ascii_lowercase())
+            .filter(|s| !s.starts_with('@') && !s.is_empty())
+            .map(|name| name.strip_suffix(".agf").unwrap_or(&name).into());
+        Ok(audio)
     }
     pub fn elapsed(&self) -> u32 {
         self.ticks

@@ -389,7 +389,15 @@ pub fn project_session(
                 tracks.insert(
                     "bg".into(),
                     MediaId {
-                        archive: "ev".into(),
+                        archive: if data
+                            .assets
+                            .contains(&("build".into(), p.vm.stage.bg.to_ascii_lowercase()))
+                        {
+                            "build"
+                        } else {
+                            "ev"
+                        }
+                        .into(),
                         entry: p.vm.stage.bg.to_ascii_lowercase(),
                     },
                 );
@@ -864,7 +872,7 @@ pub fn apply_session(
                 n
             };
             if matches!(st.screen, Screen::InfiltrationWnd | Screen::BuildResult) {
-                flow_raid::tick(data, &mut st, n)?;
+                audio = flow_raid::tick(data, &mut st, n)?;
             } else if st.screen == Screen::MessageWnd {
                 let n = if let Boundary::Wait(frames) = p.boundary
                     && !extension::<TitleSettings>(&profile.settings.title_settings)?.effect_on
@@ -1444,6 +1452,7 @@ mod tests {
         let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
         st.campaign.carryover_points = 9;
         st.campaign.total_points = 87;
+        st.campaign.global_loot_counts.insert(4, 3);
         advance_campaign_week(&r.data, &mut st, &mut r.p, &mut r.profile).unwrap();
         r.profile = Profile::open(r._dir.path()).unwrap();
         assert_eq!(r.profile.global.title_global["ng_plus_carryover"], 17);
@@ -1463,6 +1472,8 @@ mod tests {
         }
         r.click("route:new_game");
         let c = KaitouState::from_value(&r.p.title_state).unwrap().campaign;
+        assert_eq!(c.global_loot_counts[&4], 3);
+        assert!(c.loot_counts.is_empty());
         assert_eq!(
             (c.ng_plus_carryover, c.total_points, c.carryover_points),
             (17, 17, 17)

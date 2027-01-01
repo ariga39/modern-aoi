@@ -30,6 +30,8 @@ pub struct PlayedTurn {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RaidState {
+    pub motion: Option<(i32, u8)>,
+    pub injected_cards: u64,
     pub current_room_id: i32,
     pub visited_rooms: BTreeSet<i32>,
     pub played_history: Vec<PlayedTurn>,
@@ -75,6 +77,12 @@ pub struct CampaignState {
     pub sorted_ranking: Vec<(i32, i32)>,
     pub prepara_stock: Vec<i32>,
     pub deck: Vec<DeckCard>,
+    #[serde(default)]
+    pub loot_counts: BTreeMap<i32, i32>,
+    #[serde(default)]
+    pub global_loot_counts: BTreeMap<i32, i32>,
+    #[serde(default)]
+    pub building_bg: String,
     pub loot_held: BTreeSet<i32>,
     pub loot_ever: BTreeSet<i32>,
     pub card_combo_counts: BTreeMap<i32, i32>,
@@ -117,6 +125,9 @@ impl Default for CampaignState {
             sorted_ranking: vec![],
             prepara_stock: vec![0; 10],
             deck: vec![],
+            loot_counts: BTreeMap::new(),
+            global_loot_counts: BTreeMap::new(),
+            building_bg: String::new(),
             loot_held: BTreeSet::new(),
             loot_ever: BTreeSet::new(),
             card_combo_counts: BTreeMap::new(),
@@ -261,6 +272,10 @@ impl CampaignState {
     }
 
     pub fn advance_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
+        self.raid_diff_mod = 0;
+        self.raid_rival_active = false;
+        self.raid_rival_id = 0;
+        self.target_building = None;
         self.week = (self.week + 1).min(t.weeks.len().saturating_sub(1));
         if let Some(w) = t.weeks.get(self.week)
             && w.season != self.season
