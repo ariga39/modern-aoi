@@ -282,6 +282,10 @@ fn publish_batch(files: BTreeMap<PathBuf, Option<Vec<u8>>>) -> Result<()> {
     Ok(())
 }
 impl Profile {
+    pub(crate) fn directory(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn staged(&self) -> Self {
         Self {
             dir: self.dir.clone(),

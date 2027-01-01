@@ -86,3 +86,27 @@ msgstr "modern-aoi.exe、aoi_gdext.dll、modern-aoi.toml をゲームフォル�
 
 msgid "aoi.quit"
 msgstr "終了"
+
+msgid "aoi.import"
+msgstr "オリジナル版のセーブを取り込む"
+
+msgid "aoi.import_help"
+msgstr "取り込みは一方向です。元のセーブは読み取り専用で、書き戻しはできません。既読履歴と解放状況を modern-aoi/saves/ に統合し、対応する設定とセーブを取り込みます。"
+
+msgid "aoi.overwrite"
+msgstr "Modern Aoi の既存スロットを上書きする"
+
+msgid "aoi.confirm_import"
+msgstr "取り込む"
+
+msgid "aoi.cancel_import"
+msgstr "キャンセル"
+
+msgid "aoi.import_error"
+msgstr "取り込みに失敗しました"
+
+msgid "aoi.existing_slot"
+msgstr "使用中のスロット"
+
+msgid "aoi.import_summary"
+msgstr "既読 %d 件、解放 %d 件を追加。%d スロットを取り込み、%d 件をスキップ。"

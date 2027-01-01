@@ -36,6 +36,7 @@ pub struct Tables {
 }
 
 pub struct WeekDef {
+    pub calendar_week: i32,
     pub year: i32,
     pub month: i32,
     pub week_of_month: i32,
@@ -43,6 +44,19 @@ pub struct WeekDef {
     pub actionable: bool,
     pub label: String,
     pub banner_idx: Option<i32>,
+}
+
+impl WeekDef {
+    pub(crate) fn counters(&self, week: usize) -> [i32; 6] {
+        [
+            week as i32,
+            self.calendar_week,
+            self.year,
+            self.month,
+            self.week_of_month,
+            self.season,
+        ]
+    }
 }
 
 pub struct BuildingDef {
@@ -647,6 +661,7 @@ impl Tables {
         let mut weeks = parse_table(m, "obj", "calend.obj", |_, r| {
             let label = r.text(15)?;
             Ok(WeekDef {
+                calendar_week: r.int(1)?,
                 banner_idx: if label.is_empty() || label == "*" {
                     None
                 } else {

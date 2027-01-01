@@ -2,7 +2,7 @@ use super::{
     Data,
     bp_extra::{CG_PAGE, EVENT_PAGE},
     script_flow,
-    state::{KaitouState, Screen, ScriptOwner},
+    state::{KaitouState, Screen, ScriptOwner, TitleGlobal},
 };
 use aoi_core::{
     adapter::Result,
@@ -297,6 +297,7 @@ pub fn apply_action(
             if !profile.global.unlocked.contains("extra") {
                 return Err("locked Extra".into());
             }
+            TitleGlobal::merge_into(&profile.global.title_global, &mut st.campaign)?;
             st.push_screen(Screen::ExtraMain)
         }
         "extra:back" if st.active_cg.is_some() && st.screen == Screen::ExtraCg => {

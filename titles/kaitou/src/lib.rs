@@ -12,6 +12,7 @@ pub mod flow_extra;
 pub mod flow_office;
 pub mod flow_raid;
 pub mod host;
+mod legacy_save;
 pub mod raid;
 pub mod rules;
 mod script_flow;
@@ -57,6 +58,7 @@ pub struct Data {
     pub line_sizes: BTreeMap<u8, (i32, i32)>,
     pub music: BTreeMap<i32, String>,
     pub scripts: Program,
+    script_offsets: BTreeMap<String, Vec<usize>>,
     unit_paths: BTreeMap<String, String>,
     action_voices: BTreeMap<String, Vec<i32>>,
     action_lines: BTreeMap<i32, Vec<String>>,
@@ -268,6 +270,7 @@ impl Data {
                 let b = m.read(a, n)?;
                 let mut scripts = vec![];
                 for e in aoimy01::directory(&b)? {
+                    d.script_offsets.entry(n.into()).or_default().push(e.offset);
                     scripts.push(Script {
                         path: format!("{n}/{}", e.name),
                         code: e.instructions_with(host::opcode)?,
@@ -390,6 +393,23 @@ impl Data {
 }
 
 impl TitleAdapter for Data {
+    fn detect_legacy_save_dir(&self, game: &std::path::Path) -> Option<std::path::PathBuf> {
+        legacy_save::detect(game)
+    }
+    fn import_legacy_saves(
+        &self,
+        source: &std::path::Path,
+        staged: &mut aoi_core::profile::Profile,
+        options: &aoi_core::adapter::ImportOptions,
+        read: &mut BTreeSet<String>,
+        progress: &mut aoi_core::profile::Progress,
+    ) -> Result<aoi_core::adapter::ImportReport> {
+        let report = legacy_save::import(self, source, staged, options, read)?;
+        let mut state = state::KaitouState::from_progress(progress)?;
+        state::TitleGlobal::merge_into(&staged.global.title_global, &mut state.campaign)?;
+        progress.title_state = state.to_value()?;
+        Ok(report)
+    }
     fn initial_audio(
         &self,
         p: &aoi_core::profile::Progress,

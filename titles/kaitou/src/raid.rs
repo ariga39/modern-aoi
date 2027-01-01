@@ -1028,6 +1028,7 @@ mod tests {
                 let t = Tables {
                     weeks: (0..25)
                         .map(|i| WeekDef {
+                            calendar_week: i,
                             banner_idx: None,
     year: 1,
                             month: 6 + (i / 4),
