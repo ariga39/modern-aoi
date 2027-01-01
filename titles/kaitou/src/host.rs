@@ -137,6 +137,11 @@ fn execute_typed(
     let Opcode::Host(h) = i.opcode else {
         return Err(VmError::Invalid("expected host opcode".into()));
     };
+    // @DEFBG consumes both operands during decoding and returns immediately.
+    // It has no media reference or stage effect. @BUILDBGSET updates the map.
+    if h.byte == 0x80 {
+        return Ok(None);
+    }
     let args = &i.operands;
     if kt.campaign.buildings.is_empty() && !data.tables.buildings.is_empty() {
         kt.campaign = CampaignState::new(&data.tables);
@@ -146,7 +151,6 @@ fn execute_typed(
     let mut output: Option<i32> = None;
 
     match h.byte {
-        0x80 => {}
         0xa0 => {
             let entry = agf(vars.string(&args[0])).to_ascii_lowercase();
             c.building_bg = entry.clone();
@@ -573,4 +577,43 @@ fn alarm_vigilance_and_weekly_rival_modifiers() {
     assert!(!st.campaign.raid_rival_active);
     st.campaign.advance_week(&data.tables, &mut vars, &mut rng);
     assert_eq!(st.campaign.raid_diff_mod, 0);
+}
+
+#[test]
+fn defbg_consumes_operands_without_a_stage_or_media_change() {
+    let data = Data::default();
+    let mut st = KaitouState::default();
+    st.campaign.building_bg = "map.agf".into();
+    let mut stage = Stage {
+        bg: "old.agf".into(),
+        previous: "older.agf".into(),
+        pos: (9, 7),
+        ..Default::default()
+    };
+    stage.portraits.insert(1, ("guest".into(), 1));
+    let before = serde_json::to_value(&stage).unwrap();
+    let code =
+        aoi_assets::aoimy01::decode_with(&[0x80, 136, 1, b'x', 0, 130, 0, 0, 0, 1, 0x81], opcode)
+            .unwrap();
+    assert_eq!(code.len(), 2);
+    assert!(
+        execute_typed(
+            &data,
+            &mut st,
+            &code[0],
+            &mut Vars::default(),
+            &mut stage,
+            &mut Random::default()
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(serde_json::to_value(stage).unwrap(), before);
+    assert_eq!(st.campaign.building_bg, "map.agf");
+    let dir = tempfile::tempdir().unwrap();
+    let mount = aoi_assets::vfs_mount::Mount::open(dir.path()).unwrap();
+    assert_eq!(
+        (crate::CONFIG.corpus.reference)(&mount, &code[0]).unwrap(),
+        None
+    );
 }

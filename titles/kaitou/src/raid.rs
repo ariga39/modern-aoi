@@ -790,9 +790,10 @@ pub fn settle_raid(c: &mut CampaignState, t: &Tables) -> RaidSettlement {
     let mut treasure_points = 0;
     let mut treasure_names = Vec::new();
     for tid in &r.collected_treasures {
-        if c.global_loot_counts.get(tid).copied().unwrap_or(0) == 0 {
-            *c.loot_counts.entry(*tid).or_default() += 1;
-            *c.global_loot_counts.entry(*tid).or_default() += 1;
+        // Count every retained pickup independently of prior discovery, including in NG+.
+        for counts in [&mut c.loot_counts, &mut c.global_loot_counts] {
+            let count = counts.entry(*tid).or_default();
+            *count = count.saturating_add(1).min(9_999_999);
         }
         c.loot_held.insert(*tid);
         c.loot_ever.insert(*tid);

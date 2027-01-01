@@ -187,6 +187,15 @@ impl SpActPlayer {
         motion: Option<&aoi_assets::spact::Script>,
         n: u32,
     ) -> Result<Vec<aoi_core::session::AudioCmd>> {
+        self.advance_selected(motion, None, n)
+    }
+
+    pub(super) fn advance_selected(
+        &mut self,
+        motion: Option<&aoi_assets::spact::Script>,
+        target: Option<(u32, u32)>,
+        n: u32,
+    ) -> Result<Vec<aoi_core::session::AudioCmd>> {
         use aoi_core::{
             session::AudioCmd,
             spact_rt::{SpActEvent, Tick, step_multi},
@@ -200,6 +209,20 @@ impl SpActPlayer {
         };
         let ticks = n.saturating_add(u32::from(self.player.tracks.is_empty()));
         let root = *script.tracks.keys().next().ok_or("missing track")?;
+        let (frame_track, frame_slot) = target.unwrap_or((root, 0));
+        // Standalone cut-ins can start on a non-root track. A linked track must
+        // wait for its TLPLAY so the parent retains control of the start time.
+        if self.player.tracks.is_empty() && frame_track != root {
+            let linked = script.tracks.values().flatten().any(|line| {
+                let mut words = line.split_ascii_whitespace();
+                matches!(words.next(), Some("FREE" | "PLAY"))
+                    && words.next() == Some("TLPLAY")
+                    && words.next().and_then(|id| id.parse().ok()) == Some(frame_track)
+            });
+            if !linked {
+                self.player.tracks.entry(frame_track).or_default();
+            }
+        }
         for event in step_multi(script, &mut self.player, Tick(ticks))? {
             match event {
                 SpActEvent::Voice { cue, .. } => audio.push(AudioCmd {
@@ -245,8 +268,8 @@ impl SpActPlayer {
         }
         self.frame = self
             .sprites
-            .get(&root)
-            .and_then(|slots| slots.get(&0))
+            .get(&frame_track)
+            .and_then(|slots| slots.get(&frame_slot))
             .map(|sprite| sprite.image.to_ascii_lowercase())
             .filter(|s| !s.starts_with('@') && !s.is_empty())
             .map(|name| name.strip_suffix(".agf").unwrap_or(&name).into());

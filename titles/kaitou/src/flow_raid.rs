@@ -19,28 +19,45 @@ use aoi_core::{
     session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
 };
 
-fn cutin_motion(data: &Data, name: &str) -> Option<aoi_assets::spact::Script> {
+struct CutinMotion {
+    script: aoi_assets::spact::Script,
+    target: Option<(u32, u32)>,
+}
+
+fn cutin_motion(data: &Data, name: &str) -> Option<CutinMotion> {
     let family = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    let named = data.motion(B, name).or_else(|| data.motion(B, family));
     let entry = format!("{name}.agf");
-    let matching = |script: &aoi_assets::spact::Script| {
-        script.tracks.iter().find_map(|(&id, lines)| {
-            lines
-                .iter()
-                .any(|line| {
-                    let mut words = line.split_ascii_whitespace();
-                    words.next() == Some("SP")
-                        && words.skip(1).any(|sp| {
-                            sp.eq_ignore_ascii_case(name) || sp.eq_ignore_ascii_case(&entry)
-                        })
-                })
-                .then_some(id)
-        })
+    let select = |script: aoi_assets::spact::Script| {
+        let target = script.tracks.iter().find_map(|(&track, lines)| {
+            lines.iter().find_map(|line| {
+                let mut words = line.split_ascii_whitespace();
+                let op = match words.next()? {
+                    "PLAY" | "NEXT" | "FREE" => words.next()?,
+                    op => op,
+                };
+                if op != "SP" {
+                    return None;
+                }
+                let slot = words.next()?.parse().ok()?;
+                let image = match words.next()? {
+                    "LOAD" | "SPANI" => words.next()?,
+                    image if words.next().is_none() => image,
+                    _ => return None,
+                };
+                (image.eq_ignore_ascii_case(name) || image.eq_ignore_ascii_case(&entry))
+                    .then_some((track, slot))
+            })
+        });
+        CutinMotion { script, target }
     };
-    named.or_else(|| {
-        data.motions_for(B, "")
-            .find(|script| matching(script).is_some())
-    })
+    data.motion(B, name)
+        .or_else(|| data.motion(B, family))
+        .map(select)
+        .or_else(|| {
+            data.motions_for(B, "")
+                .map(select)
+                .find(|motion| motion.target.is_some())
+        })
 }
 
 pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<Vec<AudioCmd>> {
@@ -69,7 +86,11 @@ pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<Vec<Audi
     }
     if let Some(name) = &st.ui.cutin {
         let motion = cutin_motion(data, name);
-        audio.extend(st.ui.cutin_motion.advance(motion.as_ref(), n)?);
+        audio.extend(st.ui.cutin_motion.advance_selected(
+            motion.as_ref().map(|m| &m.script),
+            motion.as_ref().and_then(|m| m.target),
+            n,
+        )?);
         if (motion.is_none() && st.ui.cutin_motion.elapsed() >= 60)
             || (n > 0 && st.ui.cutin_motion.player.is_finished() && name.starts_with("acc_c"))
         {
