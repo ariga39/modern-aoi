@@ -71,7 +71,7 @@ fn nav_aliases(screen: &Screen) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-const AUTO_SPEED: [u8; 5] = [10, 20, 30, 45, 65];
+pub(crate) const AUTO_SPEED: [u8; 5] = [10, 20, 30, 45, 65];
 
 pub(crate) fn save_allowed(p: &Progress) -> bool {
     p.route != "prologue"
@@ -1172,6 +1172,10 @@ pub fn apply_session(
                 script_rt::preserve_media_watermark(&mut save.progress, p.media_request_id)?;
                 *p = save.progress;
                 st = KaitouState::from_value(&p.title_state)?;
+                super::state::TitleGlobal::merge_into(
+                    &profile.global.title_global,
+                    &mut st.campaign,
+                )?;
                 restore_bindings(&mut st, profile)?;
                 st.restore_nav(match &p.boundary {
                     Boundary::Custom(name) if name == "OfficeWnd" => Screen::OfficeWnd,

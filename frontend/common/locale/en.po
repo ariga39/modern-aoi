@@ -86,3 +86,27 @@ msgstr "Place modern-aoi.exe, aoi_gdext.dll and modern-aoi.toml together in your
 
 msgid "aoi.quit"
 msgstr "Quit"
+
+msgid "aoi.import"
+msgstr "Import Original Saves"
+
+msgid "aoi.import_help"
+msgstr "Import is one-way. Original saves are read-only and cannot be exported back. Read history and unlocks merge into modern-aoi/saves/. Supported options are applied and compatible slots are copied."
+
+msgid "aoi.overwrite"
+msgstr "Overwrite existing Modern Aoi slots"
+
+msgid "aoi.confirm_import"
+msgstr "Import"
+
+msgid "aoi.cancel_import"
+msgstr "Cancel"
+
+msgid "aoi.import_error"
+msgstr "Import failed"
+
+msgid "aoi.existing_slot"
+msgstr "Slot already occupied"
+
+msgid "aoi.import_summary"
+msgstr "Added %d read lines, %d unlocks. Imported %d slots, skipped %d."

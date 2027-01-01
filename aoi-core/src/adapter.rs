@@ -13,7 +13,43 @@ pub use {serde, serde_json};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[derive(Default)]
+pub struct ImportOptions {
+    pub overwrite_existing_slots: bool,
+    pub import_options: bool,
+}
+
+#[derive(Default, serde::Serialize)]
+pub struct ImportReport {
+    pub source_dir: String,
+    pub read_imported: usize,
+    pub unlocks_imported: usize,
+    pub options_imported: bool,
+    pub slots_imported: Vec<u8>,
+    pub slots_skipped: Vec<SkippedSlot>,
+}
+
+#[derive(serde::Serialize)]
+pub struct SkippedSlot {
+    pub slot: u8,
+    pub reason: String,
+}
+
 pub trait TitleAdapter: VmHost {
+    fn detect_legacy_save_dir(&self, _game: &Path) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn import_legacy_saves(
+        &self,
+        _source: &Path,
+        _staged: &mut crate::profile::Profile,
+        _options: &ImportOptions,
+        _read: &mut std::collections::BTreeSet<String>,
+        _progress: &mut crate::profile::Progress,
+    ) -> Result<ImportReport> {
+        Err("save import unsupported".into())
+    }
+
     fn autoload_slot0(&self) -> bool {
         true
     }

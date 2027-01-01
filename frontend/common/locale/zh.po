@@ -86,3 +86,27 @@ msgstr "请将 modern-aoi.exe、aoi_gdext.dll 和 modern-aoi.toml 一起放入�
 
 msgid "aoi.quit"
 msgstr "退出"
+
+msgid "aoi.import"
+msgstr "导入原版存档"
+
+msgid "aoi.import_help"
+msgstr "仅单向导入。原版存档只读，无法导出回原版。已读记录和解锁内容将合并到 modern-aoi/saves/，同时应用支持的选项并复制兼容的存档。"
+
+msgid "aoi.overwrite"
+msgstr "覆盖已有的 Modern Aoi 存档槽位"
+
+msgid "aoi.confirm_import"
+msgstr "确认导入"
+
+msgid "aoi.cancel_import"
+msgstr "取消"
+
+msgid "aoi.import_error"
+msgstr "导入失败"
+
+msgid "aoi.existing_slot"
+msgstr "已有存档"
+
+msgid "aoi.import_summary"
+msgstr "新增已读 %d 条，解锁 %d 项。导入 %d 个槽位，跳过 %d 个。"

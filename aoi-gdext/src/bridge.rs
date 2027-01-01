@@ -193,11 +193,39 @@ impl AoiBridge {
     }
 
     #[func]
+    fn import_original_saves_json(
+        &mut self,
+        source_dir: GString,
+        overwrite_slots: bool,
+    ) -> GString {
+        response((|| {
+            let rt = self.runtime.as_mut().ok_or("runtime unavailable")?;
+            let source = rt
+                .session
+                .legacy_save_dir()
+                .ok_or("original saves unavailable")?;
+            if source != Path::new(&source_dir.to_string()) {
+                return Err("original save directory changed".into());
+            }
+            let (report, view) = rt.session.import_legacy_saves(
+                &source,
+                &aoi_core::adapter::ImportOptions {
+                    overwrite_existing_slots: overwrite_slots,
+                    import_options: true,
+                },
+            )?;
+            rt.clear_generation_caches();
+            Ok(json!({"ok":true,"report":report,"view":view}))
+        })())
+    }
+
+    #[func]
     fn runtime_info_json(&self) -> GString {
         let Some(rt) = &self.runtime else {
             return response(Err("runtime unavailable".into()));
         };
         let root = &rt.session.policy().root;
+        let legacy = rt.session.legacy_save_dir();
         let mut config_error = None;
         let cfg = portable::load_config(root).unwrap_or_else(|error| {
             config_error = Some(error.to_string());
@@ -209,6 +237,7 @@ impl AoiBridge {
             "git_commit":option_env!("MODERN_AOI_GIT_COMMIT").unwrap_or("dev"),
             "license":"PolyForm-Noncommercial-1.0.0",
             "title_id":rt.title_id,"game_dir":rt.game_root,
+            "save_import_available":legacy.is_some(),"legacy_save_dir":legacy,
             "hd_active":rt.hd.is_some(),"hd_path":rt.hd_path,
             "hd_available":rt.hd.is_some() || assets.hd_available,"hd_dir":assets.hd_dir,
             "available_translations":assets.available_translations,

@@ -18,6 +18,13 @@ var language: OptionButton = OptionButton.new()
 var game_text: OptionButton = OptionButton.new()
 var streamer: CheckButton = CheckButton.new()
 var fullscreen: CheckButton = CheckButton.new()
+var grid: GridContainer = GridContainer.new()
+var import_button: Button = Button.new()
+var confirmation: VBoxContainer = VBoxContainer.new()
+var explanation: Label = Label.new()
+var overwrite: CheckBox = CheckBox.new()
+var confirm_import: Button = Button.new()
+var cancel_import: Button = Button.new()
 var status: Label = Label.new()
 var close_button: Button = Button.new()
 var _info: Dictionary = {}
@@ -25,6 +32,7 @@ var _hd_dir: String = ""
 var _mode: String = ""
 var _text_index: int = 0
 var _status_key: String = ""
+var _import_report: Dictionary = {}
 
 func _style(padding: int) -> StyleBoxFlat:
 	var style: StyleBoxFlat = StyleBoxFlat.new()
@@ -85,7 +93,7 @@ func _ready() -> void:
 	body.add_child(notice)
 	body.add_child(HSeparator.new())
 
-	var grid: GridContainer = GridContainer.new()
+
 	grid.columns = 2
 	grid.add_theme_constant_override("v_separation", 10)
 	grid.add_theme_constant_override("h_separation", 32)
@@ -109,6 +117,20 @@ func _ready() -> void:
 	var _language_connection: Error = language.item_selected.connect(_language_selected)
 	body.add_child(streamer)
 	body.add_child(fullscreen)
+	body.add_child(import_button)
+	body.add_child(confirmation)
+	confirmation.add_child(explanation)
+	explanation.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	explanation.custom_minimum_size.x = 700
+	confirmation.add_child(overwrite)
+	var buttons: HBoxContainer = HBoxContainer.new()
+	confirmation.add_child(buttons)
+	buttons.add_child(confirm_import)
+	buttons.add_child(cancel_import)
+	var _start: Error = import_button.pressed.connect(_confirming.bind(true))
+	var _cancel: Error = cancel_import.pressed.connect(_confirming.bind(false))
+	var _import: Error = confirm_import.pressed.connect(_import_saves)
+	_confirming(false)
 	var _streamer_connection: Error = streamer.pressed.connect(shell.toggle_streamer)
 	var _fullscreen_connection: Error = fullscreen.pressed.connect(shell.toggle_fullscreen)
 	body.add_child(HSeparator.new())
@@ -122,19 +144,24 @@ func _ready() -> void:
 	var _close_button_connection: Error = close_button.pressed.connect(shell.toggle_settings)
 	_translate()
 
-func _row(grid: GridContainer, key: String, picker: OptionButton) -> void:
+func _row(parent_grid: GridContainer, key: String, picker: OptionButton) -> void:
 	var label: Label = Label.new()
 	label.text = key
-	grid.add_child(label)
+	parent_grid.add_child(label)
 	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	picker.custom_minimum_size.y = 38
-	grid.add_child(picker)
+	parent_grid.add_child(picker)
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
 		_translate()
 
 func _translate() -> void:
+	import_button.text = tr("aoi.import")
+	explanation.text = tr("aoi.import_help")
+	overwrite.text = tr("aoi.overwrite")
+	confirm_import.text = tr("aoi.confirm_import")
+	cancel_import.text = tr("aoi.cancel_import")
 	compact.text = tr("aoi.compact")
 	heading.text = tr("aoi.settings")
 	entry.text = heading.text + "  (F1)"
@@ -157,10 +184,48 @@ func _translate() -> void:
 	var folder: Variant = shell.portable_config.get("hd_path")
 	availability.text = tr("aoi.ready") if not graphics.is_item_disabled(2) else tr("aoi.missing") % (str(folder) if folder != null else "modern-aoi/hd")
 	availability.tooltip_text = _hd_dir
-	status.text = tr(_status_key) if not _status_key.is_empty() else ""
+	if not _import_report.is_empty():
+		_summary(_import_report)
+	else:
+		status.text = tr(_status_key) if not _status_key.is_empty() else ""
+
+func _confirming(active: bool) -> void:
+	confirmation.visible = active
+	grid.visible = not active
+	streamer.visible = not active
+	fullscreen.visible = not active
+	import_button.visible = not active and BlueprintData.flag(_info.get("save_import_available", false))
+	overwrite.set_pressed_no_signal(false)
+	if active:
+		feedback("")
+
+func _import_saves() -> void:
+	var response: String = shell.bridge.import_original_saves_json(str(_info["legacy_save_dir"]), overwrite.button_pressed)
+	var error: String = shell.loader.apply_update(response)
+	_confirming(false)
+	if not error.is_empty():
+		feedback("aoi.import_error", error)
+		return
+	var update: Dictionary = JSON.parse_string(response)
+	_summary(BlueprintData.dict(update["report"]))
+
+func _summary(report: Dictionary) -> void:
+	var skipped: Array = report["slots_skipped"]
+	var reasons: PackedStringArray = []
+	for item: Dictionary in skipped:
+		var reason: String = item["reason"]
+		if reason == "existing_slot":
+			reason = tr("aoi.existing_slot")
+		var _added: bool = reasons.append("%d · %s" % [item["slot"], reason])
+	feedback("aoi.import_summary")
+	_import_report = report
+	status.text = tr(_status_key) % [report["read_imported"], report["unlocks_imported"], BlueprintData.array(report["slots_imported"]).size(), skipped.size()]
+	status.tooltip_text = "\n".join(reasons)
 
 func open() -> void:
+	feedback("")
 	_info = JSON.parse_string(shell.bridge.runtime_info_json())
+	_confirming(false)
 	if _info["hd_active"]:
 		_hd_dir = _info["hd_path"]
 	elif _hd_dir.is_empty() or not shell.portable_base_dir.is_empty():
@@ -203,8 +268,9 @@ func sync_fullscreen() -> void:
 	fullscreen.disabled = not BlueprintData.array(shell.loader.view["available_actions"]).has("ui:fullscreen")
 
 func feedback(key: String, error: String = "") -> void:
+	_import_report = {}
 	_status_key = key
-	status.text = tr(key)
+	status.text = tr(key) if not key.is_empty() else ""
 	status.tooltip_text = error
 	status.add_theme_color_override("font_color", Color("80e7d1") if error.is_empty() else Color("ffb795"))
 

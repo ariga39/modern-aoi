@@ -8,6 +8,29 @@ use serde_json::Value;
 pub struct TitleGlobal {
     pub loot_counts: std::collections::BTreeMap<i32, i32>,
     pub ng_plus_carryover: i32,
+    pub card_combo_counts: std::collections::BTreeMap<i32, i32>,
+    pub res_combo_counts: std::collections::BTreeMap<i32, i32>,
+    pub trea_combo_counts: std::collections::BTreeMap<i32, i32>,
+}
+
+impl TitleGlobal {
+    pub(super) fn merge_into(value: &Value, c: &mut CampaignState) -> Result<()> {
+        let global: Self = extension(value)?;
+        c.ng_plus_carryover = c.ng_plus_carryover.max(global.ng_plus_carryover);
+        for (src, dst) in [
+            (global.loot_counts, &mut c.global_loot_counts),
+            (global.card_combo_counts, &mut c.global_card_combo_counts),
+            (global.res_combo_counts, &mut c.global_res_combo_counts),
+            (global.trea_combo_counts, &mut c.global_trea_combo_counts),
+        ] {
+            for (id, count) in src {
+                let old = dst.entry(id).or_default();
+                *old = (*old).max(count);
+            }
+        }
+        c.loot_ever.extend(c.global_loot_counts.keys());
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]

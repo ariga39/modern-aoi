@@ -1638,21 +1638,58 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
         }
         Screen::ComboList => {
             let tab = st.combo_tab.as_str();
+            let extra = st.nav_stack.contains(&Screen::ExtraMain);
             let rows: Vec<_> = match tab {
                 "res" => t
                     .res_combos
                     .iter()
-                    .map(|r| (r.id, &r.name, &r.desc, r.points, &c.res_combo_counts))
+                    .map(|r| {
+                        (
+                            r.id,
+                            &r.name,
+                            &r.desc,
+                            r.points,
+                            if extra {
+                                &c.global_res_combo_counts
+                            } else {
+                                &c.res_combo_counts
+                            },
+                        )
+                    })
                     .collect(),
                 "trea" => t
                     .trea_combos
                     .iter()
-                    .map(|r| (r.id, &r.name, &r.desc, r.points, &c.trea_combo_counts))
+                    .map(|r| {
+                        (
+                            r.id,
+                            &r.name,
+                            &r.desc,
+                            r.points,
+                            if extra {
+                                &c.global_trea_combo_counts
+                            } else {
+                                &c.trea_combo_counts
+                            },
+                        )
+                    })
                     .collect(),
                 _ => t
                     .card_combos
                     .iter()
-                    .map(|r| (r.id, &r.name, &r.desc, r.pt_bonus, &c.card_combo_counts))
+                    .map(|r| {
+                        (
+                            r.id,
+                            &r.name,
+                            &r.desc,
+                            r.pt_bonus,
+                            if extra {
+                                &c.global_card_combo_counts
+                            } else {
+                                &c.card_combo_counts
+                            },
+                        )
+                    })
                     .collect(),
             };
             paging = Some((rows.len(), COMBOS));

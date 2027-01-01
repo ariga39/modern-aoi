@@ -146,6 +146,59 @@ impl GameSession {
         s.initial_audio.retain(|cmd| cmd.allowed(&s.policy));
         Ok(s)
     }
+    pub fn legacy_save_dir(&self) -> Option<std::path::PathBuf> {
+        self.adapter.detect_legacy_save_dir(&self.policy.root)
+    }
+
+    pub fn import_legacy_saves(
+        &mut self,
+        source: &std::path::Path,
+        options: &crate::adapter::ImportOptions,
+    ) -> Result<(crate::adapter::ImportReport, SemanticSnapshot)> {
+        let source = source.canonicalize()?;
+        let dest = self.profile.directory().canonicalize()?;
+        if dest.starts_with(&source) || source.starts_with(&dest) {
+            return Err("save directories overlap".into());
+        }
+        let mut staged = self.profile.staged();
+        let mut read = BTreeSet::new();
+        let mut progress = self.progress.clone();
+        let mut report = self.adapter.import_legacy_saves(
+            &source,
+            &mut staged,
+            options,
+            &mut read,
+            &mut progress,
+        )?;
+        let current_read =
+            matches!(&self.progress.boundary, Boundary::Line(line) if read.contains(&line.id()));
+        report.source_dir = source.display().to_string();
+        report.read_imported = read.difference(&staged.global.read).count();
+        staged.global.read.extend(read);
+        report.unlocks_imported = staged
+            .global
+            .unlocked
+            .difference(&self.profile.global.unlocked)
+            .count();
+        staged.flush()?;
+        if report.options_imported {
+            staged.settings_changed()?;
+        }
+        for slot in &report.slots_imported {
+            let save = staged.load(*slot)?.ok_or("missing imported slot")?;
+            if !save.progress.vm.valid_for(self.adapter.program()) {
+                return Err("invalid imported script position".into());
+            }
+            self.validate_with(&save.progress, &staged)?;
+        }
+        progress.was_read |= current_read;
+        self.validate_with(&progress, &staged)?;
+        self.profile.commit(staged)?;
+        self.progress = progress;
+        self.screen_rev += 1;
+        Ok((report, self.bump_visual_gen()))
+    }
+
     pub fn take_initial_audio(&mut self) -> Vec<AudioCmd> {
         std::mem::take(&mut self.initial_audio)
     }
