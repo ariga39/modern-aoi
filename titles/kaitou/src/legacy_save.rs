@@ -683,7 +683,10 @@ mod tests {
                 category: "Test".into(),
                 points: 10,
                 growth_points: 0,
-                build_id: 1,
+                seasons: [1; 6],
+                placement_tags: "*".into(),
+                placement_rank: 1,
+                redistribute: true,
             });
             data.tables.trea_combos.push(crate::tables::TreaComboDef {
                 id: 1,

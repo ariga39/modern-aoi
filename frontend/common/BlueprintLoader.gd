@@ -163,7 +163,7 @@ func create(kind: String) -> Control:
 		"DigitStrip": return AoiDigitStrip.new()
 		"NineSlicePopup": return AoiNineSlicePopup.new()
 		"ModalDim", "StreamerPlaceholder": return ColorRect.new()
-		"Repeated", "Variant", "Layer", "Group", "Container":
+		"Repeated", "Variant":
 			var group: Control = Control.new()
 			group.mouse_filter = MOUSE_FILTER_IGNORE
 			group.size = size
@@ -202,8 +202,6 @@ func _active_dim_z(nodes: Array, base_z: int) -> int:
 				children = spec["item_template"]
 			"NineSlicePopup":
 				children = spec["buttons"]
-			"Layer", "Group", "Container":
-				children = spec["children"]
 			_:
 				continue
 		highest = maxi(highest, _active_dim_z(children, z))
@@ -336,8 +334,6 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 			repeat_items(node, spec, BlueprintData.array(lists[spec["list_key"]]))
 		"Variant":
 			reconcile(node, _variant_children(spec), item)
-		"Layer", "Group", "Container":
-			reconcile(node, BlueprintData.array(spec["children"]), item)
 		"ScrollList":
 			var scroll: AoiScrollList = node as AoiScrollList
 			scroll.populate(BlueprintData.array(lists[spec["list_key"]]), BlueprintData.integer(spec["row_height"]), request_thumbnail)

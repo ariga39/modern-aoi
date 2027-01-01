@@ -110,3 +110,39 @@ msgstr "Slot already occupied"
 
 msgid "aoi.import_summary"
 msgstr "Added %d read lines, %d unlocks. Imported %d slots, skipped %d."
+
+msgid "aoi.skip.invalid_slot_data"
+msgstr "Invalid save data"
+
+msgid "aoi.skip.unsupported_checkpoint"
+msgstr "Unsupported save point"
+
+msgid "aoi.skip.calendar_mismatch"
+msgstr "Calendar mismatch"
+
+msgid "aoi.skip.unsupported_script"
+msgstr "Unsupported script"
+
+msgid "aoi.skip.invalid_level"
+msgstr "Invalid level"
+
+msgid "aoi.skip.unsupported_deck"
+msgstr "Unsupported deck"
+
+msgid "aoi.skip.invalid_stock"
+msgstr "Invalid inventory"
+
+msgid "aoi.skip.invalid_treasure"
+msgstr "Invalid treasure data"
+
+msgid "aoi.skip.unknown_building"
+msgstr "Unknown building"
+
+msgid "aoi.skip.invalid_building"
+msgstr "Invalid building data"
+
+msgid "aoi.skip.unknown_rival"
+msgstr "Unknown rival"
+
+msgid "aoi.skip.invalid_rival"
+msgstr "Invalid rival data"

@@ -66,8 +66,8 @@ func _run() -> void:
 	ui.overwrite.button_pressed = true
 	ui.cancel_import.pressed.emit()
 	_check(not ui.confirmation.visible and not ui.overwrite.button_pressed, "Import cancellation")
-	ui._summary({"slots_skipped": [{"slot": 1, "reason": "existing_slot"}], "slots_imported": [2], "read_imported": 23, "unlocks_imported": 4})
-	_check("23" in ui.status.text and "1" in ui.status.tooltip_text, "Import summary")
+	ui._summary({"slots_skipped": [{"slot": 1, "reason": "existing_slot"}, {"slot": 3, "reason": "invalid_slot_data"}, {"slot": 4, "reason": "future_reason"}], "slots_imported": [2], "read_imported": 23, "unlocks_imported": 4})
+	_check("23" in ui.status.text and ui.status.tooltip_text == "1 · Slot already occupied\n3 · Invalid save data\n4 · future_reason", "Import summary")
 	ui.open()
 	_check(ui.status.text.is_empty() and ui.status.tooltip_text.is_empty() and ui._status_key.is_empty(), "Stale import feedback")
 	_check(ui.heading.text == "Modern Aoi Settings" and not FileAccess.file_exists(OS.get_cmdline_user_args()[0].path_join("modern-aoi.toml")), "session-only language")

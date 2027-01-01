@@ -79,6 +79,7 @@ fn fixture(case: Scenario) -> Data {
         info_max: 3,
     });
     t.rivals.push(RivalDef {
+        schedule_count: 5,
         id: 1,
         name: "Team".into(),
         targets: [20; 5],
@@ -137,12 +138,22 @@ fn fixture(case: Scenario) -> Data {
             edges: edges.into_iter().map(|j| (j, String::new())).collect(),
         });
     }
+    t.rooms[2].treasure_capacity = 1;
+    t.rooms[2].treasure_rank = [1, 1];
+    t.treasure_sites.push(TreasureSite {
+        room: 2,
+        gx: 0,
+        gy: 2,
+    });
     t.treasures.push(TreasureDef {
         id: 7,
         name: "Gem".into(),
         category: "Stone".into(),
         rank: 1,
-        build_id: 1,
+        seasons: [1; 6],
+        placement_tags: "*".into(),
+        placement_rank: 1,
+        redistribute: true,
         points: 12,
         growth_points: 3,
     });

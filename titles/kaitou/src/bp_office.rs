@@ -1029,7 +1029,10 @@ mod tests {
                 rank: 2,
                 category: "Test".into(),
                 points: 17,
-                build_id: 1,
+                seasons: [1; 6],
+                placement_tags: "*".into(),
+                placement_rank: 1,
+                redistribute: true,
             });
         }
         for id in 1..=40 {
@@ -1821,7 +1824,12 @@ mod tests {
             let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
             st.campaign.buildings[0].info = 2;
             st.campaign.buildings[0].vigilance = 6;
-            st.campaign.trea_slots.truncate(1);
+            st.campaign.trea_slots.push(crate::rules::TreaSlot {
+                tid: 1,
+                state: 1,
+                build_id: 1,
+                ..Default::default()
+            });
             r.p.title_state = st.to_value().unwrap();
             r.send(&format!("office:tab_{mode}"), None);
             let v = r.view();
@@ -1866,12 +1874,46 @@ mod tests {
     }
 
     #[test]
+    fn season_schedule_consumes_the_initial_roll_and_action_week_shuffle() {
+        let mut r = Run::new();
+        let t = &mut r.data.tables;
+        t.weeks[0].season = 0;
+        t.weeks[0].actionable = false;
+        t.treasures.clear();
+        t.rivals = vec![RivalDef {
+            id: 1,
+            name: "Team".into(),
+            schedule_count: 2,
+            targets: [0; 5],
+            var_min: 0,
+            var_max: 0,
+            cap: 50,
+            base_gain: 1,
+            difficulty: 0,
+        }];
+        let mut st = KaitouState::with_tables(t);
+        let mut rng = aoi_core::vm::prng::Random::new(1);
+        st.campaign.advance_week(t, &mut r.p.vm.vars, &mut rng);
+        assert_eq!(st.campaign.rivals[0].scheduled_weeks, [2, 1]);
+        assert_eq!(rng.mt_next(), 0x0d36_39c7);
+    }
+
+    #[test]
     fn season_opener_places_anonymous_rival_before_first_action() {
         let mut r = Run::new();
         let t = &mut r.data.tables;
         t.weeks[0].actionable = false;
         t.weeks[0].season = 0;
         t.buildings[0].start = 1;
+        t.buildings[0].end = 2;
+        t.treasures.truncate(1);
+        t.rooms[0].treasure_capacity = 1;
+        t.rooms[0].treasure_rank = [1, 1];
+        t.treasure_sites.push(TreasureSite {
+            room: 0,
+            gx: 4,
+            gy: 3,
+        });
         let mut st = KaitouState::with_tables(t);
         st.reset_nav(Screen::OfficeWnd);
         let mut rng = aoi_core::vm::prng::Random::new(1);
@@ -1883,6 +1925,13 @@ mod tests {
         let view = r.view();
         assert_eq!(view.variants["rival_1"], "on");
         assert_eq!(view.variants["rival_2"], "");
+        r.actions(&["office:gather"]);
+        let gather = r.view();
+        assert_eq!(gather.screen_id, "OfficeGatherMap");
+        assert_eq!(gather.variants["rival_1"], "on");
+        st.campaign
+            .advance_week(&r.data.tables, &mut r.p.vm.vars, &mut rng);
+        assert!(!st.campaign.buildings[0].is_open());
     }
 
     #[test]

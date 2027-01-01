@@ -90,7 +90,8 @@ fn run_setup_script(
     if !matches!(p.boundary, Boundary::End) {
         return Err("unexpected presentation in init.box".into());
     }
-    st.campaign.sync_counters(&data.tables, &mut p.vm.vars);
+    st.campaign
+        .begin_week(&data.tables, &mut p.vm.vars, &mut p.vm.rng);
     Ok(())
 }
 

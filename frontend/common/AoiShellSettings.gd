@@ -214,8 +214,10 @@ func _summary(report: Dictionary) -> void:
 	var reasons: PackedStringArray = []
 	for item: Dictionary in skipped:
 		var reason: String = item["reason"]
-		if reason == "existing_slot":
-			reason = tr("aoi.existing_slot")
+		var key: String = "aoi.existing_slot" if reason == "existing_slot" else "aoi.skip." + reason
+		var localized: String = tr(key)
+		if localized != key:
+			reason = localized
 		var _added: bool = reasons.append("%d · %s" % [item["slot"], reason])
 	feedback("aoi.import_summary")
 	_import_report = report

@@ -127,7 +127,10 @@ fn raid_host_commands_and_count_scopes() {
         points: 9,
         category: "test".into(),
         rank: 1,
-        build_id: 1,
+        seasons: [1; 6],
+        placement_tags: "*".into(),
+        placement_rank: 1,
+        redistribute: true,
     });
     data.tables.cards.push(CardDef {
         id: 8,

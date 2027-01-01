@@ -24,6 +24,7 @@ pub struct Tables {
     pub res_combos: Vec<ResComboDef>,
     pub rivals: Vec<RivalDef>,
     pub rooms: Vec<RoomDef>,
+    pub treasure_sites: Vec<TreasureSite>,
     pub room_types: Vec<RoomTypeDef>,
     pub floor_corridors: BTreeMap<(i32, i32), Vec<CorridorTile>>,
     pub routes: Vec<RouteDef>,
@@ -129,6 +130,7 @@ pub struct ResComboDef {
 }
 
 pub struct RivalDef {
+    pub schedule_count: i32,
     pub difficulty: i32,
     pub id: i16,
     pub name: String,
@@ -159,6 +161,8 @@ pub struct RoomDef {
     pub base_diff: i32,
     pub enc_rate: i32,
     pub special: String,
+    pub treasure_rank: [i32; 2],
+    pub treasure_capacity: i32,
 }
 
 #[derive(Default)]
@@ -180,6 +184,12 @@ pub struct RouteDef {
     pub edges: Vec<(usize, String)>,
 }
 
+pub struct TreasureSite {
+    pub room: usize,
+    pub gx: i32,
+    pub gy: i32,
+}
+
 pub struct TreasureDef {
     pub growth_points: i32,
     pub id: i32,
@@ -187,7 +197,10 @@ pub struct TreasureDef {
     pub rank: i32,
     pub category: String,
     pub points: i32,
-    pub build_id: i32,
+    pub placement_tags: String,
+    pub placement_rank: i32,
+    pub seasons: [i32; 6],
+    pub redistribute: bool,
 }
 
 pub struct TreaComboDef {
@@ -789,6 +802,7 @@ impl Tables {
 
         let rivals = parse_table(m, "obj", "ranking.obj", |_, r| {
             Ok(RivalDef {
+                schedule_count: r.int(14)?,
                 difficulty: r.int(15)?,
                 id: r.int(0)? as i16,
                 name: r.text(2)?,
@@ -830,6 +844,8 @@ impl Tables {
                 base_diff: r.int(27).or_else(|_| r.int(15))?,
                 enc_rate: r.int(28)?,
                 special: r.text(29)?,
+                treasure_rank: r.ints(30)?,
+                treasure_capacity: r.int(32)?,
             })
         })?;
 
@@ -846,7 +862,7 @@ impl Tables {
             })
         })?;
 
-        let rows = parse_table(m, "obj", "route.obj", |_, r| parse_route(r))?
+        let rows: Vec<_> = parse_table(m, "obj", "route.obj", |_, r| parse_route(r))?
             .into_iter()
             .flatten()
             .map(|mut row| {
@@ -857,6 +873,24 @@ impl Tables {
             })
             .collect();
 
+        let mut treasure_sites = Vec::new();
+        for row in &rows {
+            for (gy, label) in row.edges.iter().rev() {
+                let name = label.split('|').next().unwrap_or_default();
+                if let Some((room, def)) = rooms.iter().enumerate().find(|(_, r)| {
+                    r.build_id == row.build_id && r.floor == row.floor && r.name_known == name
+                }) && def.treasure_capacity > 0
+                    && def.special != "なし"
+                {
+                    treasure_sites.push(TreasureSite {
+                        room,
+                        gx: row.room_idx,
+                        gy: *gy as i32,
+                    });
+                }
+            }
+        }
+        treasure_sites.truncate(200);
         let mut floor_corridors = BTreeMap::new();
         let routes = room_routes(&mut rooms, rows, &mut floor_corridors);
         let treasures = parse_table(m, "obj", "treasure.obj", |_, r| {
@@ -867,7 +901,10 @@ impl Tables {
                 rank: r.int(2)?,
                 category: r.text(3)?,
                 points: r.int(5)?,
-                build_id: r.int(7)?,
+                placement_tags: r.text(11)?,
+                placement_rank: r.int(12)?,
+                seasons: r.ints(13)?,
+                redistribute: r.int(19)? != 0,
             })
         })?;
 
@@ -930,6 +967,7 @@ impl Tables {
             res_combos,
             rivals,
             rooms,
+            treasure_sites,
             room_types,
             routes,
             floor_corridors,
