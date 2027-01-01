@@ -497,15 +497,7 @@ pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
                     4,
                     Some(format!("side_{i}")),
                 ),
-                grid(
-                    A,
-                    "ofc_d02",
-                    &format!("side_label_{i}"),
-                    1110,
-                    y + 19,
-                    1,
-                    24,
-                ),
+                sidebar_label(i, y + 19),
                 grid(
                     A,
                     "ofc_d02",
@@ -556,6 +548,28 @@ pub(super) fn map_scene(scene: &mut SceneBuilder, id: &str, data: &Data) {
             0,
         )],
     );
+}
+
+fn sidebar_label(i: i32, y: i32) -> Node {
+    let key = format!("side_label_{i}");
+    let label = grid(A, "ofc_d02", &key, 1110, y, 1, 24);
+    let button = SpriteBtn::new(&key, media(A, "ofc_d02"), format!("office:side:{i}"))
+        .pos(1110, y)
+        .alpha_mask(false)
+        .crop(CropMode::Cell {
+            cols: 1,
+            rows: 24,
+            index_key: key,
+        })
+        .node(4);
+    variant(
+        "sidebar_mode",
+        [
+            ("weeks".into(), vec![label]),
+            ("rivals".into(), vec![button]),
+        ],
+        0,
+    )
 }
 
 fn world(data: &Data) -> WorldMap {
@@ -1827,6 +1841,36 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_only_binds_rival_rows_to_rankings() {
+        let mut r = Run::new();
+        let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
+        st.campaign.rivals = vec![super::super::rules::RivalRankingSlot {
+            id: 18,
+            points: 1,
+            scheduled_weeks: vec![1],
+            override_flag: 0,
+        }];
+        r.p.title_state = st.to_value().unwrap();
+        let bp = blueprints::screen_with_data("OfficeWnd", &r.data).unwrap();
+        let row = branch(&bp.nodes, "side_0", "on");
+        let v = r.view();
+        assert!(!v.available_actions.contains("office:side:0"));
+        let normal = branch(row, "sidebar_mode", &v.variants["sidebar_mode"]);
+        assert!(
+            matches!(normal, [Node::Sprite {media_id, crop: CropMode::Cell {cols:1, rows:24,index_key}, ..}] if media_id.entry=="ofc_d02.agf" && index_key=="side_label_0")
+        );
+        r.actions(&["office:sidebar"]);
+        let v = r.view();
+        let rival = branch(row, "sidebar_mode", &v.variants["sidebar_mode"]);
+        assert!(
+            matches!(rival, [Node::SpriteButton {action_target, alpha_mask:false, crop: CropMode::Cell {cols:1, rows:24,index_key}, ..}] if action_target=="office:side:0" && index_key=="side_label_0")
+        );
+        assert!(!v.available_actions.contains("office:side:1"));
+        r.actions(&["office:side:0"]);
+        assert_eq!(r.view().screen_id, "RankingWnd");
+    }
+
+    #[test]
     fn schedule_labels_follow_the_week_and_action() {
         let mut r = Run::new();
         r.data.tables.buildings[0].end = 1;
@@ -1886,6 +1930,32 @@ mod tests {
         assert_eq!(r.view().values["card_copy_0_slot_0"], 4);
         r.actions(&["back", "office:cards"]);
         assert_eq!(r.view().values["card_copy_0_slot_1"], 4);
+    }
+
+    #[test]
+    fn copy_selection_tracks_the_second_group() {
+        let mut r = Run::new();
+        r.data.tables.cards.push(CardDef {
+            id: 2,
+            name: "Second".into(),
+            desc: "Sample".into(),
+            ..Default::default()
+        });
+        r.actions(&["office:cards", "deck:copy:7"]);
+        let p = r.view();
+        assert_eq!(p.values["card_copy_1_slot_1"], 6);
+        assert_eq!(p.values["card_copy_1_slot_0"], 4);
+        assert_eq!(p.values["selected_item"], "page_c_1_0");
+        assert_eq!(p.values["card_text"], "Second\nSample");
+        r.actions(&["cards:inspect"]);
+        assert_eq!(r.view().values["card_text"], "Second\nSample");
+        assert!(matches!(
+            KaitouState::from_value(&r.p.title_state)
+                .unwrap()
+                .office
+                .detail,
+            Some(super::super::state::Detail::Card(2))
+        ));
     }
 
     #[test]

@@ -7,8 +7,8 @@ use super::{
     flow_office::card_chip_entry,
     raid::{
         adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
-        execute_play, move_room, retreat_raid, selected_power_and_combos, settle_raid, start_raid,
-        target_difficulty,
+        execute_play, move_room, retreat_raid, room_display_name, selected_power_and_combos,
+        settle_raid, start_raid, target_difficulty,
     },
     state::{KaitouState, Screen},
 };
@@ -297,8 +297,9 @@ pub fn populate_projection(
                 let b = c.buildings.iter().find(|x| x.id == r.build_id);
                 let bdef = t.buildings.iter().find(|x| x.id == r.build_id);
                 let rooms = building_rooms(t, r.build_id);
+                let (info, info_max) = b.map_or((0, 0), |s| (s.info, s.info_max));
                 let rm_name = current_room(r, t)
-                    .map(|rm| rm.name_known.clone())
+                    .map(|rm| room_display_name(rm, info, info_max))
                     .unwrap_or_else(|| "脱出".into());
                 values.insert("room_name".into(), rm_name.clone().into());
                 let combo_str = if combos.triggered_names.is_empty() {
@@ -461,7 +462,7 @@ pub fn populate_projection(
                 {
                     values.insert("selected_item".into(), format!("room_{}", room.id).into());
                 }
-                project_rooms(data, r, map, &st.ui.unit_motion, proj);
+                project_rooms(data, r, map, (info, info_max), &st.ui.unit_motion, proj);
             }
         }
         Screen::BuildResult => {
@@ -595,6 +596,7 @@ fn project_rooms(
     data: &Data,
     r: &RaidState,
     map: bool,
+    (info, info_max): (i32, i32),
     unit: &super::state::SpActPlayer,
     proj: &mut TitleProjection,
 ) {
@@ -654,7 +656,11 @@ fn project_rooms(
             if movable { "move" } else { "static" }.into(),
         );
         if movable {
-            let mut row = ListItem::new(format!("room_{id}"), "room", &room.name_known);
+            let mut row = ListItem::new(
+                format!("room_{id}"),
+                "room",
+                room_display_name(room, info, info_max),
+            );
             row.thumbnail = Some(media(BUILD, &format!("rmap{:03}", room.sprite_id)));
             proj.lists.insert(format!("move_{id}"), vec![row]);
         }
@@ -1009,6 +1015,7 @@ fn concurrent_raid_audio_resumes_on_each_track() {
         &data,
         &RaidState::default(),
         false,
+        (0, 0),
         &restored.ui.unit_motion,
         &mut projection,
     );

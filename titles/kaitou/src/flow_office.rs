@@ -999,8 +999,13 @@ fn grouped_cards(st: &KaitouState) -> impl Iterator<Item = &super::campaign::Dec
 
 fn selected_card(st: &KaitouState) -> Option<&super::campaign::DeckCard> {
     let mut page = grouped_cards(st).skip(st.office.page * CARDS).take(CARDS);
-    page.clone()
-        .find(|d| Some(&d.instance_id) == st.office.card.as_ref())
+    let selected = st
+        .office
+        .card
+        .as_ref()
+        .and_then(|id| st.campaign.deck.iter().find(|d| &d.instance_id == id));
+    selected
+        .and_then(|card| page.clone().find(|d| d.card_id == card.card_id))
         .or_else(|| page.next())
 }
 
@@ -1264,6 +1269,10 @@ fn office_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjecti
     if o.sidebar + 9 < side.len() {
         a.insert(OfficeAction::Down.to_target());
     }
+    k.insert(
+        "sidebar_mode".into(),
+        if o.rivals { "rivals" } else { "weeks" }.into(),
+    );
     for i in 0..9 {
         v.insert(format!("side_{i}"), (o.sidebar + i < side.len()).into());
         k.insert(format!("side_{i}"), String::new());

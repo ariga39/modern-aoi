@@ -90,7 +90,7 @@ pub fn current_room<'a>(r: &RaidState, t: &'a Tables) -> Option<&'a RoomDef> {
 }
 
 pub fn room_display_name(room: &RoomDef, info_points: i32, info_max: i32) -> String {
-    if info_max > 0 && info_points >= info_max {
+    if room.sprite_id == 507 || (info_max > 0 && info_points >= info_max) {
         room.name_known.clone()
     } else if info_points > 0 {
         room.name_mid.clone()

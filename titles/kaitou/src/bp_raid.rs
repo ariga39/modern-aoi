@@ -684,6 +684,40 @@ mod tests {
     }
 
     #[test]
+    fn room_labels_follow_building_intel() {
+        let (mut data, mut st) = fixture();
+        st.campaign.buildings.push(super::super::rules::BuildSlot {
+            id: 1,
+            info_max: 4,
+            ..Default::default()
+        });
+        for room in &mut data.tables.rooms {
+            room.name_unknown = "Unknown".into();
+            room.name_mid = "Storage".into();
+            room.name_known = "Vault".into();
+        }
+        data.tables.rooms[0].sprite_id = 507;
+        let initial = view(&data, &st);
+        assert_eq!(initial.values["room_name"], "Vault");
+        assert_eq!(initial.lists["move_42"][0].label, "Unknown");
+        let raid = st.campaign.raid.as_mut().unwrap();
+        raid.pending_retreat_or_move = false;
+        raid.room_index = 1;
+        raid.current_room_id = 42;
+        for (info, expected) in [(0, "Unknown"), (1, "Storage"), (3, "Storage"), (4, "Vault")] {
+            st.campaign.buildings[0].info = info;
+            let v = view(&data, &st);
+            assert_eq!(v.values["room_name"], expected);
+            assert!(
+                v.values["raid_info"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("2/2: {expected}\n"))
+            );
+        }
+    }
+
+    #[test]
     fn preparation_buttons_consume_only_available_stock() {
         let (data, mut st) = fixture();
         let dir = tempfile::tempdir().unwrap();
