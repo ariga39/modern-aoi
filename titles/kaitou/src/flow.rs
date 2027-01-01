@@ -389,7 +389,15 @@ pub fn project_session(
                 tracks.insert(
                     "bg".into(),
                     MediaId {
-                        archive: "ev".into(),
+                        archive: if data
+                            .assets
+                            .contains(&("build".into(), p.vm.stage.bg.to_ascii_lowercase()))
+                        {
+                            "build"
+                        } else {
+                            "ev"
+                        }
+                        .into(),
                         entry: p.vm.stage.bg.to_ascii_lowercase(),
                     },
                 );
@@ -864,7 +872,7 @@ pub fn apply_session(
                 n
             };
             if matches!(st.screen, Screen::InfiltrationWnd | Screen::BuildResult) {
-                flow_raid::tick(data, &mut st, n)?;
+                audio = flow_raid::tick(data, &mut st, n)?;
             } else if st.screen == Screen::MessageWnd {
                 let n = if let Boundary::Wait(frames) = p.boundary
                     && !extension::<TitleSettings>(&profile.settings.title_settings)?.effect_on
@@ -1438,31 +1446,94 @@ mod tests {
         assert_eq!(ui.cutin_motion.elapsed(), 12);
     }
 
+    fn start_bonus_campaign(r: &mut Run, first_week: Opcode) {
+        for (name, op) in [
+            ("init.box", Opcode::Host(host::opcode(0x83).unwrap())),
+            ("bo0100.box", first_week),
+        ] {
+            r.data.scripts.insert(
+                name.into(),
+                vec![Script {
+                    path: name.into(),
+                    code: vec![instruction(op)],
+                }],
+            );
+        }
+        r.click("route:new_game");
+    }
+
+    #[test]
+    fn repeated_pickups_count_per_campaign_and_across_new_game_plus() {
+        use crate::{campaign::RaidState, raid::settle_raid};
+        use aoi_core::vm::{calc::Vars, runtime::VmHost};
+
+        fn pickup(data: &Data, st: &mut KaitouState, items: &[i32]) {
+            st.campaign.raid = Some(RaidState {
+                collected_treasures: items.to_vec(),
+                finished: true,
+                ..Default::default()
+            });
+            settle_raid(&mut st.campaign, &data.tables);
+        }
+        fn counts(data: &Data, st: &mut KaitouState) -> [i32; 4] {
+            let host = host::TypedHost::new(data, st);
+            let mut vars = Vars::default();
+            [(0xc8, 0), (0xc9, 0), (0xc8, 1), (0xc9, 1)].map(|(op, scope)| {
+                let code = aoi_assets::aoimy01::decode_with(
+                    &[op, 130, 0, 0, 0, scope, 2, 0, 1],
+                    host::opcode,
+                )
+                .unwrap();
+                vars.set((2, 1), -1);
+                host.execute(
+                    &code[0],
+                    &mut vars,
+                    &mut Stage::default(),
+                    &mut Value::Null,
+                    &mut Default::default(),
+                )
+                .unwrap();
+                vars.get((2, 1))
+            })
+        }
+        let mut r = Run::new(Screen::OfficeWnd);
+        let mut st = KaitouState::default();
+        pickup(&r.data, &mut st, &[4, 7]);
+        assert_eq!(counts(&r.data, &mut st), [2, 2, 2, 2]);
+        pickup(&r.data, &mut st, &[4]);
+        assert_eq!(counts(&r.data, &mut st), [2, 3, 2, 3]);
+        finish_campaign(&mut st, &mut r.p, &mut r.profile).unwrap();
+        r.profile = Profile::open(r._dir.path()).unwrap();
+        r.p.title_state = st.to_value().unwrap();
+        start_bonus_campaign(&mut r, Opcode::Host(host::opcode(0x9b).unwrap()));
+        let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
+        assert_eq!(counts(&r.data, &mut st), [0, 0, 2, 3]);
+        pickup(&r.data, &mut st, &[4]);
+        assert_eq!(counts(&r.data, &mut st), [1, 1, 2, 4]);
+        pickup(&r.data, &mut st, &[4]);
+        assert_eq!(counts(&r.data, &mut st), [1, 2, 2, 5]);
+        finish_campaign(&mut st, &mut r.p, &mut r.profile).unwrap();
+        let persisted = Profile::open(r._dir.path()).unwrap();
+        assert_eq!(persisted.global.title_global["loot_counts"]["4"], 4);
+        assert_eq!(persisted.global.title_global["loot_counts"]["7"], 1);
+    }
+
     #[test]
     fn campaign_completion_persists_best_bonus_for_succeedload() {
         let mut r = Run::new(Screen::OfficeWnd);
         let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
         st.campaign.carryover_points = 9;
         st.campaign.total_points = 87;
+        st.campaign.global_loot_counts.insert(4, 3);
         advance_campaign_week(&r.data, &mut st, &mut r.p, &mut r.profile).unwrap();
         r.profile = Profile::open(r._dir.path()).unwrap();
         assert_eq!(r.profile.global.title_global["ng_plus_carryover"], 17);
         assert!(r.profile.global.unlocked.contains("extra"));
         r.p.title_state = st.to_value().unwrap();
-        for (name, opcode) in [
-            ("init.box", Opcode::Host(host::opcode(0x83).unwrap())),
-            ("bo0100.box", Opcode::Gotitle),
-        ] {
-            r.data.scripts.insert(
-                name.into(),
-                vec![Script {
-                    path: name.into(),
-                    code: vec![instruction(opcode)],
-                }],
-            );
-        }
-        r.click("route:new_game");
+        start_bonus_campaign(&mut r, Opcode::Gotitle);
         let c = KaitouState::from_value(&r.p.title_state).unwrap().campaign;
+        assert_eq!(c.global_loot_counts[&4], 3);
+        assert!(c.loot_counts.is_empty());
         assert_eq!(
             (c.ng_plus_carryover, c.total_points, c.carryover_points),
             (17, 17, 17)

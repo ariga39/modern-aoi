@@ -168,6 +168,7 @@ impl VmHost for TestScriptTitle {
         _: &mut Vars,
         _: &mut Stage,
         state: &mut Value,
+        _: &mut aoi_core::vm::prng::Random,
     ) -> std::result::Result<Option<Boundary>, VmError> {
         if i.opcode == CONNECT {
             return Ok(Some(Boundary::Custom("connect".into())));

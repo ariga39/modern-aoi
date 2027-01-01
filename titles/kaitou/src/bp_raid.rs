@@ -15,6 +15,7 @@ use aoi_core::ui::{
 };
 use std::collections::BTreeMap;
 
+pub(super) const UNIT_LAYERS: usize = 8;
 pub(super) const HAND: usize = 7;
 pub(super) const RESULTS: usize = 3;
 
@@ -102,7 +103,7 @@ pub(super) fn map(data: &Data, interactive: bool) -> IsoGridMap {
         archive: BUILD.into(),
         line_sizes: data.line_sizes.clone(),
         floors,
-        backdrop: interactive.then(|| media(BUILD, "rmap_bg")),
+        backdrop: None,
         origin: (839, -98),
         axis_x: (-60, 30),
         axis_y: (82, 41),
@@ -119,12 +120,28 @@ pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
             [
                 (
                     "map".into(),
-                    map(data, true).build_with_anchors(0, &data.line_origins),
+                    std::iter::once(track("raid_background", 0, 0, 0))
+                        .chain(map(data, true).build_with_anchors(0, &data.line_origins))
+                        .collect(),
                 ),
-                (
-                    "room".into(),
-                    vec![track("interior", 270, 56, 1), track("obstacle", 270, 56, 2)],
-                ),
+                ("room".into(), {
+                    let mut nodes =
+                        vec![track("interior", 270, 56, 1), track("obstacle", 270, 56, 2)];
+                    for i in 0..UNIT_LAYERS {
+                        let key = format!("actor_{i}");
+                        nodes.push(Node::TimelineTrack {
+                            id: key.clone(),
+                            track_key: key.clone(),
+                            placement: aoi_core::blueprint::PlacementRule::TrackPos {
+                                key: format!("track_pos:{key}"),
+                                fallback_x: 0.,
+                                fallback_y: 0.,
+                            },
+                            z: 3 + i as i32,
+                        });
+                    }
+                    nodes
+                }),
             ],
             0,
         )],
@@ -865,6 +882,33 @@ mod tests {
         );
     }
     #[test]
+    fn cutin_follows_the_matched_track_and_slot_across_reload() {
+        use crate::flow_raid::tick;
+        for (key, launch) in [("spark", "WAIT 1\nFREE TLPLAY 2\n"), ("other", "")] {
+            let (mut data, mut st) = fixture();
+            let script = format!(
+                ";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 3\nTL 0 1 1\nSP 0 LOAD unrelated.agf 0\n{launch}TL 2 1 1\nPLAY SP 3 LOAD SPARK.agf 0\nSP 0 LOAD separate.agf 0\nWAIT 2\nNEXT SP 3 LOAD glow.agf 0\nWAIT 1\nSP 3 DEL 0"
+            );
+            data.motions.insert(
+                (B.into(), key.into()),
+                aoi_assets::spact::script(script.as_bytes()).unwrap(),
+            );
+            st.ui.cutin = Some("spark".into());
+            tick(&data, &mut st, 0).unwrap();
+            if !launch.is_empty() {
+                assert!(!view(&data, &st).tracks.contains_key("cutin"));
+                tick(&data, &mut st, 1).unwrap();
+            }
+            assert_eq!(view(&data, &st).tracks["cutin"].entry, "spark.agf");
+            let mut restored = KaitouState::from_value(&st.to_value().unwrap()).unwrap();
+            tick(&data, &mut restored, 2).unwrap();
+            assert_eq!(view(&data, &restored).tracks["cutin"].entry, "glow.agf");
+            tick(&data, &mut restored, 1).unwrap();
+            assert!(!view(&data, &restored).tracks.contains_key("cutin"));
+        }
+    }
+
+    #[test]
     fn mounted_motion_survives_serialized_ticks() {
         let dir = tempfile::tempdir().unwrap();
         let mut profile = Profile::open(dir.path()).unwrap();
@@ -923,6 +967,7 @@ mod tests {
         let (mut data, mut st) = fixture();
         st.ui.cutin = Some("acc_d03".into());
         data.tables.treasures.push(TreasureDef {
+            growth_points: 1,
             id: 7,
             name: "Token".into(),
             rank: 1,

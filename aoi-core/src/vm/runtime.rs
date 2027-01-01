@@ -191,6 +191,7 @@ pub trait VmHost {
         _vars: &mut Vars,
         _pending: &mut Stage,
         _state: &mut serde_json::Value,
+        _rng: &mut Random,
     ) -> Result<Option<Boundary>> {
         Err(VmError::Invalid("unsupported host instruction".into()))
     }
@@ -553,7 +554,9 @@ impl Vm {
                 }
                 Screff => self.pending.effect = op.name().into(),
                 Host(_) => {
-                    if let Some(stop) = host.execute(i, v, &mut self.pending, state)? {
+                    if let Some(stop) =
+                        host.execute(i, v, &mut self.pending, state, &mut self.rng)?
+                    {
                         return Ok(stop);
                     }
                 }

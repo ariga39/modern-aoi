@@ -57,6 +57,9 @@ pub struct Data {
     pub line_sizes: BTreeMap<u8, (i32, i32)>,
     pub music: BTreeMap<i32, String>,
     pub scripts: Program,
+    unit_paths: BTreeMap<String, String>,
+    action_voices: BTreeMap<String, Vec<i32>>,
+    action_lines: BTreeMap<i32, Vec<String>>,
     pub voices: BTreeMap<i32, Vec<String>>,
     default_faces: BTreeMap<String, Vec<String>>,
     pub faces: BTreeMap<String, Vec<String>>,
@@ -65,6 +68,29 @@ pub struct Data {
 }
 
 impl Data {
+    fn unit_sprite(&self, reference: &str) -> Option<String> {
+        let mut path = String::new();
+        for (kind, key) in reference.strip_prefix("@p:")?.split(',').enumerate() {
+            path.push_str(self.unit_paths.get(&format!("{kind}/{key}"))?);
+        }
+        let file = agf(path);
+        self.assets
+            .contains(&("unit".into(), file.clone()))
+            .then_some(file)
+    }
+
+    fn building_background(&self, entry: &str) -> aoi_core::blueprint::MediaId {
+        for archive in ["build", "ev"] {
+            if self.assets.contains(&(archive.into(), entry.into())) {
+                return aoi_core::blueprint::MediaId {
+                    archive: archive.into(),
+                    entry: entry.into(),
+                };
+            }
+        }
+        bp_office::media("build", "rmap_bg")
+    }
+
     pub fn motion(&self, archive: &str, name: &str) -> Option<Motion> {
         fn copy(script: &Motion) -> Motion {
             let i = &script.inventory;
@@ -260,6 +286,31 @@ impl Data {
             };
             d.landmark_cols.insert(id, cols);
         }
+        if let Ok(bytes) = m.read("unit", "unitpath.obj") {
+            let table = Table::parse(&bytes)?;
+            for row in table.rows() {
+                if let [Cell::Int(kind), Cell::Text(key), Cell::Text(value)] = row {
+                    d.unit_paths
+                        .insert(format!("{kind}/{key}"), value.to_ascii_lowercase());
+                }
+            }
+        }
+        if let Ok(bytes) = m.read("unit", "actvoice.obj") {
+            let table = Table::parse(&bytes)?;
+            for row in table.rows() {
+                if let [Cell::Int(kind), Cell::Text(key), ids @ ..] = row {
+                    d.action_voices.insert(
+                        format!("{kind}/{key}"),
+                        ids.iter()
+                            .filter_map(|cell| match cell {
+                                Cell::Int(id) if *id >= 0 => Some(*id),
+                                _ => None,
+                            })
+                            .collect(),
+                    );
+                }
+            }
+        }
         if let Ok(b) = m.read("obj", "voice.obj") {
             let t = Table::parse(&b)?;
             for row in t.rows() {
@@ -274,6 +325,18 @@ impl Data {
                         _ => None,
                     })
                     .collect();
+                if !d.action_voices.is_empty() {
+                    d.action_lines.insert(
+                        *id,
+                        row.iter()
+                            .skip(2)
+                            .map(|cell| match cell {
+                                Cell::Text(s) => s.clone(),
+                                _ => String::new(),
+                            })
+                            .collect(),
+                    );
+                }
                 d.voices.insert(*id, cues);
             }
         }
@@ -383,6 +446,27 @@ impl TitleAdapter for Data {
     }
 
     fn voice(&self, cue: &str) -> Option<String> {
+        if let Some(pair) = cue.strip_prefix("@w:") {
+            let (actor, event) = pair.split_once(',')?;
+            let actors = self.action_voices.get(&format!("0/{actor}"))?;
+            let events = self.action_voices.get(&format!("1/{event}"))?;
+            for event in events {
+                let Some(row) = self.action_lines.get(event) else {
+                    continue;
+                };
+                for &actor in actors {
+                    if let Some(line) = row.get(actor as usize)
+                        && let Some(file) = line
+                            .split('|')
+                            .filter(|s| s.starts_with('!'))
+                            .find_map(|s| self.voice(s))
+                    {
+                        return Some(file);
+                    }
+                }
+            }
+            return None;
+        }
         let raw = if let Some(stem) = cue.strip_prefix('!') {
             stem.to_string()
         } else {

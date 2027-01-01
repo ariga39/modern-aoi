@@ -67,6 +67,7 @@ pub fn start_raid(
         }
     }
     let start_floor = rooms[0].floor;
+    c.target_building = Some(build_id);
     c.raid = Some(RaidState {
         build_id,
         floor: start_floor,
@@ -289,12 +290,13 @@ pub fn target_difficulty(c: &CampaignState, r: &RaidState, t: &Tables) -> i32 {
     let Some(room) = current_room(r, t) else {
         return 1;
     };
-    difficulty(c, r, obstacle(room, t), room, &effects(r, t, room))
+    difficulty(c, r, t, obstacle(room, t), room, &effects(r, t, room))
 }
 
 fn difficulty(
     c: &CampaignState,
     r: &RaidState,
+    t: &Tables,
     rt: Option<&RoomTypeDef>,
     room: &RoomDef,
     fx: &Effects,
@@ -303,22 +305,31 @@ fn difficulty(
     let rt_mod = rt.map_or(0, |rt| rt.diff_base);
     let b = c.buildings.iter().find(|b| b.id == r.build_id);
     let vigil = b.map(|s| s.vigilance).unwrap_or(0);
-    let rival_diff = if b.is_some_and(|s| s.rival_id != 0) || c.raid_rival_active {
-        2
-    } else {
-        0
+    let rival_diff = match b.filter(|b| b.is_open()).map_or(0, |b| b.rival_id) {
+        0 => 0,
+        id => {
+            let base = if id < 0 {
+                2
+            } else {
+                t.rivals
+                    .iter()
+                    .find(|row| i32::from(row.id) == id)
+                    .map_or(0, |row| row.difficulty)
+            };
+            base.saturating_add(c.raid_diff_mod).clamp(0, 30)
+        }
     };
     let mut value = compute_act_point(&ActPointInput {
         room_base_diff: base,
         obstacle_diff: rt_mod,
-        act_extra_diff: if fx.disabled { 0 } else { c.raid_diff_mod },
+        act_extra_diff: 0,
         pct_mod: 0,
         flat_mod: 0,
         vigilance: vigil,
         alarms: r.alarms_triggered,
-        alarm_base: 1,
-        alarm_step: 1,
-        rival_diff,
+        alarm_base: t.alarm_difficulty.0,
+        alarm_step: t.alarm_difficulty.1,
+        rival_diff: if fx.disabled { 0 } else { rival_diff },
         forced_override: r.difficulty_override,
     }) + fx.diff;
     for (_, effect, p, _) in &fx.active {
@@ -576,7 +587,7 @@ pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Resu
         fx = category_effects(r, t, room, guard.category_id);
     }
     let rt = guard.or_else(|| obstacle(room, t));
-    let target = difficulty(c, r, rt, room, &fx);
+    let target = difficulty(c, r, t, rt, room, &fx);
     let (total_power, combos) = power(r, t, rt, &fx);
     let r = c.raid.as_mut().unwrap();
     let (played, kept): (Vec<_>, _) = std::mem::take(&mut r.hand)
@@ -600,6 +611,12 @@ pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Resu
         *c.card_combo_counts.entry(id).or_default() += 1;
         *c.global_card_combo_counts.entry(id).or_default() += 1;
     }
+    r.motion = rt.map(|def| {
+        (
+            def.motion_id,
+            room.motion_sizes[usize::from(guard.is_some())],
+        )
+    });
     let success = total_power >= target;
     let points = if success {
         rt.map_or(50, |rt| rt.points) + combos.point_bonus
@@ -662,7 +679,7 @@ pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Resu
     }
     if r.arrested {
         r.finished = true;
-        r.collected_treasures.clear();
+        confiscate(r, &mut c.trea_slots);
     }
     Ok(r.finished)
 }
@@ -753,20 +770,31 @@ fn result_times(
     (count >= row.threshold.max(1) && (row.param2 <= 0 || count <= row.param2)).then_some(count)
 }
 
+fn confiscate(r: &mut RaidState, slots: &mut [super::rules::TreaSlot]) {
+    for slot in slots {
+        if r.collected_treasures.contains(&slot.tid) && !slot.is_held() {
+            slot.state = 0;
+        }
+    }
+    r.collected_treasures.clear();
+}
+
 pub fn settle_raid(c: &mut CampaignState, t: &Tables) -> RaidSettlement {
-    let Some(r) = c.raid.take() else {
+    let Some(mut r) = c.raid.take() else {
         return RaidSettlement::default();
     };
     if r.arrested {
-        return RaidSettlement {
-            arrested: true,
-            rooms_cleared: r.room_clears,
-            ..Default::default()
-        };
+        confiscate(&mut r, &mut c.trea_slots);
     }
+    let mut growth_points = 0;
     let mut treasure_points = 0;
     let mut treasure_names = Vec::new();
     for tid in &r.collected_treasures {
+        // Count every retained pickup independently of prior discovery, including in NG+.
+        for counts in [&mut c.loot_counts, &mut c.global_loot_counts] {
+            let count = counts.entry(*tid).or_default();
+            *count = count.saturating_add(1).min(9_999_999);
+        }
         c.loot_held.insert(*tid);
         c.loot_ever.insert(*tid);
         if let Some(idx) = trea_data_create(&mut c.trea_slots, *tid) {
@@ -774,6 +802,7 @@ pub fn settle_raid(c: &mut CampaignState, t: &Tables) -> RaidSettlement {
             c.trea_slots[idx].build_id = 0;
         }
         if let Some(tr) = t.treasures.iter().find(|x| x.id == *tid) {
+            growth_points += tr.growth_points;
             treasure_points += tr.points;
             treasure_names.push(tr.name.clone());
         }
@@ -791,7 +820,11 @@ pub fn settle_raid(c: &mut CampaignState, t: &Tables) -> RaidSettlement {
         }
     }
     let prev_trea: BTreeMap<i32, i32> = c.trea_combo_counts.clone();
-    let trea_combo_points = c.recompute_trea_combos(t);
+    let trea_combo_points = if r.arrested {
+        0
+    } else {
+        c.recompute_trea_combos(t)
+    };
     let mut trea_combo_names = Vec::new();
     for tc in &t.trea_combos {
         if c.trea_combo_counts.get(&tc.id).copied().unwrap_or(0)
@@ -802,11 +835,11 @@ pub fn settle_raid(c: &mut CampaignState, t: &Tables) -> RaidSettlement {
         }
     }
     let total_points = r.room_points + treasure_points + res_combo_points + trea_combo_points;
+    c.carryover_points = c.carryover_points.saturating_add(growth_points).min(99);
     c.season_points += total_points;
     c.total_points += total_points;
-    c.carryover_points += total_points / 10;
     RaidSettlement {
-        arrested: false,
+        arrested: r.arrested,
         rooms_cleared: r.room_clears,
         room_points: r.room_points,
         treasure_points,
@@ -1005,6 +1038,7 @@ mod tests {
                     }).collect(),
                     treasures: (1..=6)
                         .map(|bid| TreasureDef {
+                            growth_points: 1,
                             id: bid,
                             name: format!("T{bid}"),
                             rank: 1,
@@ -1015,6 +1049,7 @@ mod tests {
                         .collect(),
                     rivals: (1..=5)
                         .map(|id| RivalDef {
+                            difficulty: 2,
                             id: id as i16,
                             name: format!("Rival{id}"),
                             targets: [200, 300, 400, 500, 600],
@@ -1089,7 +1124,11 @@ mod tests {
                                 let res = settle_raid(&mut c, &t);
                                 proptest::prop_assert_eq!(c.total_points,before+res.total_points);
                                 proptest::prop_assert_eq!(res.total_points,res.room_points+res.treasure_points+res.res_combo_points+res.trea_combo_points);
-                                proptest::prop_assert!(!res.arrested || res.total_points==0);
+                                if res.arrested {
+                                    proptest::prop_assert_eq!((res.treasure_points,res.trea_combo_points),(0,0));
+                                    proptest::prop_assert_eq!(res.total_points,res.room_points+res.res_combo_points);
+                                    proptest::prop_assert!(res.treasure_names.is_empty());
+                                }
                                 proptest::prop_assert_eq!(settle_raid(&mut c,&t).total_points,0);
                                 proptest::prop_assert!(res.total_points >= 0);
                                 proptest::prop_assert!(c.raid.is_none());
@@ -1307,7 +1346,8 @@ mod raid_tests {
     #[test]
     fn hand_and_selected_effects() {
         let (mut c, mut t, mut rng) = fixture();
-        c.raid_diff_mod = 4;
+        c.buildings[0].rival_id = -1;
+        c.raid_diff_mod = 2;
         let r = c.raid.as_mut().unwrap();
         r.use_counts.insert(9, 2);
         r.discard.extend(r.deck.drain(0..4));
@@ -1530,5 +1570,44 @@ mod raid_tests {
         assert_eq!(c.res_combo_counts, c.global_res_combo_counts);
         assert_eq!(c.res_combo_counts.len(), 16);
         assert!(c.res_combo_counts.values().all(|&n| n == 1));
+    }
+}
+
+#[test]
+fn escape_retreat_and_capture_settle_once() {
+    for (arrested, retreat) in [(false, false), (false, true), (true, false)] {
+        let mut c = CampaignState {
+            raid: Some(RaidState {
+                arrested,
+                room_points: 40,
+                collected_treasures: vec![7],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let t = Tables {
+            treasures: vec![crate::tables::TreasureDef {
+                growth_points: 1,
+                id: 7,
+                points: 12,
+                category: "sample".into(),
+                build_id: 1,
+                rank: 1,
+                name: "item".into(),
+            }],
+            ..Default::default()
+        };
+        if retreat {
+            retreat_raid(&mut c).unwrap();
+        }
+        let res = settle_raid(&mut c, &t);
+        assert_eq!(res.arrested, arrested);
+        assert_eq!(res.total_points, if arrested { 40 } else { 52 });
+        assert_eq!(c.loot_held.contains(&7), !arrested);
+        assert_eq!(c.loot_counts.get(&7).copied(), (!arrested).then_some(1));
+        assert_eq!(c.global_loot_counts, c.loot_counts);
+        assert_eq!(settle_raid(&mut c, &t).total_points, 0);
+        assert_eq!(c.total_points, res.total_points);
+        assert_eq!(c.carryover_points, i32::from(!arrested));
     }
 }

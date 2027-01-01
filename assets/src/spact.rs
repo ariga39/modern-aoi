@@ -67,7 +67,7 @@ pub fn script(data: &[u8]) -> Result<Script> {
                 )?;
                 out.sprites += 1;
             }
-            Some("FREE" | "VOICE" | "WAVE" | "WAIT" | "NEXT" | "PLAY") => {}
+            Some("FREE" | "VOICE" | "WAVE" | "WAIT" | "NEXT" | "PLAY" | "TLPLAY") => {}
             _ => return Err(invalid()),
         }
         check(!out.timelines.is_empty())?;

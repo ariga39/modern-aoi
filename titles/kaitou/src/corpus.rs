@@ -86,7 +86,6 @@ fn reference(m: &Mount, op: &Instruction) -> Result<Option<(&'static str, bool)>
             ("voice", m.origin("voice", &format!("{stem}.aog")).is_some())
         }
         Se | Spset | Spseto | Evntrnd => return Err("unclassified reference".into()),
-        Host(h) if h.byte == 0x80 => return Err("unclassified reference".into()),
         _ => return Ok(None),
     }))
 }

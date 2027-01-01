@@ -19,42 +19,62 @@ use aoi_core::{
     session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
 };
 
-fn cutin_motion(data: &Data, name: &str) -> Option<(aoi_assets::spact::Script, u32)> {
-    let family = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    let named = data.motion(B, name).or_else(|| data.motion(B, family));
-    let entry = format!("{name}.agf");
-    let matching = |script: &aoi_assets::spact::Script| {
-        script.tracks.iter().find_map(|(&id, lines)| {
-            lines
-                .iter()
-                .any(|line| {
-                    let mut words = line.split_ascii_whitespace();
-                    words.next() == Some("SP")
-                        && words.nth(1).is_some_and(|sp| {
-                            sp.eq_ignore_ascii_case(name) || sp.eq_ignore_ascii_case(&entry)
-                        })
-                })
-                .then_some(id)
-        })
-    };
-    if let Some(script) = named {
-        let id = matching(&script).or_else(|| script.tracks.keys().next().copied())?;
-        return Some((script, id));
-    }
-    data.motions_for(B, "")
-        .find_map(|script| matching(&script).map(|id| (script, id)))
+struct CutinMotion {
+    script: aoi_assets::spact::Script,
+    target: Option<(u32, u32)>,
 }
 
-pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<()> {
-    if st.screen == Screen::InfiltrationWnd {
-        let unit = data.motions_for("unit", "mu00").next();
-        st.ui.unit_motion.advance(
-            unit.as_ref()
-                .and_then(|script| script.tracks.keys().next().map(|&id| (script, id))),
-            n,
-        )?;
+fn cutin_motion(data: &Data, name: &str) -> Option<CutinMotion> {
+    let family = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let entry = format!("{name}.agf");
+    let select = |script: aoi_assets::spact::Script| {
+        let target = script.tracks.iter().find_map(|(&track, lines)| {
+            lines.iter().find_map(|line| {
+                let mut words = line.split_ascii_whitespace();
+                let op = match words.next()? {
+                    "PLAY" | "NEXT" | "FREE" => words.next()?,
+                    op => op,
+                };
+                if op != "SP" {
+                    return None;
+                }
+                let slot = words.next()?.parse().ok()?;
+                let image = match words.next()? {
+                    "LOAD" | "SPANI" => words.next()?,
+                    image if words.next().is_none() => image,
+                    _ => return None,
+                };
+                (image.eq_ignore_ascii_case(name) || image.eq_ignore_ascii_case(&entry))
+                    .then_some((track, slot))
+            })
+        });
+        CutinMotion { script, target }
+    };
+    data.motion(B, name)
+        .or_else(|| data.motion(B, family))
+        .map(select)
+        .or_else(|| {
+            data.motions_for(B, "")
+                .map(select)
+                .find(|motion| motion.target.is_some())
+        })
+}
+
+pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<Vec<AudioCmd>> {
+    let mut audio = Vec::new();
+    if matches!(st.screen, Screen::InfiltrationWnd | Screen::BuildResult) {
+        let player = &mut st.ui.unit_motion;
+        let unit = match &player.action {
+            Some(name) => data.motion("unit", name),
+            None => data
+                .motions_for("unit", "mu00")
+                .next()
+                .or_else(|| data.motion("unit", "ra00a")),
+        };
+        audio.extend(player.advance(unit.as_ref(), n)?);
     }
     if n > 0
+        && !st.ui.cutin_motion.scripted
         && st
             .ui
             .cutin
@@ -66,14 +86,18 @@ pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<()> {
     }
     if let Some(name) = &st.ui.cutin {
         let motion = cutin_motion(data, name);
-        st.ui
-            .cutin_motion
-            .advance(motion.as_ref().map(|(script, id)| (script, *id)), n)?;
-        if motion.is_none() && st.ui.cutin_motion.elapsed() >= 60 {
+        audio.extend(st.ui.cutin_motion.advance_selected(
+            motion.as_ref().map(|m| &m.script),
+            motion.as_ref().and_then(|m| m.target),
+            n,
+        )?);
+        if (motion.is_none() && st.ui.cutin_motion.elapsed() >= 60)
+            || (n > 0 && st.ui.cutin_motion.player.is_finished() && name.starts_with("acc_c"))
+        {
             st.ui.cutin = None;
         }
     }
-    Ok(())
+    Ok(audio)
 }
 
 #[test]
@@ -278,6 +302,12 @@ pub fn populate_projection(
                 let v = &mut proj.variants;
                 let tracks = &mut proj.tracks;
                 let map = c.route_view_visible || r.pending_retreat_or_move;
+                if map {
+                    tracks.insert(
+                        "raid_background".into(),
+                        data.building_background(&c.building_bg),
+                    );
+                }
                 v.insert("raid_view".into(), if map { "map" } else { "room" }.into());
                 v.insert("raid_floor".into(), format!("{}_{}", r.build_id, r.floor));
                 v.insert(
@@ -496,6 +526,31 @@ fn project_rooms(
     let t = &data.tables;
     let tracks = &mut proj.tracks;
     if !map {
+        let mut sprites: Vec<_> = unit
+            .sprites
+            .values()
+            .flat_map(|slots| slots.values())
+            .filter_map(|sprite| {
+                data.unit_sprite(&sprite.image)
+                    .map(|entry| (sprite.position, entry))
+            })
+            .collect();
+        sprites.sort_by_key(|(position, _)| position[2]);
+        for (i, ([x, y, _], entry)) in sprites
+            .into_iter()
+            .take(super::bp_raid::UNIT_LAYERS)
+            .enumerate()
+        {
+            proj.values
+                .insert(format!("track_pos:actor_{i}"), serde_json::json!([x, y]));
+            tracks.insert(
+                format!("actor_{i}"),
+                MediaId {
+                    archive: "unit".into(),
+                    entry,
+                },
+            );
+        }
         tracks.insert("interior".into(), media(B, "landbg00"));
         if let Some(room) = current_room(r, t) {
             let base = format!("m{:03}", room.sprite_id);
@@ -529,7 +584,11 @@ fn project_rooms(
             proj.lists.insert(format!("move_{id}"), vec![row]);
         }
         let icon = if id == r.current_room_id {
-            if !unit.scripted || unit.frame.is_some() {
+            if !unit.scripted
+                || unit.frame.is_some()
+                || unit.action.is_some()
+                || data.assets.contains(&("unit".into(), "ra00a.txt".into()))
+            {
                 let name = unit
                     .frame
                     .as_deref()
@@ -567,7 +626,11 @@ fn project_rooms(
 fn finish_raid(st: &mut KaitouState, t: &super::tables::Tables, outcome: u8) {
     let ui = &mut st.ui;
     let raid = st.campaign.raid.as_ref().unwrap();
-    ui.result_items = raid.collected_treasures.clone();
+    ui.result_items = if raid.arrested {
+        Vec::new()
+    } else {
+        raid.collected_treasures.clone()
+    };
     ui.result_last_outcome = raid.last_outcome.clone();
     ui.result_room_clears = raid.room_clears;
     ui.result_xp_gains = [0; 5];
@@ -584,7 +647,7 @@ fn finish_raid(st: &mut KaitouState, t: &super::tables::Tables, outcome: u8) {
     ui.cutin = None;
     ui.cutin_motion = Default::default();
     let res = settle_raid(&mut st.campaign, t);
-    let action = if res.arrested { 0 } else { ui.action_points };
+    let action = ui.action_points.min(res.room_points);
     ui.result_points = [
         res.room_points - action,
         action,
@@ -701,7 +764,7 @@ pub fn apply_action(
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             st.reset_nav(Screen::InfiltrationWnd);
             st.ui.unit_motion = Default::default();
-            tick(data, st, 0)?;
+            audio.extend(tick(data, st, 0)?);
             st.feedback = format!("raid_started:{bid}");
         }
         "raid:confirm_room" => {
@@ -748,7 +811,7 @@ pub fn apply_action(
                 .into_iter()
                 .find(|id| (1..=12).contains(id) && !previous.contains(id))
                 .map(|id| format!("acc_c{id:02}"));
-            tick(data, st, 0)?;
+            audio.extend(tick(data, st, 0)?);
         }
         p_act if p_act.starts_with("raid:prep:") => {
             let idx: usize = p_act["raid:prep:".len()..].parse()?;
@@ -809,6 +872,17 @@ pub fn apply_action(
                     _ => turn.points - obstacle.map_or(50, |d| d.points),
                 };
             }
+            let success = raid.played_history.last().is_some_and(|turn| turn.success);
+            let (id, size) = raid.motion.unwrap_or_default();
+            let suffix = if success { 'a' } else { 'z' };
+            let action = [(id, size), (0, size), (0, 0)]
+                .into_iter()
+                .map(|(id, size)| format!("ra{id:02}{}00{suffix}", char::from(b'a' + size)))
+                .find(|name| data.motion("unit", name).is_some());
+            if let Some(action) = action {
+                st.ui.unit_motion = Default::default();
+                st.ui.unit_motion.action = Some(action);
+            }
             if finished {
                 let outcome = if raid.arrested {
                     1
@@ -819,6 +893,7 @@ pub fn apply_action(
                 };
                 finish_raid(st, t, outcome);
             }
+            audio.extend(tick(data, st, 0)?);
         }
         "raid:retreat" => {
             retreat_raid(&mut st.campaign)
@@ -837,4 +912,61 @@ pub fn apply_action(
             .min(raid.hand.len().saturating_sub(1) / HAND);
     }
     Ok(Some(audio))
+}
+
+#[test]
+fn concurrent_raid_audio_resumes_on_each_track() {
+    use aoi_core::adapter::TitleAdapter;
+    let mut data = Data::default();
+    data.voices.insert(4, vec!["!sample".into()]);
+    data.assets.insert(("voice".into(), "sample.aog".into()));
+    data.action_voices.insert("0/actor".into(), vec![1]);
+    data.action_voices.insert("1/event".into(), vec![5]);
+    data.action_lines
+        .insert(5, vec!["*".into(), "!absent|!sample".into()]);
+    let script=aoi_assets::spact::script(b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 2\nTL 0 1 1\nFREE TLPLAY 1\nSP 0 LOAD idle.agf 0\nVOICE 4\nPLAY WAIT 2\nNEXT SP 0 LOAD end.agf 0\nTL 1 1 1\nSP 0 POS 10 20 30\nSP 0 LOAD @p:friend,idle,left 0\nWAIT 1\nWAVE effect.wav 2\nWAIT 2\nVOICE @w:actor,event 3").unwrap();
+    data.motions.insert(("unit".into(), "mu00".into()), script);
+    let mut st = KaitouState {
+        screen: Screen::InfiltrationWnd,
+        ..Default::default()
+    };
+    let first = tick(&data, &mut st, 0).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(data.voice(&first[0].cue).as_deref(), Some("sample.aog"));
+    assert_eq!(st.ui.unit_motion.player.tracks.len(), 2);
+    let mut restored = KaitouState::from_value(&st.to_value().unwrap()).unwrap();
+    data.unit_paths.extend([
+        ("0/friend".into(), "unit".into()),
+        ("1/idle".into(), "x".into()),
+        ("2/left".into(), "1".into()),
+    ]);
+    data.assets.insert(("unit".into(), "unitx1.agf".into()));
+    let mut projection = TitleProjection::default();
+    project_rooms(
+        &data,
+        &RaidState::default(),
+        false,
+        &restored.ui.unit_motion,
+        &mut projection,
+    );
+    assert_eq!(projection.tracks["actor_0"].entry, "unitx1.agf");
+    assert_eq!(
+        projection.values["track_pos:actor_0"],
+        serde_json::json!([10, 20])
+    );
+    let wave = tick(&data, &mut restored, 1).unwrap();
+    assert_eq!(wave.len(), 1);
+    assert_eq!(
+        (&*wave[0].channel, wave[0].source.as_deref(), &*wave[0].cue),
+        ("se", Some("unit"), "effect.wav")
+    );
+    assert_eq!(restored.ui.unit_motion.frame.as_deref(), Some("idle"));
+    assert!(tick(&data, &mut restored, 1).unwrap().is_empty());
+    assert_eq!(restored.ui.unit_motion.frame.as_deref(), Some("end"));
+    let last = tick(&data, &mut restored, 1).unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].channel, "voice");
+    assert_eq!(data.voice(&last[0].cue).as_deref(), Some("sample.aog"));
+    assert!(restored.ui.unit_motion.player.is_finished());
+    assert!(tick(&data, &mut restored, 5).unwrap().is_empty());
 }

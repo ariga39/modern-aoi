@@ -38,6 +38,10 @@ pub(crate) fn finish_campaign(
     let c = &st.campaign;
     let points = c.carryover_points.saturating_add(c.total_points / 10);
     let mut global: TitleGlobal = extension(&profile.global.title_global)?;
+    for (&id, &count) in &c.global_loot_counts {
+        let total = global.loot_counts.entry(id).or_default();
+        *total = (*total).max(count);
+    }
     global.ng_plus_carryover = global.ng_plus_carryover.max(points);
     profile.global.title_global = serde_json::to_value(global)?;
     profile.global.unlocked.insert("extra".into());
@@ -99,8 +103,10 @@ pub fn start_campaign(
     p: &mut Progress,
     profile: &mut Profile,
 ) -> Result<Vec<AudioCmd>> {
-    st.campaign.ng_plus_carryover =
-        extension::<TitleGlobal>(&profile.global.title_global)?.ng_plus_carryover;
+    let global = extension::<TitleGlobal>(&profile.global.title_global)?;
+    st.campaign.ng_plus_carryover = global.ng_plus_carryover;
+    st.campaign.loot_ever.extend(global.loot_counts.keys());
+    st.campaign.global_loot_counts = global.loot_counts;
     run_setup_script(data, st, p, profile)?;
     start_week(p);
     start_script(ScriptOwner::CampaignWeek, data, st, p, profile)
@@ -201,6 +207,9 @@ pub(super) fn resume_script(
     let mut audio = Vec::new();
     loop {
         audio.extend(step_owned(data, st, p, profile)?);
+        if matches!(p.boundary, Boundary::Line(_)) {
+            st.hide_box = false;
+        }
         match &p.boundary {
             Boundary::Line(_)
             | Boundary::Choices(_)

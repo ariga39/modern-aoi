@@ -17,6 +17,7 @@ impl VmHost for Fixture {
         _: &mut aoi_core::vm::calc::Vars,
         _: &mut aoi_core::vm::runtime::Stage,
         state: &mut Value,
+        _: &mut aoi_core::vm::prng::Random,
     ) -> std::result::Result<Option<Boundary>, aoi_core::vm::runtime::VmError> {
         *state = json!(state.as_u64().unwrap_or_default() + 1);
         Ok(Some(Boundary::Custom("step".into())))

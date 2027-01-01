@@ -15,6 +15,7 @@ pub struct Tables {
     pub weeks: Vec<WeekDef>,
     pub buildings: Vec<BuildingDef>,
     pub build_pos: Vec<(i32, i32)>,
+    pub alarm_difficulty: (i32, i32),
     pub statuses: Vec<String>,
     pub stats: Vec<StatDef>,
     pub preparations: Vec<PreparaDef>,
@@ -113,6 +114,7 @@ pub struct ResComboDef {
 }
 
 pub struct RivalDef {
+    pub difficulty: i32,
     pub id: i16,
     pub name: String,
     pub targets: [i32; 5],
@@ -124,6 +126,7 @@ pub struct RivalDef {
 
 #[derive(Default)]
 pub struct RoomDef {
+    pub motion_sizes: [u8; 2],
     pub id: i32,
     pub build_id: i32,
     pub floor: i32,
@@ -143,6 +146,7 @@ pub struct RoomDef {
 
 #[derive(Default)]
 pub struct RoomTypeDef {
+    pub motion_id: i32,
     pub id: i32,
     pub name: String,
     pub category_id: i32,
@@ -160,6 +164,7 @@ pub struct RouteDef {
 }
 
 pub struct TreasureDef {
+    pub growth_points: i32,
     pub id: i32,
     pub name: String,
     pub rank: i32,
@@ -676,7 +681,15 @@ impl Tables {
         })?;
 
         let build_pos = parse_table(m, "chipa", "bupos.obj", |_, r| Ok((r.int(1)?, r.int(2)?)))?;
-        let statuses = parse_table(m, "obj", "buildsta.obj", |_, r| r.text(0))?;
+        let statuses = parse_table(m, "obj", "buildsta.obj", |_, r| {
+            Ok((r.text(0)?, r.int(1)?, r.int(4)?, r.int(5)?))
+        })?;
+        let &(_, _, base, step) = statuses
+            .iter()
+            .find(|row| row.1 == 1)
+            .ok_or_else(|| io::Error::other("missing alarm status"))?;
+        let alarm_difficulty = (base, step);
+        let statuses = statuses.into_iter().map(|row| row.0).collect();
 
         let stats = parse_table(m, "obj", "status.obj", |i, r| {
             let mut cost = [0; 6];
@@ -756,6 +769,7 @@ impl Tables {
 
         let rivals = parse_table(m, "obj", "ranking.obj", |_, r| {
             Ok(RivalDef {
+                difficulty: r.int(15)?,
                 id: r.int(0)? as i16,
                 name: r.text(2)?,
                 targets: r.ints(3)?,
@@ -767,7 +781,18 @@ impl Tables {
         })?;
 
         let mut rooms = parse_table(m, "obj", "room.obj", |_, r| {
+            let size = |col| -> Result<u8> {
+                let key = r.text(col)?;
+                Ok(["小", "中", "大", "細", "低細", "車上小", "車上大"]
+                    .iter()
+                    .position(|&name| name == key)
+                    .unwrap_or(1) as u8)
+            };
             Ok(RoomDef {
+                motion_sizes: [
+                    size(10)?,
+                    if r.int(25)? > 0 { size(26)? } else { size(10)? },
+                ],
                 id: r.int(0)?,
                 build_id: r.int(1)?,
                 floor: r.int(2)?,
@@ -792,7 +817,8 @@ impl Tables {
                 name: r.text(1)?,
                 category_id: r.int(4)?,
                 stat_affinity: r.int(3)?,
-                diff_base: r.int(5)?,
+                motion_id: r.int(5)?,
+                diff_base: r.int(7)?,
                 points: r.int(13)?,
                 penalty: r.text(15)?,
             })
@@ -807,6 +833,7 @@ impl Tables {
         let routes = room_routes(&mut rooms, rows, &mut floor_corridors);
         let treasures = parse_table(m, "obj", "treasure.obj", |_, r| {
             Ok(TreasureDef {
+                growth_points: r.int(6)?,
                 id: r.int(0)?,
                 name: r.text(1)?,
                 rank: r.int(2)?,
@@ -867,6 +894,7 @@ impl Tables {
             buildings,
             build_pos,
             statuses,
+            alarm_difficulty,
             stats,
             preparations,
             cards,

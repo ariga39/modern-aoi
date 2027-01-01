@@ -950,6 +950,7 @@ mod tests {
         });
         for id in 1..=101 {
             t.treasures.push(TreasureDef {
+                growth_points: 1,
                 id,
                 name: format!("Item {id}"),
                 rank: 2,
