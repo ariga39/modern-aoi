@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod campaign;
 mod corpus;
 mod extras;
 mod flow;
@@ -185,13 +186,14 @@ impl TitleAdapter for Data {
                 Some("Prologue" | "Start" | "Title" | "Quit" | "Replay")
             )
         {
+            campaign::CampaignState::read(state)?;
             Ok(())
         } else {
             Err("invalid screen".into())
         }
     }
     fn blueprint(&self, id: &str) -> Result<ScreenBlueprint> {
-        screens::blueprint(id)
+        screens::blueprint(id, &self.media)
     }
     fn project(
         &self,

@@ -22,6 +22,10 @@ Choose graphics, game text and interface language in settings. Keep your `modern
 
 When original saves are detected, choose **Import Original Saves** in **F1** settings. Import merges read history and unlocks, applies supported game options and keeps existing slots unless you select overwrite. Only supported checkpoints are copied to `modern-aoi/saves/`. Original saves stay unchanged. There is no export back.
 
+### Maken preview
+
+The office opens after the first day event. Open Status to view materials and quests. The story unlocks training, smithing and item creation. No separate shop has been confirmed. You can save in the office or at the dungeon entrance. Play stops before the tactical map.
+
 ## Compatibility
 
 | Title | Renderer | Launch | Playtested | Notes |

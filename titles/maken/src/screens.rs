@@ -94,13 +94,71 @@ fn list(target: &str) -> NodeKind {
         z: 1,
     }
 }
+pub const OFFICE: [&str; 9] = [
+    "Training",
+    "Smith",
+    "Items",
+    "Rest",
+    "Map",
+    "Party",
+    "Learn",
+    "Equipment",
+    "Skills",
+];
 pub const EXTRA: [&str; 4] = ["ExtraCG", "ExtraEvnt", "ExtraSound", "ExtraUnit"];
 pub const TABS: [&str; 4] = ["OptionWnd", "OptionText", "OptionSound", "OptionKey"];
 
-pub fn blueprint(id: &str) -> Result<ScreenBlueprint> {
+pub fn blueprint(id: &str, catalog: &super::media::Catalog) -> Result<ScreenBlueprint> {
     let mut roles = ScreenRoles::default();
     let mut nodes = vec![];
     match id {
+        "Office" | "Dungeon" => {
+            nodes.push(NodeKind::TimelineTrack {
+                id: "backdrop".into(),
+                track_key: "backdrop".into(),
+                placement: PlacementRule::AgfOrigin,
+                z: -1,
+            });
+            nodes.push(sprite("ofc_a00"));
+            nodes.push(text("calendar", [0, 0, 1090, 80]));
+            if id == "Office" {
+                for (j, target) in OFFICE.iter().enumerate() {
+                    let file = if j < 5 {
+                        format!("ofc_c0{j}")
+                    } else {
+                        format!("ofc_d0{}", j - 5)
+                    };
+                    nodes.push(button(&file, target, 3));
+                }
+                nodes.push(button("ofc_e03", "open:log", 2));
+            }
+            for (j, target) in ["open:save", "open:load", "open:option"].iter().enumerate() {
+                nodes.push(button(&format!("ofc_e0{j}"), target, 2));
+            }
+        }
+        "Map" => {
+            nodes.push(sprite("adv_a00"));
+            for n in 1..=12 {
+                let file = format!("adv_c{n:02}");
+                let target = format!("enter:{n}");
+                let Some(source) = catalog.sprite(&file) else {
+                    continue;
+                };
+                nodes.push(
+                    SpriteBtn::new(&file, source, &target)
+                        .visible_when(&target)
+                        .crop(CropMode::VerticalStates(3))
+                        .node(1),
+                );
+            }
+            nodes.push(button("adv_b00", "back", 2));
+        }
+        n if OFFICE.contains(&n) || matches!(n, "Quests" | "Carryover") => {
+            nodes.extend([sprite("log_a00"), list("manage")]);
+            if n != "Carryover" {
+                nodes.push(button("log_a01", "back", 2));
+            }
+        }
         "Logo" => nodes.push(
             SpriteBtn::new("logo", media("logo", "logoani.agf"), "logo:skip")
                 .pos(430, 240)

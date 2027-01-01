@@ -272,42 +272,37 @@ impl VmHost for super::Data {
                 }
             }
             0x87 => state["office_bg"] = json!(image(&v.string(&a[0]))),
-            0x9f => {
-                let key = v.string(&a[0]);
-                let amount = v.number(&a[1])?;
-                let Some([Cell::Int(id), _, _, _, _, _, Cell::Int(limit), ..]) =
-                    self.tables.get("material.obj").and_then(|table| {
-                        table
-                            .rows()
-                            .find(|r| matches!(r.get(1),Some(Cell::Text(s)) if s==&key))
-                    })
-                else {
-                    return Err(VmError::Invalid("unknown material".into()));
-                };
-                let record = &mut state["materials"][id.to_string()];
-                record["count"] = json!(
-                    record["count"]
-                        .as_i64()
-                        .unwrap_or(0)
-                        .saturating_add(i64::from(amount))
-                        .clamp(0, i64::from(*limit).max(0))
-                );
-                if amount > 0 {
-                    record["received"] = json!(
-                        record["received"]
-                            .as_i64()
-                            .unwrap_or(0)
-                            .saturating_add(i64::from(amount))
-                            .min(i64::from(i32::MAX))
-                    );
+            0x83
+            | 0x86
+            | 0x8a..=0x8d
+            | 0x94..=0x96
+            | 0x9e..=0x9f
+            | 0xa8..=0xaa
+            | 0xb2..=0xb4
+            | 0xc6
+            | 0xd0
+            | 0xe4
+            | 0xe5 => self.campaign_command(h.byte, i, vm, state)?,
+            0x84 => self.save_carryover(vm, state)?,
+            0x85 => {
+                let options = [
+                    num!(1, 1),
+                    num!(2, 1),
+                    num!(3, 1),
+                    num!(4, 1),
+                    num!(5, 1),
+                    num!(6, 1),
+                    1,
+                ];
+                let percent = num!(0, 0);
+                self.restore_carryover(vm, state, percent, options)?;
+            }
+            0x88 => {
+                if state["carryover"].is_object() {
+                    state["selection"] = json!([1, 1, 1, 1, 1, 1, 1]);
+                    return Ok(Some(Boundary::Custom("Carryover".into())));
                 }
             }
-            0xc6 => state["quest_dirty"] = json!(true),
-            0x8b => {
-                let key = v.string(&a[0]);
-                state["weapon_levels"][key] = json!(v.number(&a[1])?);
-            }
-            0x88 if state["carryover"].is_null() => {}
             _ => return Err(VmError::Invalid(format!("unsupported command {}", h.name))),
         }
         Ok(None)
