@@ -1,5 +1,6 @@
 use crate::{
     media,
+    movie::MovieSession,
     profile_stats::Profiler,
     registry::{self, Reader},
 };
@@ -17,6 +18,8 @@ use serde_json::json;
 use std::{collections::HashMap, fs, path::Path, time::Instant};
 
 struct Runtime {
+    game_root: std::path::PathBuf,
+    movie: Option<MovieSession>,
     thumbnails: crate::thumbnails::Queue,
     session: GameSession,
     hd: Option<Overrides>,
@@ -56,6 +59,7 @@ impl Runtime {
         let start = Instant::now();
         let policy = StreamerPolicy {
             root: game.into(),
+            active: on,
             ..Default::default()
         };
         let mut session = GameSession::new(
@@ -64,7 +68,6 @@ impl Runtime {
             policy,
             translations,
         )?;
-        session.set_streamer(on);
         profiler.stats.session_new_ms = profiler.boot("session_new", start);
         let thumbnails = crate::thumbnails::Queue::new(read.clone())?;
         profiler.stats.boot_total_ms = profiler.boot("boot_total", boot);
@@ -72,11 +75,13 @@ impl Runtime {
             thumbnails,
             profiler,
             audio_cache: HashMap::new(),
+            game_root: game.canonicalize()?,
+            movie: None,
+            audio: session.take_initial_audio(),
             session,
             hd,
             read,
             cache: HashMap::new(),
-            audio: vec![],
         })
     }
     fn dispatch(&mut self, a: SemanticAction) -> GString {
@@ -94,6 +99,7 @@ impl Runtime {
         response
     }
     fn clear_caches(&mut self) {
+        self.movie = None;
         self.cache.clear();
         self.audio_cache.clear();
         self.thumbnails.clear();
@@ -139,6 +145,59 @@ impl AoiBridge {
             rt.clear_caches();
         }
     }
+    #[func]
+    fn movie_close(&mut self) {
+        if let Some(rt) = &mut self.runtime {
+            rt.movie = None;
+        }
+    }
+
+    #[func]
+    fn movie_open(&mut self, file: GString, request_id: i64) -> VarDictionary {
+        self.movie_close();
+        let result = (|| -> Result<_> {
+            let rt = self.runtime.as_mut().ok_or("runtime unavailable")?;
+            let name = file.to_string();
+            if rt.session.policy().resolve_audio("movie", &name) == AudioPolicy::Suppress {
+                return Err("movie blocked by policy".into());
+            }
+            let movie = MovieSession::open(&rt.game_root, &name, request_id)?;
+            let format = movie.format;
+            rt.movie = Some(movie);
+            Ok(format)
+        })();
+        let error = result
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let format = result.unwrap_or_default();
+        vdict! {"ok"=>error.is_empty(),"error"=>error.as_str(),"width"=>format.width,"height"=>format.height,
+        "sample_rate"=>format.sample_rate,"request_id"=>request_id}
+    }
+
+    #[func]
+    fn movie_poll(&mut self, elapsed_sec: f64) -> VarDictionary {
+        let movie = self.runtime.as_mut().and_then(|rt| rt.movie.as_mut());
+        let (id, format) = movie.as_ref().map(|m| (m.id, m.format)).unwrap_or_default();
+        let result: Result<_> = movie
+            .ok_or_else(|| Box::<dyn std::error::Error>::from("movie closed"))
+            .and_then(|m| m.poll(elapsed_sec));
+        let error = result
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let out = result.unwrap_or_default();
+        let pcm: PackedVector2Array = out
+            .pcm
+            .into_iter()
+            .map(|[x, y]| Vector2::new(x, y))
+            .collect();
+        vdict! {"request_id"=>id,"error"=>error.as_str(),"width"=>format.width,"height"=>format.height,
+        "has_frame"=>!out.frame.is_empty(),"frame"=>&PackedByteArray::from(out.frame.as_slice()),"pcm"=>&pcm,"eof"=>out.eof}
+    }
+
     #[func]
     fn profiler_json(&self) -> GString {
         self.runtime.as_ref().map_or_else(

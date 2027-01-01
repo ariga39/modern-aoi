@@ -34,11 +34,11 @@ func move_to(at: Vector2) -> void:
 	motion.position = at
 	root.push_input(motion, true)
 
-func click(at: Vector2) -> void:
+func click(at: Vector2, button: MouseButton = MOUSE_BUTTON_LEFT) -> void:
 	move_to(at)
 	for down: bool in [true, false]:
 		var event: InputEventMouseButton = InputEventMouseButton.new()
-		event.button_index = MOUSE_BUTTON_LEFT
+		event.button_index = button
 		event.position = at
 		event.pressed = down
 		root.push_input(event, true)
@@ -159,15 +159,51 @@ func test_choices() -> void:
 func test_media() -> void:
 	tap(KEY_F)
 	var first: int = BlueprintData.integer(values()["media_request_id"])
-	tap(KEY_M)
+	await process_frame
+	await process_frame
+	check(shell.movie.first_frame_shown and shell.movie.player.playing, "movie frame and PCM")
+	if shell.movie.picture.texture != null:
+		check(shell.movie.picture.texture.get_image().get_pixel(0, 0) == Color.RED, "decoded red frame")
+	else:
+		check(false, "missing movie texture")
+	await RenderingServer.frame_post_draw
+	var rendered: Image = root.get_texture().get_image()
+	check(rendered.get_pixelv(rendered.get_size() / 2) == Color.RED, "movie above page layers")
+	var burst: PackedVector2Array = PackedVector2Array()
+	var resized: int = burst.resize(32000)
+	check(resized == OK, "audio burst allocation")
+	shell.movie._feed_audio(burst)
+	check(shell.movie._pending_pcm.size() == 16000 and shell.movie.last_error.is_empty(), "bounded audio backlog")
+	await process_frame
+	check(shell.movie.player.playing and shell.movie.active_request_id == first, "full audio buffer keeps playing")
+	click(Vector2(160, 190))
+	check(shell.movie._pending_pcm.is_empty(), "skip discards queued samples")
+	check(loader.last_event["target"] == "movie:skip" and loader.last_event["value"] == first, "click skip ID")
 	var second: int = BlueprintData.integer(values()["media_request_id"])
-	check(second > first, "consecutive requests")
+	check(second > first and shell.movie.active_request_id == second, "consecutive requests")
 	var before: String = shell.bridge.observe_json()
-	# A delayed player callback carries the old request ID, with a fresh UI revision.
 	loader.send("movie:complete", first)
 	check(before == shell.bridge.observe_json(), "stale completion")
-	loader.send("movie:complete", second)
-	check(values()["caption"] == "Credits", "current completion")
+	for i: int in 24:
+		if shell.movie.active_request_id < 0:
+			break
+		await process_frame
+	check(loader.last_event["target"] == "movie:complete" and loader.last_event["value"] == second, "natural completion ID")
+	check(values()["caption"] == "Credits" and shell.movie.last_error.is_empty(), "natural completion")
+	check(not shell.movie.player.playing and shell.movie.picture.texture == null, "movie resources released")
+	advance()
+	tap(KEY_F)
+	tap(KEY_Z)
+	tap(KEY_X)
+	check(values()["caption"] == "Credits" and loader.last_event["target"] == "movie:skip", "confirm and cancel skip")
+	advance()
+	tap(KEY_F)
+	click(Vector2(160, 190), MOUSE_BUTTON_RIGHT)
+	check(loader.last_event["target"] == "movie:skip", "right click skips the first request")
+	tap(KEY_F9)
+	check(not shell.movie.player.playing and shell.movie.picture.texture == null, "policy change stops playback")
+	await process_frame
+	check(values()["caption"] == "Credits", "policy change releases movie boundary")
 
 func run() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
@@ -177,7 +213,16 @@ func run() -> void:
 		await test_signal()
 		await test_events()
 		test_choices()
-		test_media()
+		await test_media()
+	elif args[1] == "broken":
+		advance()
+		tap(KEY_F)
+		for i: int in 2:
+			var request: int = shell.movie.active_request_id
+			check(request >= 0 and not shell.movie.last_error.is_empty(), "invalid movie error")
+			await process_frame
+			check(loader.last_event["target"] == "movie:complete" and loader.last_event["value"] == request, "error completion")
+		check(values()["caption"] == "Credits" and not shell.movie.visible, "broken movies released")
 	else:
 		check(values()["caption"] == "Far" and values()["global"] == 1 and values()["visits"] == 2, "cold Orbit slot zero")
 		advance()
@@ -195,5 +240,5 @@ func run() -> void:
 	shell.free()
 	await process_frame
 	if not failed:
-		print("ORBIT SHELL SAVED" if args[1] == "save" else "ORBIT SHELL PASS")
+		print({"save":"ORBIT SHELL SAVED", "reload":"ORBIT SHELL PASS", "broken":"ORBIT MEDIA ERRORS PASS"}[args[1]])
 	quit(1 if failed else 0)

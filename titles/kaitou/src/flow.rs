@@ -297,7 +297,7 @@ pub fn project_session(
             lists.insert("title_tiles".into(), tiles);
         }
         Screen::Logo => {
-            values.insert("logo_frame".into(), (st.logo_ticks / 3).min(22).into());
+            values.insert("logo_frame".into(), (st.logo_ticks / 3).min(23).into());
         }
         Screen::KeyConfig => {
             values.insert("keyconfig_listening".into(), json!(st.ui.key_row));
@@ -648,6 +648,60 @@ pub fn project_session(
     proj
 }
 
+fn sound(channel: &str, cue: impl ToString) -> AudioCmd {
+    AudioCmd {
+        source: None,
+        channel: channel.into(),
+        cue: cue.to_string(),
+    }
+}
+
+fn logo_sound() -> AudioCmd {
+    AudioCmd {
+        source: Some("logo".into()),
+        ..sound("se", "logo.wav")
+    }
+}
+
+fn screen_bgm(screen: &Screen) -> Option<i32> {
+    match screen {
+        Screen::Title => Some(2),
+        Screen::ExtraMain | Screen::ExtraHint => Some(14),
+        Screen::ExtraCg | Screen::ExtraEvnt => Some(11),
+        _ => None,
+    }
+}
+
+// Transient windows inherit their parent's music. The VM owns script and sound-room playback.
+fn active_bgm(st: &KaitouState, p: &Progress) -> Option<i32> {
+    for screen in std::iter::once(&st.screen).chain(st.nav_stack.iter().rev()) {
+        match screen {
+            Screen::OptionWnd
+            | Screen::KeyConfig
+            | Screen::SaveLoadWnd
+            | Screen::TreasureList
+            | Screen::ComboList => continue,
+            Screen::ExtraSound => return p.vm.bgm,
+            _ => return screen_bgm(screen),
+        }
+    }
+    None
+}
+
+pub fn initial_audio(p: &Progress) -> Vec<AudioCmd> {
+    let Ok(st) = KaitouState::from_value(&p.title_state) else {
+        return vec![];
+    };
+    if st.screen == Screen::Logo {
+        return vec![logo_sound()];
+    }
+    active_bgm(&st, p)
+        .or(p.vm.bgm)
+        .map(|id| sound("bgm", id))
+        .into_iter()
+        .collect()
+}
+
 pub fn apply_session(
     data: &Data,
     p: &mut Progress,
@@ -656,6 +710,8 @@ pub fn apply_session(
     a: &SemanticAction,
 ) -> Result<Option<Vec<AudioCmd>>> {
     let mut st = KaitouState::from_value(&p.title_state)?;
+    let mut active = active_bgm(&st, p);
+    let was_logo = st.screen == Screen::Logo;
     st.feedback.clear();
     let mut audio = Vec::new();
 
@@ -712,7 +768,7 @@ pub fn apply_session(
 
         "tick" => {
             let n = a.value.as_u64().unwrap_or(0) as u32;
-            let n = if matches!(st.screen, Screen::Logo | Screen::InfiltrationWnd) {
+            let n = if st.screen == Screen::InfiltrationWnd {
                 let options: TitleSettings = extension(&profile.settings.title_settings)?;
                 let mult = 1 + u32::from(options.game_speed.min(2)) + u32::from(options.act_fast);
                 n.saturating_mul(mult)
@@ -725,7 +781,7 @@ pub fn apply_session(
                 audio = script_flow::tick(data, &mut st, p, profile, n)?;
             } else if st.screen == Screen::Logo {
                 st.logo_ticks = st.logo_ticks.saturating_add(n);
-                if st.logo_ticks >= 23 * 3 {
+                if st.logo_ticks >= 90 {
                     st.reset_nav(Screen::Title);
                 }
             }
@@ -741,6 +797,7 @@ pub fn apply_session(
         "open:logo" => {
             st.reset_nav(Screen::Logo);
             st.logo_ticks = 0;
+            audio.extend([sound("stop-bgm", ""), logo_sound()]);
         }
         "route:prologue" | "route:new_game" => {
             let route = if a.target == "route:prologue" {
@@ -888,6 +945,10 @@ pub fn apply_session(
                     Boundary::Custom(name) if name == "OfficeWnd" => Screen::OfficeWnd,
                     _ => Screen::MessageWnd,
                 });
+                audio.push(
+                    p.vm.bgm
+                        .map_or_else(|| sound("stop-bgm", ""), |id| sound("bgm", id)),
+                );
                 st.feedback = format!("loaded:{slot}");
             }
         }
@@ -960,6 +1021,24 @@ pub fn apply_session(
         }
     }
 
+    if was_logo && st.screen == Screen::Title {
+        audio.push(sound("stop-se", ""));
+    }
+    for cmd in &audio {
+        match cmd.channel.as_str() {
+            "bgm" => active = cmd.cue.parse().ok(),
+            "stop-bgm" => active = None,
+            _ => {}
+        }
+    }
+    if st.screen == Screen::ExtraSound {
+        p.vm.bgm = active;
+    }
+    if let Some(id) = screen_bgm(&st.screen)
+        && active != Some(id)
+    {
+        audio.push(sound("bgm", id));
+    }
     p.title_state = st.to_value()?;
     Ok(Some(audio))
 }
@@ -1210,7 +1289,7 @@ mod tests {
         apply_option(&mut r.profile.settings, "opt:gamespd:2").unwrap();
         apply_option(&mut r.profile.settings, "opt:act:fast").unwrap();
         r.send("tick", json!(3), None).unwrap();
-        assert_eq!(r.view().values["logo_frame"], 4);
+        assert_eq!(r.view().values["logo_frame"], 1);
         let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
         st.screen = Screen::InfiltrationWnd;
         st.ui.cutin = Some("sample".into());
@@ -1674,6 +1753,7 @@ mod tests {
                 target: target.into(),
                 ..Default::default()
             };
+            assert!(session.dispatch(click("logo:skip")).diag.accepted);
             if slot == 4 {
                 let diag = session.dispatch(click("route:new_game")).diag;
                 assert!(diag.accepted, "{}", diag.reason);
@@ -1715,6 +1795,50 @@ mod tests {
     }
 
     #[test]
+    fn boot_and_screen_music() {
+        let mut r = Run::new(Screen::Logo);
+        let p = Progress::default();
+        assert_eq!(KaitouState::default().screen, Screen::Logo);
+        assert_eq!(
+            json!(initial_audio(&p)),
+            json!([{"source":"logo","channel":"se","cue":"logo.wav"}])
+        );
+        let title = json!([{"channel":"stop-se","cue":""},{"channel":"bgm","cue":"2"}]);
+        assert!(r.dispatch("tick", json!(89), None).unwrap().is_empty());
+        assert_eq!(json!(r.dispatch("tick", json!(1), None).unwrap()), title);
+        let mut send = |target| json!(r.dispatch(target, Value::Null, None).unwrap());
+        assert_eq!(
+            send("open:logo"),
+            json!([{"channel":"stop-bgm","cue":""},{"source":"logo","channel":"se","cue":"logo.wav"}])
+        );
+        assert_eq!(send("logo:skip"), title);
+        for action in ["title:hover:2", "open:option", "opt:tab_other", "back"] {
+            assert_eq!(send(action), json!([]));
+        }
+        r.profile.global.unlocked.insert("extra".into());
+        for (target, cue) in [
+            ("open:extra", "14"),
+            ("extra:hint", ""),
+            ("extra:back", ""),
+            ("extra:cg", "11"),
+            ("extra:back", "14"),
+            ("extra:evnt", "11"),
+            ("extra:back", "14"),
+            ("extra:sound", ""),
+            ("extra:bgm:stop", "stop"),
+            ("extra:back", "14"),
+            ("extra:back", "2"),
+        ] {
+            let result = r.dispatch(target, Value::Null, None).unwrap();
+            match cue {
+                "" => assert!(result.is_empty()),
+                "stop" => assert_eq!(result[0].channel, "stop-bgm"),
+                _ => assert_eq!(json!(result), json!([{"channel":"bgm","cue":cue}])),
+            }
+        }
+    }
+
+    #[test]
     fn office_events_survive_cold_load_and_picks_apply_once() {
         let mut r = office_events();
         for action in [
@@ -1727,14 +1851,20 @@ mod tests {
             "slot:commit",
             "modal:confirm",
         ] {
+            if action == "office:save" {
+                r.p.vm.bgm = Some(8);
+            }
             r.click(action);
         }
         let boxes = r.p.vm.boxes.clone();
         r.profile = Profile::open(r._dir.path()).unwrap();
         r.p = Run::new(Screen::Title).p;
-        for action in ["open:load", "slot:select:0", "slot:commit"] {
-            r.click(action);
-        }
+        r.click("open:load");
+        r.click("slot:select:0");
+        assert_eq!(
+            json!(r.dispatch("slot:commit", Value::Null, None).unwrap()),
+            json!([{"channel":"bgm","cue":"8"}])
+        );
         assert_eq!(r.p.vm.boxes, boxes);
         assert_eq!(r.p.vm.vars.get((4, 110)), 1);
         r.click("office:gather");
@@ -2154,6 +2284,7 @@ mod tests {
             result.view.projection
         };
         for target in [
+            "logo:skip",
             "open:load",
             "slot:select:1",
             "slot:commit",

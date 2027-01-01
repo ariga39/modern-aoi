@@ -182,6 +182,22 @@ impl VmHost for TestScriptTitle {
     }
 }
 impl TitleAdapter for TestScriptTitle {
+    fn initial_audio(&self, p: &Progress, _: &Profile, _: &StreamerPolicy) -> Vec<AudioCmd> {
+        p.vm.bgm.map_or_else(Vec::new, |id| {
+            vec![
+                AudioCmd {
+                    source: None,
+                    channel: "bgm".into(),
+                    cue: id.to_string(),
+                },
+                AudioCmd {
+                    source: Some("chime".into()),
+                    channel: "se".into(),
+                    cue: "tone.wav".into(),
+                },
+            ]
+        })
+    }
     fn program(&self) -> &Program {
         &self.0
     }
@@ -383,6 +399,17 @@ impl TitleAdapter for TestScriptTitle {
             ("global".into(), json!(profile.global.vars.get(&(66 << 16)))),
             ("read".into(), json!(profile.global.read)),
             ("visits".into(), json!(d.visits)),
+            (
+                "movie_active".into(),
+                json!(matches!(p.boundary, Boundary::Movie(_))),
+            ),
+            (
+                "movie_file".into(),
+                json!(match &p.boundary {
+                    Boundary::Movie(file) => file.as_str(),
+                    _ => "",
+                }),
+            ),
             ("media_request_id".into(), json!(p.media_request_id)),
         ]
         .into();

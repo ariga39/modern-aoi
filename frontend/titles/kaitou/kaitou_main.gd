@@ -15,6 +15,13 @@ func _init() -> void:
 	option_actions = ["office:option", "open:option"]
 	active_tick_screens = ["Logo", "InfiltrationWnd"]
 
+func _sync_page() -> void:
+	super._sync_page()
+	# The advance hit mask shares the message backing. Draw the backing only once.
+	var advance: AoiSpriteButton = loader.find_child("msg_advance", true, false) as AoiSpriteButton
+	if advance != null:
+		advance.self_modulate.a = 0.0
+
 func _ready() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	var error: String = boot_shell(

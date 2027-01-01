@@ -102,6 +102,7 @@ pub enum ModalState {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OfficeState {
+    pub hovered: Option<i32>,
     pub selected: Option<i32>,
     pub growth_stat: usize,
     pub card: Option<String>,
@@ -262,7 +263,7 @@ impl Default for KaitouState {
         Self {
             schema_version: default_schema_version(),
             script_owner: ScriptOwner::None,
-            screen: Screen::Title,
+            screen: Screen::Logo,
             ui: ScreenState::default(),
             office: OfficeState::default(),
             nav_stack: Vec::new(),
@@ -328,6 +329,7 @@ impl KaitouState {
         {
             self.office.selected = None;
         }
+        self.office.hovered = None;
         self.office.detail = None;
         self.office.deck_before = None;
         self.office.growth_before = None;
