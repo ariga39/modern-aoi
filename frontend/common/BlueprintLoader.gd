@@ -109,17 +109,15 @@ func render(snapshot: Dictionary) -> void:
 				else:
 					n.queue_free()
 		blueprint = JSON.parse_string(bridge.blueprint_json(str(view["screen_id"])))
-		dim_z = RenderingServer.CANVAS_ITEM_Z_MIN
-		for spec: Dictionary in blueprint["nodes"]:
-			if spec["kind"] == "ModalDim":
-				dim_z = maxi(dim_z, BlueprintData.integer(spec["z"]))
 		var canvas: Array = blueprint["canvas"]
 		size = Vector2(BlueprintData.number(canvas[0]), BlueprintData.number(canvas[1]))
 	if view["modal"] != null:
 		for node: Node in find_children("*", "Control", true, false):
 			if node is AoiRangeSlider:
 				(node as AoiRangeSlider).cancel()
-	reconcile(self, BlueprintData.array(blueprint["nodes"]), "")
+	var nodes: Array = blueprint["nodes"]
+	dim_z = _active_dim_z(nodes, 0)
+	reconcile(self, nodes, "")
 	var roles: Dictionary = BlueprintData.dict(blueprint.get("roles", {}))
 	var values: Dictionary = view["values"]
 	for node_id: String in BlueprintData.array(roles.get("alpha_nodes", [])):
@@ -165,13 +163,51 @@ func create(kind: String) -> Control:
 		"DigitStrip": return AoiDigitStrip.new()
 		"NineSlicePopup": return AoiNineSlicePopup.new()
 		"ModalDim", "StreamerPlaceholder": return ColorRect.new()
-		"Repeated", "Variant":
+		"Repeated", "Variant", "Layer", "Group", "Container":
 			var group: Control = Control.new()
 			group.mouse_filter = MOUSE_FILTER_IGNORE
 			group.size = size
 			return group
 	push_error("Unknown blueprint primitive " + kind)
 	return null
+
+func _visible(spec: Dictionary) -> bool:
+	return spec.get("visible_when") == null or BlueprintData.flag(BlueprintData.dict(view["values"]).get(spec["visible_when"], false))
+
+func _variant_children(spec: Dictionary) -> Array:
+	var choices: Dictionary = spec["variants"]
+	var key: String = spec["state_key"]
+	var fallback: String = ""
+	if key == "modal_kind":
+		fallback = str(view["modal"]) if view["modal"] != null else "none"
+	var state: String = str(BlueprintData.dict(view["variants"]).get(key, fallback))
+	return BlueprintData.array(choices.get(state, []))
+
+func _active_dim_z(nodes: Array, base_z: int) -> int:
+	var highest: int = RenderingServer.CANVAS_ITEM_Z_MIN
+	for spec: Dictionary in nodes:
+		if not _visible(spec):
+			continue
+		var z: int = base_z + BlueprintData.integer(spec.get("z", 0))
+		var children: Array
+		match spec["kind"]:
+			"ModalDim":
+				highest = maxi(highest, z)
+				continue
+			"Variant":
+				children = _variant_children(spec)
+			"Repeated", "ScrollList":
+				if BlueprintData.array(BlueprintData.dict(view["lists"])[spec["list_key"]]).is_empty():
+					continue
+				children = spec["item_template"]
+			"NineSlicePopup":
+				children = spec["buttons"]
+			"Layer", "Group", "Container":
+				children = spec["children"]
+			_:
+				continue
+		highest = maxi(highest, _active_dim_z(children, z))
+	return highest
 
 func behind_dim(node: Control) -> bool:
 	var z: int = 0
@@ -201,7 +237,7 @@ func reconcile(parent: Control, nodes: Array, item: String) -> void:
 		if not item.is_empty() and parent.has_meta("item_entry"):
 			node.set_meta("item_entry", parent.get_meta("item_entry"))
 		keep[id] = true
-		node.z_index = BlueprintData.integer(spec["z"])
+		node.z_index = BlueprintData.integer(spec.get("z", 0))
 		node.set_meta("policy_gen", generation)
 		node.set_meta("item_id", item)
 		if spec.has("rect"):
@@ -248,16 +284,15 @@ static func resolve_crop(crop: Variant, values: Dictionary, item_entry: Variant 
 func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> void:
 	var values: Dictionary = view["values"]
 	var lists: Dictionary = view["lists"]
-	var variants: Dictionary = view["variants"]
 	var tracks: Dictionary = view["tracks"]
 	var kind: String = spec["kind"]
 	var stamp: Dictionary = token(item)
+	node.visible = _visible(spec)
 	match kind:
 		"Sprite", "SpriteButton", "TimelineTrack":
 			if kind == "TimelineTrack" and not tracks.has(spec["track_key"]):
 				node.visible = false
 				return
-			node.visible = spec.get("visible_when") == null or BlueprintData.flag(values.get(spec["visible_when"], false))
 			var media: Dictionary = tracks[spec["track_key"]] if kind == "TimelineTrack" else spec["media_id"]
 			var item_entry: Dictionary = node.get_meta("item_entry", {})
 			if BlueprintData.flag(spec.get("use_item_media", false)):
@@ -300,8 +335,9 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 		"Repeated":
 			repeat_items(node, spec, BlueprintData.array(lists[spec["list_key"]]))
 		"Variant":
-			var choices: Dictionary = spec["variants"]
-			reconcile(node, BlueprintData.array(choices.get(variants[spec["state_key"]], [])), item)
+			reconcile(node, _variant_children(spec), item)
+		"Layer", "Group", "Container":
+			reconcile(node, BlueprintData.array(spec["children"]), item)
 		"ScrollList":
 			var scroll: AoiScrollList = node as AoiScrollList
 			scroll.populate(BlueprintData.array(lists[spec["list_key"]]), BlueprintData.integer(spec["row_height"]), request_thumbnail)
