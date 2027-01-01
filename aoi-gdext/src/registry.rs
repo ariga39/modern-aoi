@@ -62,11 +62,11 @@ pub fn detect_title(game_dir: &Path) -> Result<&'static str> {
         let Ok(mount) = game.mount(game_dir) else {
             continue;
         };
-        let corpus = game.corpus();
-        if corpus
-            .linear_script
-            .is_some_and(|file| mount.origin(corpus.scripts, file).is_none())
-            || game.load(&mount).is_err()
+        let markers = game.corpus().detection_markers;
+        if markers.is_empty()
+            || !markers
+                .iter()
+                .all(|&(archive, entry)| mount.origin(archive, entry).is_some())
         {
             continue;
         }
@@ -75,6 +75,38 @@ pub fn detect_title(game_dir: &Path) -> Result<&'static str> {
         }
     }
     detected.ok_or_else(|| "no supported title detected in game directory".into())
+}
+
+#[test]
+fn detection_uses_only_archive_indexes() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("aoi-detect-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    assert!(detect_title(&root).is_err());
+    for &(id, ref title) in TITLES {
+        let Title::Game(game) = title else { continue };
+        // One empty entry per volume. Any attempt to parse a script would fail.
+        for &(archive, entry) in game.corpus().detection_markers {
+            assert!(detect_title(&root).is_err());
+            let mut bytes = vec![0u8; 47];
+            bytes[..4].copy_from_slice(b"VF\0\x02");
+            bytes[4] = 1;
+            bytes[6] = 23;
+            bytes[8] = 23;
+            bytes.extend(entry.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            let end = bytes.len() as u32;
+            bytes[12..16].copy_from_slice(&end.to_le_bytes());
+            bytes[26..30].copy_from_slice(&end.to_le_bytes());
+            bytes[39..43].copy_from_slice(&((end - 47) / 2).to_le_bytes());
+            fs::write(root.join(format!("{archive}.vfs")), bytes)?;
+        }
+        assert_eq!(detect_title(&root)?, id);
+        assert!(open(id, &root).is_err());
+        for &(archive, _) in game.corpus().detection_markers {
+            fs::remove_file(root.join(format!("{archive}.vfs")))?;
+        }
+    }
+    fs::remove_dir(root)?;
+    Ok(())
 }
 
 #[test]

@@ -130,11 +130,7 @@ fn is_tsv(path: &Path) -> bool {
         && path.is_file()
 }
 
-pub fn discover_assets(base_dir: &Path, cfg: &PortableConfig) -> DiscoveredAssets {
-    let hd_dir = base_dir.join(cfg.hd_path.as_deref().unwrap_or(HD));
-    let hd_available = hd_dir.join("manifest.tsv").is_file() && Overrides::open(&hd_dir).is_ok();
-    let use_hd =
-        cfg.graphics == GraphicsMode::Hd || (cfg.graphics == GraphicsMode::Auto && hd_available);
+pub fn available_translations(base_dir: &Path) -> Vec<TranslationFile> {
     let dir = base_dir.join("modern-aoi/translations");
     let mut available_translations: Vec<_> = fs::read_dir(&dir)
         .into_iter()
@@ -152,6 +148,16 @@ pub fn discover_assets(base_dir: &Path, cfg: &PortableConfig) -> DiscoveredAsset
         })
         .collect();
     available_translations.sort_by(|a, b| a.file.cmp(&b.file));
+    available_translations
+}
+
+pub fn discover_assets(base_dir: &Path, cfg: &PortableConfig) -> DiscoveredAssets {
+    let hd_dir = base_dir.join(cfg.hd_path.as_deref().unwrap_or(HD));
+    let hd_available = hd_dir.join("manifest.tsv").is_file() && Overrides::open(&hd_dir).is_ok();
+    let use_hd =
+        cfg.graphics == GraphicsMode::Hd || (cfg.graphics == GraphicsMode::Auto && hd_available);
+    let dir = base_dir.join("modern-aoi/translations");
+    let available_translations = available_translations(base_dir);
     let active_tsv_path = cfg.translation.as_ref().and_then(|file| {
         [dir.join(file), base_dir.join(file)]
             .into_iter()
