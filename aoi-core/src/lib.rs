@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod adapter;
 pub mod blueprint;
+pub mod portable;
 pub mod profile;
 pub mod script_rt;
 pub mod session;

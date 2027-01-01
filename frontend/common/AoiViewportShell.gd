@@ -5,6 +5,10 @@ const MovieOverlay = preload("res://common/AoiMovieOverlay.gd")
 const DebugOverlay = preload("res://common/AoiDebugOverlay.gd")
 const SKIP_INTERVAL: float = 1.0 / 25.0
 
+var active_ui_lang: String = ""
+var portable_base_dir: String = ""
+var portable_config: Dictionary = {}
+var discovered_assets: Dictionary = {}
 var title_id: String = ""
 var default_keys: Array[Key] = []
 var key_actions: Array[String] = []
@@ -29,6 +33,34 @@ var _fullscreen: Variant = null
 var _dialogue: AoiTextBox
 var _line_id: Variant
 var _history_len: Variant
+
+func apply_ui_lang(configured: Variant) -> String:
+	if configured in ["zh", "ja", "en"]:
+		active_ui_lang = str(configured)
+	else:
+		var locale: String = OS.get_locale().to_lower()
+		active_ui_lang = "zh" if locale.begins_with("zh") else "ja" if locale.begins_with("ja") else "en"
+	TranslationServer.set_locale(active_ui_lang)
+	return active_ui_lang
+
+func boot_portable(base_dir: String) -> String:
+	var setup: Dictionary = JSON.parse_string(AoiBridge.new().load_portable_setup_json(base_dir))
+	if not setup["ok"]:
+		return setup["error"]
+	title_id = setup["detected_title"]
+	portable_base_dir = base_dir
+	portable_config = setup["config"]
+	discovered_assets = setup
+	var _language: String = apply_ui_lang(portable_config.get("ui_lang"))
+	var tsv: String = setup["active_tsv_path"] if setup["active_tsv_path"] != null else ""
+	var hd: String = setup["active_hd_dir"] if setup["active_hd_dir"] != null else ""
+	return boot_shell(base_dir, str(setup["save_dir"]), tsv, hd, BlueprintData.flag(portable_config["streamer"]))
+
+func apply_hd_pack(path: String) -> String:
+	return loader.apply_update(bridge.set_hd_pack(path))
+
+func apply_translations(path: String) -> String:
+	return loader.apply_update(bridge.set_translations(path))
 
 func boot_shell(game_dir: String, profile_dir: String, tsv_path: String, hd_dir: String, streamer: bool) -> String:
 	mouse_filter = MOUSE_FILTER_IGNORE

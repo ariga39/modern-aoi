@@ -83,6 +83,8 @@ pub enum AudioFormat {
 }
 
 pub struct Corpus {
+    /// Archive entries identifying this title without reading their contents.
+    pub detection_markers: &'static [(&'static str, &'static str)],
     pub table_suffix: &'static str,
     pub motion_suffix: &'static str,
     pub playlist_suffix: &'static str,

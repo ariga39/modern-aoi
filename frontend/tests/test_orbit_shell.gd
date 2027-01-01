@@ -205,9 +205,86 @@ func test_media() -> void:
 	await process_frame
 	check(values()["caption"] == "Credits", "policy change releases movie boundary")
 
+func panel_width() -> int:
+	return (loader.get_node("panel_bg") as AoiSprite).texture.get_width()
+
+func test_portable() -> void:
+	var api: AoiBridge = AoiBridge.new()
+	var previous_locale: String = TranslationServer.get_locale()
+	var system_lang: String = OS.get_locale().left(2).to_lower()
+	if system_lang not in ["zh", "ja"]:
+		system_lang = "en"
+	var explicit: String = "ja" if system_lang != "ja" else "zh"
+	var config: Dictionary = {"title":"orbit", "ui_lang":explicit}
+	var saved: Dictionary = JSON.parse_string(api.save_portable_config_json(tmp, JSON.stringify(config)))
+	check(saved["ok"], "save portable configuration")
+	var rejected: Dictionary = JSON.parse_string(api.save_portable_config_json(tmp, JSON.stringify({"schema_version":2})))
+	check(not rejected["ok"], "reject future config before replacing file")
+	shell = Shell.new()
+	root.add_child(shell)
+	var error: String = shell.boot_portable(tmp)
+	check(error.is_empty(), error)
+	if not error.is_empty():
+		shell.free()
+		return
+	loader = shell.loader
+	check(shell.active_ui_lang == explicit and TranslationServer.get_locale() == explicit, "configured UI language")
+	var hd: String = shell.discovered_assets["hd_dir"]
+	var tsv: String = shell.discovered_assets["available_translations"][0]["path"]
+	shell.portable_config["translation"] = "sample.tsv"
+	saved = JSON.parse_string(api.save_portable_config_json(tmp, JSON.stringify(shell.portable_config)))
+	check(saved["ok"], "round trip loaded config " + str(saved.get("error", "")))
+	var loaded: Dictionary = JSON.parse_string(api.load_portable_setup_json(tmp))
+	check(loaded["active_tsv_path"] == tsv, "resolve saved translation")
+	loader.send("receive")
+	loader.send("tick", 5)
+	var rev: Variant = loader.view["screen_rev"]
+	check(values()["caption"] == "Signal acquired" and panel_width() == 2560, "auto HD")
+	check(shell.apply_hd_pack("").is_empty() and panel_width() == 1280, "original texture")
+	var original: Dictionary = JSON.parse_string(shell.bridge.runtime_info_json())
+	check(not original["hd_active"] and original["hd_available"], "original mode retains pack discovery")
+	shell.portable_config["hd_path"] = "missing"
+	saved = JSON.parse_string(api.save_portable_config_json(tmp, JSON.stringify(shell.portable_config)))
+	check(saved["ok"], "configure missing pack")
+	original = JSON.parse_string(shell.bridge.runtime_info_json())
+	check(not original["hd_available"], "configured pack overrides default")
+	check(shell.apply_hd_pack(hd).is_empty() and panel_width() == 2560, "restored HD texture")
+	check(shell.apply_translations(tsv).is_empty(), "load translation")
+	check((loader.get_node("caption_box") as AoiTextBox).get_parsed_text() == "Connected", "live caption")
+	var info: String = shell.bridge.runtime_info_json()
+	var metadata: Dictionary = JSON.parse_string(info)
+	check(metadata["hd_available"], "live pack overrides missing configured pack")
+	check(metadata["available_translations"] == shell.discovered_assets["available_translations"], "runtime translation list")
+	check(metadata["hd_active"] and metadata["hd_path"] == hd and metadata["translation_path"] == tsv, "live paths")
+	var stamp: Dictionary = loader.token()
+	var texture: Texture2D = (loader.get_node("panel_bg") as AoiSprite).texture
+	check(not shell.apply_hd_pack(tmp.path_join("missing")).is_empty(), "reject missing pack")
+	check(not shell.apply_translations(tmp.path_join("missing.tsv")).is_empty(), "reject missing TSV")
+	check(not shell.apply_translations(tmp.path_join("broken.tsv")).is_empty(), "reject malformed TSV")
+	check(shell.bridge.runtime_info_json() == info and loader.token() == stamp, "rollback metadata")
+	check((loader.get_node("panel_bg") as AoiSprite).texture == texture and values()["caption"] == "Connected", "rollback view")
+	check(shell.apply_translations("").is_empty() and values()["caption"] == "Signal acquired", "original dialogue")
+	check(loader.view["screen_rev"] == rev and values()["history"] == ["Signal acquired"], "preserve progress")
+	loader.send("advance")
+	check(values()["caption"] == "Next", "resume VM")
+	loader.audio.stop_all()
+	shell.free()
+	await process_frame
+	saved = JSON.parse_string(api.save_portable_config_json(tmp, JSON.stringify({"title":"orbit"})))
+	check(saved["ok"], "unset UI language")
+	shell = Shell.new()
+	root.add_child(shell)
+	check(shell.boot_portable(tmp).is_empty(), "boot with system language")
+	check(shell.active_ui_lang == system_lang and TranslationServer.get_locale() == system_lang, "system UI language")
+	shell.free()
+	TranslationServer.set_locale(previous_locale)
+	await process_frame
+
 func run() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	tmp = args[0]
+	if args[1] == "save":
+		await test_portable()
 	await boot("orbit")
 	if args[1] == "save":
 		await test_signal()

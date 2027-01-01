@@ -10,6 +10,11 @@ pub const CONFIG: TitleConfig<Data> = TitleConfig {
     mount: |dir| Mount::open(dir)?.with_numeric_overlays(PATCH_PREFIX),
     load: Data::load,
     corpus: Corpus {
+        detection_markers: &[
+            ("box", "pro.box"),
+            ("obj", "calend.obj"),
+            ("chipa", "bupos.obj"),
+        ],
         table_suffix: ".obj",
         motion_suffix: ".txt",
         playlist_suffix: ".asd",

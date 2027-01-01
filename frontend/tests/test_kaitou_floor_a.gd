@@ -80,6 +80,10 @@ func _exercise_profile() -> void:
 	if not _check(DirAccess.make_dir_recursive_absolute(out_dir) == OK, "Cannot create output directory"):
 		return
 	bridge = AoiBridge.new()
+	if not FileAccess.file_exists(args[0].path_join("modern-aoi.toml")):
+		var setup: Dictionary = JSON.parse_string(bridge.load_portable_setup_json(args[0]))
+		if not _check(setup.get("detected_title") == "kaitou", "Portable title detection"):
+			return
 	var err: String = bridge.boot("kaitou", args[0], args[1], args[2] if scale_factor == 2 else "", args[3] if scale_factor == 2 else "", false)
 	if not _check(err.is_empty(), err):
 		return

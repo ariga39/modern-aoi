@@ -27,12 +27,16 @@ func _key_action(code: Key, bindings: Array) -> String:
 
 func _ready() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
-	var error: String = boot_shell(
-		args[0] if args.size() > 0 else "",
-		args[1] if args.size() > 1 else OS.get_user_data_dir().path_join(title_id),
-		args[2] if args.size() > 2 else "",
-		args[3] if args.size() > 3 else "",
-		args.size() > 4 and args[4] == "1",
-	)
+	var error: String
+	if args.is_empty():
+		error = boot_portable(OS.get_executable_path().get_base_dir())
+	else:
+		error = boot_shell(
+			args[0] if args.size() > 0 else "",
+			args[1] if args.size() > 1 else OS.get_user_data_dir().path_join(title_id),
+			args[2] if args.size() > 2 else "",
+			args[3] if args.size() > 3 else "",
+			args.size() > 4 and args[4] == "1",
+		)
 	if not error.is_empty():
 		push_error("Boot failed: " + error)
