@@ -539,6 +539,7 @@ mod tests {
         });
         for month in [1, 8] {
             data.tables.weeks.push(WeekDef {
+                calendar_week: data.tables.weeks.len() as i32,
                 banner_idx: None,
                 year: 2,
                 month,

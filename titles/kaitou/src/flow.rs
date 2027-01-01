@@ -1842,6 +1842,7 @@ mod tests {
 
     fn week() -> WeekDef {
         WeekDef {
+            calendar_week: 0,
             banner_idx: None,
             year: 1,
             month: 1,
@@ -2791,6 +2792,7 @@ mod tests {
             r.p.title_state["ui"]["outcome"] = json!(outcome);
             for week in 1..=2 {
                 r.data.tables.weeks.push(WeekDef {
+                    calendar_week: week - 1,
                     banner_idx: None,
                     year: 1,
                     month: 1,

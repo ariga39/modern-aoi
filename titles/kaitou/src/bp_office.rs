@@ -927,6 +927,7 @@ mod tests {
         let t = &mut data.tables;
         for week in 1..=3 {
             t.weeks.push(WeekDef {
+                calendar_week: week - 1,
                 banner_idx: None,
                 year: 2,
                 month: 5,

@@ -284,9 +284,7 @@ fn slot(data: &Data, bytes: &[u8], profile: &Profile) -> Result<(String, Progres
     let t = &data.tables;
     let week = counters(30) as usize;
     let w = t.weeks.get(week).ok_or(INVALID)?;
-    if (counters(32), counters(33), counters(34), counters(35))
-        != (w.year, w.month, w.week_of_month, w.season)
-    {
+    if std::array::from_fn(|i| counters(30 + i)) != w.counters(week) {
         return Err("calendar_mismatch".into());
     }
     let mut p = Progress {
@@ -592,6 +590,7 @@ mod tests {
     fn sample() -> Data {
         let mut d = Data::default();
         d.tables.weeks.push(WeekDef {
+            calendar_week: 7,
             year: 1,
             month: 2,
             week_of_month: 3,
@@ -630,6 +629,7 @@ mod tests {
             (0, i32::MAX as u32),
             (2, 1),
             (5, 1),
+            (31, 7),
             (32, 1),
             (33, 2),
             (34, 3),
@@ -640,6 +640,90 @@ mod tests {
         }
         packed(&b)
     }
+    #[test]
+    fn imported_calendar_matches_runtime_sync() -> Result<()> {
+        let data = sample();
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::open(dir.path())?;
+        let raw = unpack(&office(), SLOT).unwrap();
+        let (_, mut progress) = slot(&data, &raw, &profile)?;
+        let state = KaitouState::from_progress(&progress)?;
+        let mut runtime = aoi_core::vm::calc::Vars::default();
+        state.campaign.sync_counters(&data.tables, &mut runtime);
+        for (key, expected) in (30..=35).zip([0, 7, 1, 2, 3, 1]) {
+            assert_eq!(progress.vm.vars.get((2, key)), expected, "import C{key}");
+            assert_eq!(runtime.get((2, key)), expected, "runtime C{key}");
+        }
+        let mut mismatched = raw;
+        put(&mut mismatched, COUNTERS + 31 * 4, 1);
+        assert!(
+            matches!(slot(&data, &mismatched, &profile), Err(e) if e.to_string()=="calendar_mismatch")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cold_extra_shows_imported_collections_without_loading_a_slot() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let dest = tempfile::tempdir()?;
+        let mut opt = vec![0; OPTIONS];
+        opt[488 + 11] = 1;
+        put(&mut opt, 3008, 3);
+        put(&mut opt, 3808, 7);
+        fs::write(
+            source.path().join(format!("{}.opt", CONFIG.name)),
+            packed(&opt),
+        )?;
+        let open = || {
+            let mut data = sample();
+            data.tables.treasures.push(crate::tables::TreasureDef {
+                id: 1,
+                name: "Token".into(),
+                rank: 1,
+                category: "Test".into(),
+                points: 10,
+                growth_points: 0,
+                build_id: 1,
+            });
+            data.tables.trea_combos.push(crate::tables::TreaComboDef {
+                id: 1,
+                name: "Set".into(),
+                points: 10,
+                items: vec![],
+                desc: String::new(),
+            });
+            GameSession::new(
+                Box::new(data),
+                Profile::open(dest.path())?,
+                Default::default(),
+                Default::default(),
+            )
+        };
+        let mut first = open()?;
+        let (report, _) = first.import_legacy_saves(source.path(), &ImportOptions::default())?;
+        assert!(report.slots_imported.is_empty());
+        drop(first);
+
+        let mut cold = open()?;
+        let mut click = |target: &str| {
+            let step = cold.dispatch(aoi_core::session::SemanticAction {
+                target: target.into(),
+                ..Default::default()
+            });
+            assert!(step.diag.accepted, "{target}: {}", step.diag.reason);
+            step.view.projection
+        };
+        click("logo:skip");
+        click("open:extra");
+        let treasures = click("extra:treasures");
+        assert_eq!(treasures.values["owned"], 1);
+        assert!(treasures.lists["treasure_page"][0].enabled);
+        click("back");
+        let combos = click("extra:combos");
+        assert_eq!(combos.values["hits_0"], 7);
+        Ok(())
+    }
+
     #[test]
     fn import_is_additive_and_slots_survive_reopen() -> Result<()> {
         let source = tempfile::tempdir()?;

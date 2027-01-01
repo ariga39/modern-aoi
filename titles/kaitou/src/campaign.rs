@@ -208,13 +208,7 @@ impl CampaignState {
         let Some(w) = t.weeks.get(self.week) else {
             return;
         };
-        for (k, v) in [
-            (30, self.week as i32),
-            (31, w.season),
-            (32, w.year),
-            (33, w.month),
-            (35, w.week_of_month),
-        ] {
+        for (k, v) in (30..=35).zip(w.counters(self.week)) {
             vars.set((2, k), v);
         }
     }
