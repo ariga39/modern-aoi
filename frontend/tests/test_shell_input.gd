@@ -67,6 +67,12 @@ func _run() -> void:
 	_click(MOUSE_BUTTON_RIGHT)
 	_check(loader.view["modal"] == null and loader.last_event.get("target") == "cancel", "Modal cancel missed")
 
+	loader.view["values"]["key_bindings"] = [null, null, null, "KeyX"]
+	_key(KEY_X)
+	_key(KEY_X, false)
+	_check(loader.last_event.get("target") == "nav:right", "Rebound navigation missed")
+	loader.send("reorder")
+
 	var box: AoiTextBox = AoiTextBox.new()
 	box.name = "dialogue"
 	loader.blueprint["roles"] = {"dialogue_box": box.name}
@@ -111,6 +117,19 @@ func _run() -> void:
 	revision = loader.view["screen_rev"]
 	shell._process(0.1)
 	_check(loader.view["screen_rev"] == revision, "Auto advanced during voice")
+	var bus: AoiAudioBus = loader.audio
+	var play: Dictionary = {"channel": "bgm", "source": "voice", "cue": "tone.wav"}
+	bus.consume_commands(loader.bridge, [play])
+	var music: AudioStreamPlayer = bus.get_child(-1) as AudioStreamPlayer
+	bus.consume_commands(loader.bridge, [{"channel": "pause-bgm"}])
+	_check(is_instance_valid(music) and music.stream_paused, "BGM pause")
+	bus.consume_commands(loader.bridge, [{"channel": "resume-bgm"}])
+	_check(is_instance_valid(music) and music == bus.get_child(-1) and not music.stream_paused, "BGM resume")
+	bus.consume_commands(loader.bridge, [{"channel": "pause-bgm"}, play])
+	_check(not is_instance_valid(music), "Paused BGM replacement")
+	music = bus.get_child(-1) as AudioStreamPlayer
+	bus.consume_commands(loader.bridge, [{"channel": "pause-bgm"}, {"channel": "stop-bgm"}])
+	_check(not is_instance_valid(music), "Paused BGM stop")
 	loader.audio.stop_channel("voice")
 	_check(not loader.audio.is_channel_playing("voice"), "Voice stop")
 	shell._process(0.02)

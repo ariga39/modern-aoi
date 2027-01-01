@@ -27,6 +27,50 @@ flow_office::action_targets!(KeyAction {
     Rebind(usize) => "keyconfig:rebind",
 });
 
+const LOG_ROWS: usize = 672 / 76;
+
+pub(super) fn cycle(current: Option<usize>, len: usize, forward: bool) -> usize {
+    match (current, forward) {
+        (Some(i), true) => (i + 1) % len,
+        (Some(i), false) => (i + len - 1) % len,
+        (None, true) => 0,
+        (None, false) => len - 1,
+    }
+}
+
+fn nav_aliases(screen: &Screen) -> &'static [(&'static str, &'static str)] {
+    match screen {
+        Screen::BackLogWnd => &[("nav:up", "backlog:up"), ("nav:down", "backlog:down")],
+        Screen::OfficeWnd | Screen::OfficeGatherMap => &[
+            ("nav:up", "office:up"),
+            ("nav:down", "office:down"),
+            ("nav:l", "office:tab_gather"),
+            ("nav:r", "office:tab_raid"),
+        ],
+        Screen::ExtraSound => &[
+            ("nav:left", "extra:bgm:prev"),
+            ("nav:up", "extra:bgm:prev"),
+            ("nav:l", "extra:bgm:prev"),
+            ("nav:right", "extra:bgm:next"),
+            ("nav:down", "extra:bgm:next"),
+            ("nav:r", "extra:bgm:next"),
+        ],
+        Screen::ExtraCg | Screen::ExtraEvnt => &[
+            ("nav:left", "extra:prev"),
+            ("nav:l", "extra:prev"),
+            ("nav:right", "extra:next"),
+            ("nav:r", "extra:next"),
+        ],
+        Screen::CardCtrl | Screen::TreasureList | Screen::ComboList | Screen::RankingWnd => &[
+            ("nav:left", "list:prev"),
+            ("nav:l", "list:prev"),
+            ("nav:right", "list:next"),
+            ("nav:r", "list:next"),
+        ],
+        _ => &[],
+    }
+}
+
 const AUTO_SPEED: [u8; 5] = [10, 20, 30, 45, 65];
 
 pub(crate) fn save_allowed(p: &Progress) -> bool {
@@ -67,7 +111,7 @@ pub fn project_session(
     policy: &StreamerPolicy,
     translations: &Translations,
 ) -> TitleProjection {
-    let st = KaitouState::from_value(&p.title_state).unwrap_or_default();
+    let st = KaitouState::from_progress(p).unwrap_or_default();
     let mut values: BTreeMap<String, Value> = BTreeMap::new();
     values.insert(
         "wait_active".into(),
@@ -219,7 +263,6 @@ pub fn project_session(
                 } else {
                     for a in [
                         "ui:hide_box",
-                        "ui:read_toggle",
                         "ui:auto",
                         "ui:skip",
                         "open:backlog",
@@ -240,13 +283,30 @@ pub fn project_session(
                 }
             }
             Screen::BackLogWnd => {
-                for a in ["back", "backlog:nop", "ui:auto", "ui:skip"] {
+                if st.ui.backlog_scroll < p.history.len().saturating_sub(LOG_ROWS) {
+                    avail.extend(["backlog:up", "nav:up", "nav:l"].map(String::from));
+                }
+                if st.ui.backlog_scroll > 0 {
+                    avail.extend(["backlog:down", "nav:down", "nav:r"].map(String::from));
+                }
+                for a in ["back", "ui:auto", "ui:skip"] {
                     avail.insert(a.into());
                 }
             }
             Screen::SaveLoadWnd => {
                 avail.insert("back".into());
                 avail.insert("saveload:toggle_auto".into());
+                avail.extend(
+                    [
+                        "nav:up",
+                        "nav:down",
+                        "nav:left",
+                        "nav:right",
+                        "nav:l",
+                        "nav:r",
+                    ]
+                    .map(String::from),
+                );
                 for i in 0..10 {
                     avail.insert(format!("page:{i}"));
                 }
@@ -321,6 +381,7 @@ pub fn project_session(
             }
         }
         Screen::MessageWnd => {
+            values.insert("read_lamp_frame".into(), i32::from(p.was_read).into());
             values.insert("auto_mode".into(), st.auto_mode.into());
             values.insert("skip_mode".into(), st.skip_mode.into());
             values.insert("text_speed".into(), profile.settings.text_speed.into());
@@ -429,10 +490,15 @@ pub fn project_session(
             lists.insert("choices".into(), choice_items);
         }
         Screen::BackLogWnd => {
-            let log_items: Vec<ListItem> = p
+            let end = p
                 .history
+                .len()
+                .saturating_sub(st.ui.backlog_scroll)
+                .max(LOG_ROWS.min(p.history.len()));
+            let log_items: Vec<ListItem> = p.history[..end]
                 .iter()
                 .enumerate()
+                .skip(end.saturating_sub(LOG_ROWS))
                 .map(|(idx, m)| {
                     let sp = translations.label(&m.path, &m.speaker);
                     let txt = if policy.active {
@@ -645,6 +711,11 @@ pub fn project_session(
     flow_office::populate_projection(data, &st, modal.is_some(), translations, &mut proj);
     flow_raid::populate_projection(data, &st, modal.is_some(), translations, &mut proj);
     flow_extra::populate_projection(data, &st, profile, policy, modal.is_some(), &mut proj);
+    for &(key, action) in nav_aliases(&st.screen) {
+        if proj.available_actions.contains(action) {
+            proj.available_actions.insert(key.into());
+        }
+    }
     proj
 }
 
@@ -709,14 +780,31 @@ pub fn apply_session(
     policy: &StreamerPolicy,
     a: &SemanticAction,
 ) -> Result<Option<Vec<AudioCmd>>> {
-    let mut st = KaitouState::from_value(&p.title_state)?;
+    let mut st = KaitouState::from_progress(p)?;
     let mut active = active_bgm(&st, p);
     let was_logo = st.screen == Screen::Logo;
     st.feedback.clear();
     let mut audio = Vec::new();
 
+    let mapped;
+    let a = if let Some((_, target)) = nav_aliases(&st.screen)
+        .iter()
+        .find(|(key, _)| *key == a.target)
+    {
+        mapped = SemanticAction {
+            target: (*target).into(),
+            ..a.clone()
+        };
+        &mapped
+    } else {
+        a
+    };
     use flow_office::OfficeAction;
-    let office = OfficeAction::parse(&a.target);
+    let office = if st.screen == Screen::InfiltrationWnd && a.target.starts_with("nav:") {
+        None
+    } else {
+        OfficeAction::parse(&a.target)
+    };
     let target = match office {
         Some(OfficeAction::Save) => "open:save",
         Some(OfficeAction::Load) => "open:load",
@@ -778,6 +866,13 @@ pub fn apply_session(
             if matches!(st.screen, Screen::InfiltrationWnd | Screen::BuildResult) {
                 flow_raid::tick(data, &mut st, n)?;
             } else if st.screen == Screen::MessageWnd {
+                let n = if let Boundary::Wait(frames) = p.boundary
+                    && !extension::<TitleSettings>(&profile.settings.title_settings)?.effect_on
+                {
+                    frames
+                } else {
+                    n
+                };
                 audio = script_flow::tick(data, &mut st, p, profile, n)?;
             } else if st.screen == Screen::Logo {
                 st.logo_ticks = st.logo_ticks.saturating_add(n);
@@ -837,7 +932,10 @@ pub fn apply_session(
                 return Ok(None);
             }
         }
-        "open:backlog" => st.push_screen(Screen::BackLogWnd),
+        "open:backlog" => {
+            st.ui.backlog_scroll = 0;
+            st.push_screen(Screen::BackLogWnd);
+        }
         "open:option" => st.push_screen(Screen::OptionWnd),
         "opt:tab_sys" | "opt:tab_other" => st.ui.option_other = a.target == "opt:tab_other",
         "opt:tab_key" | "option:keyconfig" => {
@@ -881,7 +979,43 @@ pub fn apply_session(
             }
         }
         "ui:hide_box" => st.hide_box = !st.hide_box,
-        "ui:read_toggle" | "backlog:nop" => {}
+        "backlog:up" | "backlog:down" | "nav:l" | "nav:r" if st.screen == Screen::BackLogWnd => {
+            let step = if target.starts_with("nav:") {
+                LOG_ROWS
+            } else {
+                1
+            };
+            let scroll = &mut st.ui.backlog_scroll;
+            *scroll = if matches!(target, "backlog:up" | "nav:l") {
+                scroll
+                    .saturating_add(step)
+                    .min(p.history.len().saturating_sub(LOG_ROWS))
+            } else {
+                scroll.saturating_sub(step)
+            };
+        }
+        "nav:up" | "nav:down" if st.screen == Screen::SaveLoadWnd => {
+            let base = if st.saveload_auto_mode {
+                100
+            } else {
+                10 * st.saveload_page
+            };
+            let row = cycle(
+                st.selected_slot.map(|i| usize::from(i % 10)),
+                10,
+                target == "nav:down",
+            );
+            st.selected_slot = Some(base + row as u8);
+        }
+        "nav:left" | "nav:right" | "nav:l" | "nav:r" if st.screen == Screen::SaveLoadWnd => {
+            st.saveload_page = cycle(
+                Some(st.saveload_page.into()),
+                10,
+                matches!(target, "nav:right" | "nav:r"),
+            ) as u8;
+            st.saveload_auto_mode = false;
+            st.selected_slot = None;
+        }
         "ui:fullscreen" => {
             profile.settings.fullscreen = !profile.settings.fullscreen;
             profile.settings_changed()?;
@@ -1033,12 +1167,16 @@ pub fn apply_session(
     }
     if st.screen == Screen::ExtraSound {
         p.vm.bgm = active;
+    } else if st.ui.sound_paused && screen_bgm(&st.screen).is_some() {
+        st.ui.sound_paused = false;
+        active = None;
     }
     if let Some(id) = screen_bgm(&st.screen)
         && active != Some(id)
     {
         audio.push(sound("bgm", id));
     }
+    p.transient = json!((st.office.hovered, st.ui.backlog_scroll));
     p.title_state = st.to_value()?;
     Ok(Some(audio))
 }
@@ -1967,6 +2105,119 @@ mod tests {
         check_line(&mut r, "advance", 2);
         r.click("advance");
         assert_eq!(r.view().screen_id, "OfficeWnd");
+    }
+
+    #[test]
+    fn effects_off_finishes_wait_on_first_tick() {
+        for enabled in [false, true] {
+            let mut r = campaign(op(0, Opcode::Wait, vec![Arg::Integer(50)]));
+            r.click("open:option");
+            r.click(if enabled { "opt:eff:on" } else { "opt:eff:off" });
+            r.click("back");
+            r.send("tick", json!(1), None).unwrap();
+            assert_eq!(r.view().values["effect_on"], enabled);
+            assert_eq!(matches!(r.p.boundary, Boundary::Wait(_)), enabled);
+            assert_eq!(r.p.history.len(), usize::from(!enabled));
+        }
+    }
+
+    #[test]
+    fn read_status_and_backlog_window_follow_progress() {
+        let mut r = Run::new(Screen::MessageWnd);
+        assert_eq!(r.view().values["read_lamp_frame"], 0);
+        r.p.was_read = true;
+        assert_eq!(r.view().values["read_lamp_frame"], 1);
+        r.p.history.resize(20, Default::default());
+        r.click("open:backlog");
+        for (target, start) in [
+            ("backlog:up", 11),
+            ("nav:up", 10),
+            ("nav:l", 2),
+            ("nav:l", 0),
+            ("nav:r", 8),
+            ("nav:down", 9),
+            ("backlog:down", 10),
+        ] {
+            r.click(target);
+            let v = r.view();
+            assert_eq!(v.lists["backlog"].len(), 8);
+            assert_eq!(v.lists["backlog"][0].instance_id, format!("log_{start}"));
+        }
+        assert!(r.p.title_state["ui"].get("backlog_scroll").is_none());
+        r.click("back");
+        r.click("open:backlog");
+        assert_eq!(r.view().lists["backlog"][7].instance_id, "log_19");
+    }
+
+    #[test]
+    fn gallery_navigation_respects_page_boundaries() {
+        use crate::bp_extra::{CG_PAGE, EVENT_PAGE};
+        use crate::tables::ExCgDef;
+        let mut r = Run::new(Screen::ExtraMain);
+        for i in 0..=CG_PAGE {
+            r.data.tables.ex_cgs.push(ExCgDef {
+                file: format!("image{i}"),
+                flag: 0,
+            });
+        }
+        for i in 0..=EVENT_PAGE {
+            r.data.tables.ex_evnts_a.push(ExEvntDef {
+                title: format!("scene{i}"),
+                flag: 0,
+                archive: "demo".into(),
+                entry: 0,
+                thumb: "*".into(),
+            });
+        }
+        for (target, key) in [("extra:cg", "cg_page"), ("extra:evnt", "event_page")] {
+            r.click(target);
+            assert!(!r.view().available_actions.contains("nav:l"));
+            r.click("nav:right");
+            assert_eq!(r.view().lists[key].len(), 1);
+            assert!(!r.view().available_actions.contains("nav:r"));
+            r.click("nav:l");
+            assert!(r.view().lists[key].len() > 1);
+            r.click("extra:back");
+        }
+    }
+
+    #[test]
+    fn slot_and_sound_navigation() {
+        let mut r = Run::new(Screen::SaveLoadWnd);
+        for (target, slot) in [("nav:down", 0), ("nav:up", 9), ("nav:down", 0)] {
+            r.click(target);
+            assert_eq!(r.p.title_state["selected_slot"], slot);
+        }
+        for (target, page) in [
+            ("nav:left", 9),
+            ("nav:r", 0),
+            ("nav:right", 1),
+            ("nav:l", 0),
+        ] {
+            r.click(target);
+            assert_eq!(r.p.title_state["saveload_page"], page);
+            assert!(r.p.title_state["selected_slot"].is_null());
+        }
+        let mut r = Run::new(Screen::ExtraSound);
+        for (key, track) in [
+            ("nav:l", 37),
+            ("nav:right", 1),
+            ("nav:up", 37),
+            ("nav:r", 1),
+            ("nav:left", 37),
+            ("nav:down", 1),
+        ] {
+            r.click(key);
+            assert_eq!(r.p.title_state["sound_track"], track);
+        }
+        for channel in ["pause-bgm", "resume-bgm", "pause-bgm"] {
+            let audio = r.dispatch("extra:bgm:pause", Value::Null, None).unwrap();
+            assert_eq!(audio[0].channel, channel);
+            assert_eq!(r.p.vm.bgm, Some(2));
+        }
+        r.click("nav:right");
+        assert_eq!(r.p.title_state["ui"]["sound_paused"], false);
+        assert_eq!(r.p.vm.bgm, Some(3));
     }
 
     #[test]

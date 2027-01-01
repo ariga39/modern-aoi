@@ -148,7 +148,7 @@ fn message(scene: &mut SceneBuilder) {
         ),
         choice_label: [20, 8, 760, 34],
     };
-    let advance = SpriteBtn::new("msg_advance", media(A, "msg_a00.agf"), "advance");
+    let advance = SpriteBtn::new("msg_advance", media(A, "msg_a00.agf"), "advance").hit_only();
     scene.roles(stage.roles());
     let nodes = stage.build_with_advance(
         0,
@@ -159,7 +159,6 @@ fn message(scene: &mut SceneBuilder) {
     scene.layer(Layer::Stage, nodes);
     let buttons = [
         ("btn_hide", 0, "ui:hide_box"),
-        ("btn_read", 1, "ui:read_toggle"),
         ("btn_auto", 6, "ui:auto"),
         ("btn_skip", 2, "ui:skip"),
         ("btn_log", 3, "open:backlog"),
@@ -175,6 +174,19 @@ fn message(scene: &mut SceneBuilder) {
             },
         )
     });
+    scene.layer(
+        Layer::Hud,
+        vec![chip_sprite(
+            "read_lamp",
+            "msg_b01.agf",
+            CropMode::Cell {
+                cols: 1,
+                rows: 2,
+                index_key: "read_lamp_frame".into(),
+            },
+            0,
+        )],
+    );
     scene.component(Layer::Hud, ActionBar(buttons.into()));
 }
 
@@ -325,14 +337,14 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
                 "log_up",
                 "log_b02.agf",
                 CropMode::VerticalStates(2),
-                "backlog:nop",
+                "backlog:up",
                 3,
             ),
             chip_btn(
                 "log_down",
                 "log_b03.agf",
                 CropMode::VerticalStates(2),
-                "backlog:nop",
+                "backlog:down",
                 3,
             ),
             chip_btn(

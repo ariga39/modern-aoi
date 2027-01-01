@@ -1650,6 +1650,69 @@ mod tests {
     }
 
     #[test]
+    fn hover_is_session_only_and_never_selects_on_load() {
+        let mut r = Run::new();
+        for screen in ["OfficeWnd", "OfficeGatherMap"] {
+            if screen == "OfficeGatherMap" {
+                r.send("office:gather", None);
+            }
+            r.send("office:hover:1", Some("pin_1"));
+            assert_eq!(r.view().variants["preview"], "on");
+            assert!(!r.view().lists["pin_1"][0].selected);
+            assert_eq!(
+                KaitouState::from_progress(&r.p).unwrap().office.hovered,
+                Some(1)
+            );
+            assert!(r.p.title_state["office"].get("hovered").is_none());
+        }
+        r.profile.save(0, "sample".into(), &r.p).unwrap();
+        r.p = r.profile.load(0).unwrap().unwrap().progress;
+        assert_eq!(r.view().screen_id, "OfficeGatherMap");
+        let office = KaitouState::from_progress(&r.p).unwrap().office;
+        assert_eq!((office.hovered, office.selected), (None, None));
+        assert_eq!(r.view().variants["preview"], "");
+        assert!(!r.view().available_actions.contains("office:view"));
+    }
+
+    #[test]
+    fn keyboard_map_and_list_navigation() {
+        let mut r = Run::new();
+        r.actions(&["nav:right", "nav:right"]);
+        assert!(r.view().lists["pin_2"][0].selected);
+        r.actions(&["nav:l", "nav:right", "office:confirm", "nav:right"]);
+        assert!(
+            r.view().values["map_name"]
+                .as_str()
+                .unwrap()
+                .ends_with("#11")
+        );
+        r.send("nav:left", None);
+        assert!(
+            r.view().values["map_name"]
+                .as_str()
+                .unwrap()
+                .ends_with("#13")
+        );
+        r.send("nav:r", None);
+        assert_eq!(r.view().variants["floor"], "1_2");
+        r.actions(&["nav:l", "back", "nav:r"]);
+        assert_eq!(r.view().variants["mode"], "raid");
+        r.send("back", None);
+        for target in [
+            "office:ranking",
+            "office:treasures",
+            "office:combos",
+            "office:cards",
+        ] {
+            r.actions(&[target, "nav:r"]);
+            assert_eq!(r.p.title_state["office"]["page"], 1);
+            r.actions(&["nav:left", "nav:right", "nav:l"]);
+            assert_eq!(r.p.title_state["office"]["page"], 0);
+            r.send("back", None);
+        }
+    }
+
+    #[test]
     fn action_map_selection_dots_and_prompts() {
         for (mode, dots, count, prompt) in [
             ("gather", "ofc_c14.agf", 2, "omv_a00.agf"),

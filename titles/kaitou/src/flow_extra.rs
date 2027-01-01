@@ -374,7 +374,10 @@ pub fn apply_action(
             p.history.clear();
             audio = script_flow::start_script(ScriptOwner::ExtraReplay, data, st, p, profile)?;
         }
-        "extra:sound" => st.push_screen(Screen::ExtraSound),
+        "extra:sound" => {
+            st.ui.sound_paused = false;
+            st.push_screen(Screen::ExtraSound);
+        }
         "extra:hint" | "extra:bonus" => st.push_screen(Screen::ExtraHint),
         "extra:bgm:up" | "extra:bgm:down" => {
             let step = if a.target.ends_with("up") {
@@ -387,8 +390,13 @@ pub fn apply_action(
         }
         b if b.starts_with("extra:bgm:") => {
             let cmd = &b["extra:bgm:".len()..];
-            let stop = cmd == "stop" || (cmd == "pause" && !st.ui.sound_paused);
-            st.ui.sound_paused = stop && cmd == "pause";
+            let channel = match cmd {
+                "pause" if st.ui.sound_paused => "resume-bgm",
+                "pause" => "pause-bgm",
+                "stop" => "stop-bgm",
+                _ => "bgm",
+            };
+            st.ui.sound_paused = channel == "pause-bgm";
             st.sound_track = match cmd {
                 "prev" => (st.sound_track - 2).rem_euclid(37) + 1,
                 "next" => st.sound_track % 37 + 1,
@@ -397,8 +405,8 @@ pub fn apply_action(
             };
             audio.push(AudioCmd {
                 source: None,
-                channel: if stop { "stop-bgm" } else { "bgm" }.into(),
-                cue: if stop {
+                channel: channel.into(),
+                cue: if channel != "bgm" {
                     String::new()
                 } else {
                     (st.sound_track + 1).to_string()

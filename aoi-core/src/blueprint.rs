@@ -137,6 +137,8 @@ pub enum NodeKind {
         hover_target: Option<String>,
         z: i32,
         alpha_mask: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hit_only: bool,
         #[serde(default)]
         use_item_media: bool,
     },

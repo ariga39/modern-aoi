@@ -6,7 +6,9 @@ const DebugOverlay = preload("res://common/AoiDebugOverlay.gd")
 const SKIP_INTERVAL: float = 1.0 / 25.0
 
 var title_id: String = ""
+var default_keys: Array[Key] = []
 var key_actions: Array[String] = []
+var keyboard_confirm_actions: Array[String] = []
 var confirm_actions: Array[String] = ["advance"]
 var cancel_actions: Array[String] = ["modal:cancel", "detail:close", "back"]
 var option_actions: Array[String] = ["open:option"]
@@ -226,7 +228,7 @@ func _key_pressed(code: Key) -> bool:
 			var action: String = _key_action(code, BlueprintData.array(values.get("key_bindings", [])))
 			match action:
 				"confirm":
-					return _confirm()
+					return _confirm(true)
 				"cancel":
 					return _cancel(false)
 				"skip_hold":
@@ -247,6 +249,9 @@ func _key_action(code: Key, bindings: Array) -> String:
 		if bindings[i] == key_name or bindings[i] == "Key" + key_name:
 			if i < key_actions.size():
 				return key_actions[i]
+	var index: int = default_keys.find(code)
+	if index >= 0 and index < key_actions.size() and (index >= bindings.size() or bindings[index] == null):
+		return key_actions[index]
 	var confirm_idx: int = key_actions.find("confirm")
 	var cancel_idx: int = key_actions.find("cancel")
 	if code in [KEY_SPACE, KEY_ENTER] and (confirm_idx < 0 or confirm_idx >= bindings.size() or bindings[confirm_idx] == null):
@@ -261,7 +266,7 @@ func _has_choices() -> bool:
 	var key: String = str(roles.get("choice_list", ""))
 	return not key.is_empty() and not BlueprintData.array(lists.get(key, [])).is_empty()
 
-func _confirm() -> bool:
+func _confirm(keyboard: bool = false) -> bool:
 	if loader.view.get("modal") != null:
 		return false
 	var values: Dictionary = loader.view["values"]
@@ -270,7 +275,7 @@ func _confirm() -> bool:
 		return true
 	if _has_choices():
 		return false
-	return _send_first(confirm_actions, true)
+	return (keyboard and _send_first(keyboard_confirm_actions, true)) or _send_first(confirm_actions, true)
 
 func _cancel(mouse: bool) -> bool:
 	var avail: Array = loader.view["available_actions"]

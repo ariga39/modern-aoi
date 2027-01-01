@@ -102,11 +102,13 @@ pub enum ModalState {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OfficeState {
+    #[serde(skip)]
     pub hovered: Option<i32>,
     pub selected: Option<i32>,
     pub growth_stat: usize,
     pub card: Option<String>,
     pub floor: usize,
+    pub room: Option<usize>,
     pub view_only: bool,
     pub raid: bool,
     pub browse: bool,
@@ -134,6 +136,8 @@ pub struct ScreenState {
     pub title_hover: Option<u8>,
     pub option_other: bool,
     pub event_b: bool,
+    #[serde(skip)]
+    pub backlog_scroll: usize,
     pub sound_paused: bool,
     pub key_tab: usize,
     pub applied_key_tab: usize,
@@ -151,6 +155,7 @@ pub struct ScreenState {
     pub result_page: usize,
     pub outcome: u8,
     pub hand_page: usize,
+    pub hand_focus: Option<usize>,
     pub cutin: Option<String>,
     pub unit_motion: SpActPlayer,
     pub cutin_motion: SpActPlayer,
@@ -314,9 +319,19 @@ impl KaitouState {
         serde_json::to_value(self).map_err(|e| e.into())
     }
 
+    pub fn from_progress(p: &Progress) -> Result<Self> {
+        let mut st = Self::from_value(&p.title_state)?;
+        if !p.transient.is_null() {
+            (st.office.hovered, st.ui.backlog_scroll) =
+                serde_json::from_value(p.transient.clone())?;
+        }
+        Ok(st)
+    }
+
     pub fn push_screen(&mut self, next: Screen) {
         if self.screen != next {
             let cur = std::mem::replace(&mut self.screen, next);
+            self.office.hovered = None;
             self.nav_stack.push(cur);
             self.ui.title_hover = None;
         }
@@ -343,6 +358,7 @@ impl KaitouState {
     }
 
     pub fn restore_nav(&mut self, root: Screen) {
+        self.office.hovered = None;
         self.nav_stack.clear();
         self.ui.title_hover = None;
         self.screen = root;

@@ -249,6 +249,7 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 					var selected: bool = item == values.get("selected_item", "") or BlueprintData.flag(item_entry.get("selected", false))
 					button.set_meta("selected", selected)
 					button.self_modulate = Color.WHITE if selected or values.get("selected_item", "") == "" else Color(0.72,0.76,0.84)
+				button.self_modulate.a = 0.0 if BlueprintData.flag(spec.get("hit_only", false)) else 1.0
 				button.update_disabled_tint()
 				var popup: AoiNineSlicePopup = node.get_parent() as AoiNineSlicePopup
 				if popup and popup.edit and popup.get_meta("target") == spec["action_target"]:

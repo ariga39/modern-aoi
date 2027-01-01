@@ -22,6 +22,9 @@ pub struct Progress {
     pub was_read: bool,
     pub route: String,
     pub checkpoint: Option<String>,
+    /// Session-only adapter data, excluded from all save slots.
+    #[serde(skip)]
+    pub transient: serde_json::Value,
     /// Opaque adapter data. Older slots and titles without state use null.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub title_state: serde_json::Value,
