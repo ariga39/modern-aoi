@@ -165,7 +165,7 @@ impl CampaignState {
                 info: 0,
                 info_max: b.info_max,
                 visited: 0,
-                open_week: if b.start == 0 { 0 } else { -1 },
+                open_week: if b.start == 0 && b.flag == 0 { 0 } else { -1 },
                 force_open: 0,
                 vigilance: 0,
                 rival_id: 0,
@@ -259,7 +259,7 @@ impl CampaignState {
     pub fn build_week_init(&mut self, t: &Tables, vars: &mut Vars) {
         let week = self.week as i32;
         for (slot, def) in self.buildings.iter_mut().zip(t.buildings.iter()) {
-            let flag_ok = def.flag == 0 || vars.get((0, def.flag)) != 0;
+            let flag_ok = def.flag == 0 || vars.get((4, def.flag)) != 0;
             let in_window = week >= def.start && (def.end < 0 || week < def.end);
             if flag_ok && in_window {
                 if slot.open_week < 0 {
@@ -338,7 +338,11 @@ impl CampaignState {
             .into_iter()
             .zip(rank_res.sorted_pts)
             .collect();
-        self.ranking_published = true;
+        self.ranking_published |= self.rivals.iter().any(|r| {
+            r.scheduled_weeks
+                .iter()
+                .any(|&week| usize::from(week) <= self.week)
+        });
         self.sync_counters(t, vars);
     }
 

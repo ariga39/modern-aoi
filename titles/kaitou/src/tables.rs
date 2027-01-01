@@ -50,6 +50,7 @@ pub struct BuildingDef {
     pub name: String,
     pub short_name: String,
     pub sprite_id: i32,
+    pub rank: i32,
     pub flag: u16,
     pub start: i32,
     pub end: i32,
@@ -67,8 +68,8 @@ pub struct PreparaDef {
     pub id: i32,
     pub name: String,
     pub desc: String,
-    pub max_charges: [i32; 6],
-    pub param: i32,
+    pub gains: [i32; 6],
+    pub capacity: i32,
 }
 
 #[derive(Default)]
@@ -133,9 +134,11 @@ pub struct RoomDef {
     pub name_known: String,
     pub name_mid: String,
     pub name_unknown: String,
+    pub other_positions: Vec<(i32, i32)>,
     pub gx: i32,
     pub gy: i32,
     pub sprite_id: i32,
+    pub interior_id: i32,
     pub obstacle_id: i32,
     pub obstacle_name: String,
     pub guard_name: String,
@@ -284,6 +287,7 @@ fn room_routes(
                 .filter_map(|(&pos, name)| (*name == room.name_known).then_some(pos));
             if let Some(pos) = positions.clone().min_by_key(|&(x, y)| (y, x)) {
                 (room.gx, room.gy) = pos;
+                room.other_positions = positions.clone().filter(|&p| p != pos).collect();
             }
             stops.extend(positions.map(|pos| (pos, i)));
         }
@@ -672,6 +676,7 @@ impl Tables {
                 name: r.text(1)?,
                 short_name: r.text(2)?,
                 sprite_id: r.int(3)?,
+                rank: r.int(10)?,
                 flag: r.int(5)?.try_into().unwrap_or(0),
                 start: r.int(6)?,
                 end: r.int(7)?,
@@ -709,8 +714,8 @@ impl Tables {
             Ok(PreparaDef {
                 id: r.int(0)?,
                 name: r.text(1)?,
-                max_charges: r.ints(2)?,
-                param: r.int(8)?,
+                gains: r.ints(2)?,
+                capacity: r.int(8)?,
                 desc: r.text(10)?,
             })
         })?;
@@ -799,9 +804,11 @@ impl Tables {
                 name_known: r.text(3)?,
                 name_mid: r.text(4)?,
                 name_unknown: r.text(5)?,
+                other_positions: vec![],
                 gx: 0,
                 gy: 0,
                 sprite_id: r.int(8)?,
+                interior_id: r.int(9)?,
                 obstacle_id: r.int(11).unwrap_or(0),
                 obstacle_name: r.text(23)?,
                 guard_name: r.text(24)?,
@@ -827,6 +834,12 @@ impl Tables {
         let rows = parse_table(m, "obj", "route.obj", |_, r| parse_route(r))?
             .into_iter()
             .flatten()
+            .map(|mut row| {
+                for (x, _) in &mut row.edges {
+                    *x = 13 - *x;
+                }
+                row
+            })
             .collect();
 
         let mut floor_corridors = BTreeMap::new();
