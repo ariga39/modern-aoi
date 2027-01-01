@@ -52,6 +52,13 @@ func _run() -> void:
 		await process_frame
 	await process_frame
 	_check(loader.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Loader blocks clicks")
+	var system_lang: String = OS.get_locale().left(2).to_lower()
+	_check(shell.active_ui_lang == (system_lang if system_lang in ["zh", "ja"] else "en"), "CLI system locale")
+	_key(KEY_F1)
+	var ui: Shell.Settings = shell.settings
+	ui.language.item_selected.emit(2)
+	_check(ui.heading.text == "Modern Aoi Settings" and not FileAccess.file_exists(OS.get_cmdline_user_args()[0].path_join("modern-aoi.toml")), "session-only language")
+	_key(KEY_ESCAPE)
 	_check(not shell.debug_overlay.visible, "Overlay starts visible")
 	_key(KEY_F3)
 	_check(shell.debug_overlay.visible, "F3 did not show overlay")

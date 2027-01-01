@@ -1,0 +1,79 @@
+msgid ""
+msgstr ""
+"Language: zh\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "aoi.settings"
+msgstr "Modern Aoi 设置"
+
+msgid "aoi.compact"
+msgstr "免费 · 仅限非商业用途"
+
+msgid "aoi.notice"
+msgstr "Modern Aoi 免费提供，仅限非商业用途。请勿转售。使用时需要正版游戏文件。"
+
+msgid "aoi.version"
+msgstr "版本"
+
+msgid "aoi.commit"
+msgstr "提交"
+
+msgid "aoi.runtime"
+msgstr "运行环境"
+
+msgid "aoi.title"
+msgstr "当前游戏"
+
+msgid "aoi.license"
+msgstr "许可证"
+
+msgid "aoi.graphics"
+msgstr "图像"
+
+msgid "aoi.auto"
+msgstr "自动"
+
+msgid "aoi.original"
+msgstr "原版 1×"
+
+msgid "aoi.hd"
+msgstr "高清 2×"
+
+msgid "aoi.ready"
+msgstr "高清包已就绪"
+
+msgid "aoi.missing"
+msgstr "在 %s 中未找到有效的高清包"
+
+msgid "aoi.language"
+msgstr "界面语言"
+
+msgid "aoi.text"
+msgstr "游戏文本"
+
+msgid "aoi.japanese"
+msgstr "原版日文"
+
+msgid "aoi.streamer"
+msgstr "直播模式"
+
+msgid "aoi.fullscreen"
+msgstr "全屏"
+
+msgid "aoi.close"
+msgstr "关闭"
+
+msgid "aoi.saved"
+msgstr "设置已保存"
+
+msgid "aoi.applied"
+msgstr "已应用于本次运行"
+
+msgid "aoi.save_error"
+msgstr "无法保存设置"
+
+msgid "aoi.switch_error"
+msgstr "无法应用此更改"
+
+msgid "aoi.config_error"
+msgstr "无法读取设置"

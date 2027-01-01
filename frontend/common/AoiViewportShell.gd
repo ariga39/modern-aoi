@@ -3,6 +3,7 @@ extends Control
 
 const MovieOverlay = preload("res://common/AoiMovieOverlay.gd")
 const DebugOverlay = preload("res://common/AoiDebugOverlay.gd")
+const Settings = preload("res://common/AoiShellSettings.gd")
 const SKIP_INTERVAL: float = 1.0 / 25.0
 
 var active_ui_lang: String = ""
@@ -22,6 +23,9 @@ var bridge: AoiBridge
 var loader: BlueprintLoader
 var movie: MovieOverlay
 var debug_overlay: DebugOverlay
+var settings: Settings
+var show_title_banner: bool = true
+var title_screen_id: String = "Title"
 var streamer_on: bool = false
 var skip_held: bool = false
 var _skip_keys: Array[Key] = []
@@ -63,6 +67,8 @@ func apply_translations(path: String) -> String:
 	return loader.apply_update(bridge.set_translations(path))
 
 func boot_shell(game_dir: String, profile_dir: String, tsv_path: String, hd_dir: String, streamer: bool) -> String:
+	if active_ui_lang.is_empty():
+		var _language: String = apply_ui_lang(null)
 	mouse_filter = MOUSE_FILTER_IGNORE
 	streamer_on = streamer
 	bridge = AoiBridge.new()
@@ -70,12 +76,16 @@ func boot_shell(game_dir: String, profile_dir: String, tsv_path: String, hd_dir:
 	if not error.is_empty():
 		return error
 	loader = BlueprintLoader.new()
+	# Only the shell uses gettext. Game text is resolved by the session.
+	loader.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	add_child(loader)
 	if loader.rendered.connect(_sync_page) != OK:
 		return "Could not connect page updates"
 	movie = MovieOverlay.new()
 	movie.loader = loader
 	add_child(movie)
+	settings = Settings.new()
+	add_child(settings)
 	loader.start(bridge)
 	debug_overlay = DebugOverlay.new()
 	add_child(debug_overlay)
@@ -86,6 +96,7 @@ func boot_shell(game_dir: String, profile_dir: String, tsv_path: String, hd_dir:
 func _sync_page() -> void:
 	var values: Dictionary = loader.view["values"]
 	movie.sync(values)
+	settings.banner.visible = show_title_banner and loader.view["screen_id"] == title_screen_id
 	var changed: bool = _line_id != values.get("line_id") or _history_len != values.get("history_len")
 	if changed and _line_id != null and not loader.audio.keep_voice_on_advance:
 		loader.audio.stop_channel("voice")
@@ -112,6 +123,9 @@ func _process(delta: float) -> void:
 	if _fullscreen != fullscreen:
 		_fullscreen = fullscreen
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED)
+	if settings.backdrop.visible:
+		settings.sync_fullscreen()
+		return
 	var timeout: float = BlueprintData.number(values.get("cursor_hide_secs", 0.0))
 	if _focused and timeout > 0.0:
 		_idle += delta
@@ -186,10 +200,60 @@ func _notification(what: int) -> void:
 func _exit_tree() -> void:
 	_show_cursor()
 
+func save_setting(key: String, value: Variant) -> void:
+	if portable_base_dir.is_empty():
+		settings.feedback("aoi.applied")
+		return
+	portable_config[key] = value
+	var result: Dictionary = JSON.parse_string(bridge.save_portable_config_json(portable_base_dir, JSON.stringify(portable_config)))
+	if result["ok"]:
+		settings.feedback("aoi.saved")
+	else:
+		settings.feedback("aoi.save_error", str(result["error"]))
+
+func toggle_streamer() -> void:
+	streamer_on = not streamer_on
+	var _snapshot: String = bridge.set_streamer(streamer_on)
+	settings.streamer.set_pressed_no_signal(streamer_on)
+	save_setting("streamer", streamer_on)
+
+func toggle_fullscreen() -> void:
+	if BlueprintData.array(loader.view["available_actions"]).has("ui:fullscreen"):
+		loader.send("ui:fullscreen")
+
+func toggle_settings() -> void:
+	var opening: bool = not settings.backdrop.visible
+	loader.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if opening else Control.FOCUS_BEHAVIOR_INHERITED
+	movie.set_process(not opening)
+	movie.player.stream_paused = opening
+	if opening:
+		_show_cursor()
+		_skip_keys.clear()
+		skip_held = false
+		_skip_elapsed = 0.0
+		settings.open()
+	else:
+		settings.backdrop.hide()
+
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		_show_cursor()
 	if loader == null or loader.view.is_empty():
+		return
+	if event is InputEventKey:
+		var shortcut: Key = (event as InputEventKey).keycode
+		if shortcut == KEY_F1 or (settings.backdrop.visible and shortcut == KEY_ESCAPE):
+			get_viewport().set_input_as_handled()
+			if event.is_pressed() and not event.is_echo():
+				toggle_settings()
+			return
+		if settings.backdrop.visible and shortcut in [KEY_F9, KEY_F11]:
+			get_viewport().set_input_as_handled()
+			if event.is_pressed() and not event.is_echo():
+				var _handled: bool = _key_pressed(shortcut)
+			return
+	if settings.backdrop.visible:
+		# Let the GUI handle navigation and clicks before swallowing unused events.
 		return
 	if movie.active_request_id >= 0 and event.is_pressed():
 		var skip: bool = false
@@ -226,6 +290,9 @@ func _input(event: InputEvent) -> void:
 			_unhandled_input(event)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if settings != null and settings.backdrop.visible:
+		get_viewport().set_input_as_handled()
+		return
 	if loader == null or loader.view.is_empty() or not event.is_pressed() or event.is_echo():
 		return
 	var handled: bool = false
@@ -247,10 +314,9 @@ func _key_pressed(code: Key) -> bool:
 		KEY_F4:
 			var _path: String = debug_overlay.dump_trace()
 		KEY_F9:
-			streamer_on = not streamer_on
-			var _snapshot: String = bridge.set_streamer(streamer_on)
+			toggle_streamer()
 		KEY_F11:
-			loader.send("ui:fullscreen")
+			toggle_fullscreen()
 		_:
 			var values: Dictionary = loader.view["values"]
 			var action: String = _key_action(code, BlueprintData.array(values.get("key_bindings", [])))

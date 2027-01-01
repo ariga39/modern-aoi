@@ -68,6 +68,10 @@ func test_signal() -> void:
 	check(loader.view["screen_id"] == "Lobby", "cold Orbit boot")
 	tap(KEY_J)
 	check(values()["keyconfig_listening"] == 2, "listen on confirm slot")
+	tap(KEY_F1)
+	tap(KEY_X)
+	check(shell.settings.backdrop.visible and values()["keyconfig_listening"] == 2, "settings before key capture")
+	tap(KEY_ESCAPE)
 	tap(KEY_Z)
 	check(values()["key_bindings"][2] == "Z", "rebound confirm")
 	var at: Vector2 = Vector2(160, 190)
@@ -85,6 +89,12 @@ func test_signal() -> void:
 	await process_frame
 	var box: AoiTextBox = loader.get_node("caption_box") as AoiTextBox
 	check(values()["history"] == ["Signal acquired"] and box.is_revealing() and box.visible_characters == 1, "fifth tick")
+	tap(KEY_F1)
+	tap(KEY_Z)
+	click(Vector2(20, 20))
+	shell._process(1.0)
+	check(box.visible_characters == 1 and values()["history_len"] == 1, "settings pause reveal")
+	tap(KEY_F1)
 	await create_timer(0.12).timeout
 	check(box.visible_characters > 1 and box.is_revealing(), "typewriter cadence")
 	tap(KEY_SPACE)
@@ -169,6 +179,11 @@ func test_media() -> void:
 	await RenderingServer.frame_post_draw
 	var rendered: Image = root.get_texture().get_image()
 	check(rendered.get_pixelv(rendered.get_size() / 2) == Color.RED, "movie above page layers")
+	tap(KEY_F1)
+	click(Vector2(20, 20))
+	tap(KEY_Z)
+	check(shell.settings.backdrop.visible and shell.movie.active_request_id == first and not shell.movie.is_processing(), "settings before movie input")
+	tap(KEY_ESCAPE)
 	var burst: PackedVector2Array = PackedVector2Array()
 	var resized: int = burst.resize(32000)
 	check(resized == OK, "audio burst allocation")
@@ -208,6 +223,72 @@ func test_media() -> void:
 func panel_width() -> int:
 	return (loader.get_node("panel_bg") as AoiSprite).texture.get_width()
 
+func select_item(picker: OptionButton, index: int) -> void:
+	picker.select(index)
+	picker.item_selected.emit(index)
+
+func test_settings() -> void:
+	var ui: Shell.Settings = shell.settings
+	await process_frame
+	check(ui.banner.visible, "title entry")
+	click(ui.entry.get_global_rect().get_center())
+	check(ui.backdrop.visible, "entry opens settings")
+	for i: int in 3:
+		select_item(ui.language, i)
+		await process_frame
+		await process_frame
+		var heading: String = ["Modern Aoi 设置", "Modern Aoi 設定", "Modern Aoi Settings"][i]
+		check(tr("aoi.settings") == heading and ui.heading.text == heading and ui.entry.text.begins_with(heading), "translated settings and title")
+		check(ui.compact.text == ["免费 · 仅限非商业用途", "非商用に限り無料", "Free for noncommercial use"][i], "localized free notice")
+		check(ui.backdrop.get_global_rect().encloses(ui.card.get_global_rect()), "settings fit viewport")
+	click(Vector2(160, 190))
+	click(Vector2(20, 20), MOUSE_BUTTON_RIGHT)
+	click(Vector2(20, 20), MOUSE_BUTTON_WHEEL_DOWN)
+	tap(KEY_R)
+	check(loader.view["screen_id"] == "Lobby" and ui.backdrop.visible, "modal input isolation")
+	tap(KEY_F9)
+	check(ui.streamer.button_pressed and shell.streamer_on, "shortcut updates toggle")
+	var setup: Dictionary = JSON.parse_string(shell.bridge.load_portable_setup_json(tmp))
+	check(setup["config"]["streamer"] and setup["config"]["ui_lang"] == "en", "portable language and streamer")
+	click(ui.streamer.get_global_rect().get_center())
+	check(not shell.streamer_on, "toggle updates policy")
+	tap(KEY_F1)
+	check(not ui.backdrop.visible, "F1 closes settings")
+	loader.send("receive")
+	check(not ui.banner.visible, "no banner outside title")
+	tap(KEY_F1)
+	shell._process(1.0)
+	check(values()["elapsed"] == 0, "pause ticks")
+	tap(KEY_ESCAPE)
+	check(not ui.backdrop.visible, "Escape closes settings")
+	loader.send("tick", 5)
+	check(values()["caption"] == "Signal acquired" and panel_width() == 2560, "auto HD")
+	var rev: Variant = loader.view["screen_rev"]
+	tap(KEY_F1)
+	select_item(ui.graphics, 1)
+	select_item(ui.game_text, 1)
+	setup = JSON.parse_string(shell.bridge.load_portable_setup_json(tmp))
+	check(panel_width() == 1280 and values()["caption"] == "Connected", "live original graphics and translation")
+	check(setup["config"]["graphics"] == "original" and setup["config"]["translation"] == "sample.tsv" and not setup["config"]["streamer"], "saved original graphics and translation")
+	select_item(ui.graphics, 2)
+	select_item(ui.game_text, 0)
+	setup = JSON.parse_string(shell.bridge.load_portable_setup_json(tmp))
+	check(panel_width() == 2560 and values()["caption"] == "Signal acquired" and loader.view["screen_rev"] == rev, "live HD and Japanese preserve progress")
+	check(setup["config"]["graphics"] == "hd" and setup["config"]["translation"] == null, "saved HD and Japanese")
+	var config_path: String = tmp.path_join("modern-aoi.toml")
+	var original: String = FileAccess.get_file_as_string(config_path)
+	var config: FileAccess = FileAccess.open(config_path, FileAccess.WRITE)
+	check(config.store_string("schema_version = 2"), "write incompatible configuration")
+	config.close()
+	var info: Dictionary = JSON.parse_string(shell.bridge.runtime_info_json())
+	check(info["config_error"] != null and info["hd_available"] and info["hd_active"], "active HD still reports config error")
+	select_item(ui.graphics, 0)
+	check(ui.status.text == tr("aoi.save_error") and FileAccess.get_file_as_string(config_path) == "schema_version = 2", "preserve incompatible configuration")
+	config = FileAccess.open(config_path, FileAccess.WRITE)
+	check(config.store_string(original), "restore fixture configuration")
+	config.close()
+	tap(KEY_F1)
+
 func test_portable() -> void:
 	var api: AoiBridge = AoiBridge.new()
 	var previous_locale: String = TranslationServer.get_locale()
@@ -221,6 +302,7 @@ func test_portable() -> void:
 	var rejected: Dictionary = JSON.parse_string(api.save_portable_config_json(tmp, JSON.stringify({"schema_version":2})))
 	check(not rejected["ok"], "reject future config before replacing file")
 	shell = Shell.new()
+	shell.title_screen_id = "Lobby"
 	root.add_child(shell)
 	var error: String = shell.boot_portable(tmp)
 	check(error.is_empty(), error)
@@ -229,6 +311,7 @@ func test_portable() -> void:
 		return
 	loader = shell.loader
 	check(shell.active_ui_lang == explicit and TranslationServer.get_locale() == explicit, "configured UI language")
+	await test_settings()
 	var hd: String = shell.discovered_assets["hd_dir"]
 	var tsv: String = shell.discovered_assets["available_translations"][0]["path"]
 	shell.portable_config["translation"] = "sample.tsv"
@@ -236,10 +319,8 @@ func test_portable() -> void:
 	check(saved["ok"], "round trip loaded config " + str(saved.get("error", "")))
 	var loaded: Dictionary = JSON.parse_string(api.load_portable_setup_json(tmp))
 	check(loaded["active_tsv_path"] == tsv, "resolve saved translation")
-	loader.send("receive")
-	loader.send("tick", 5)
 	var rev: Variant = loader.view["screen_rev"]
-	check(values()["caption"] == "Signal acquired" and panel_width() == 2560, "auto HD")
+	check(values()["caption"] == "Signal acquired" and panel_width() == 2560, "HD after failed save")
 	check(shell.apply_hd_pack("").is_empty() and panel_width() == 1280, "original texture")
 	var original: Dictionary = JSON.parse_string(shell.bridge.runtime_info_json())
 	check(not original["hd_active"] and original["hd_available"], "original mode retains pack discovery")
@@ -248,6 +329,9 @@ func test_portable() -> void:
 	check(saved["ok"], "configure missing pack")
 	original = JSON.parse_string(shell.bridge.runtime_info_json())
 	check(not original["hd_available"], "configured pack overrides default")
+	tap(KEY_F1)
+	check(shell.settings.graphics.is_item_disabled(2) and shell.settings.availability.text.contains("missing"), "unavailable HD disabled with configured location")
+	tap(KEY_ESCAPE)
 	check(shell.apply_hd_pack(hd).is_empty() and panel_width() == 2560, "restored HD texture")
 	check(shell.apply_translations(tsv).is_empty(), "load translation")
 	check((loader.get_node("caption_box") as AoiTextBox).get_parsed_text() == "Connected", "live caption")
