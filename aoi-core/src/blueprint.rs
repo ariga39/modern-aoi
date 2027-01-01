@@ -62,6 +62,8 @@ pub enum PlacementRule {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum CropMode {
     Full,
+    /// Logical source rectangles indexed by the repeated item template.
+    ItemRegions(Vec<Rect>),
     VerticalStates(u8),
     HorizontalStates(u8),
     Grid {
@@ -134,6 +136,8 @@ pub enum NodeKind {
         crop: CropMode,
         action_target: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        visible_when: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         hover_target: Option<String>,
         z: i32,
         alpha_mask: bool,
@@ -176,6 +180,9 @@ pub enum NodeKind {
     NineSlicePopup {
         id: String,
         pieces: [MediaId; 5],
+        /// Crop a full panel and four clockwise edge strips instead of stretching corners.
+        #[serde(default)]
+        edge_strips: bool,
         placement: PlacementRule,
         z: i32,
         text_box: Option<Box<BlueprintNode>>,

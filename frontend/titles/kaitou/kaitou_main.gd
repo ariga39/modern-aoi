@@ -17,6 +17,14 @@ func _init() -> void:
 	option_actions = ["office:option", "open:option"]
 	active_tick_screens = ["Logo", "InfiltrationWnd"]
 
+func _key_action(code: Key, bindings: Array) -> String:
+	var keypad: Array[Key] = [KEY_KP_8, KEY_KP_2, KEY_KP_4, KEY_KP_6, KEY_KP_7, KEY_KP_9, KEY_KP_PERIOD, KEY_KP_0, KEY_KP_1, KEY_KP_3]
+	var index: int = keypad.find(code)
+	var action: String = super._key_action(code, bindings)
+	if action.is_empty() and index >= 0 and (index >= bindings.size() or bindings[index] == null):
+		return key_actions[index]
+	return action
+
 func _ready() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	var error: String = boot_shell(

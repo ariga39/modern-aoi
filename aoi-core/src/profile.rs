@@ -61,8 +61,10 @@ pub struct Settings {
     pub text_speed: u8,
     pub auto_speed: u8,
     pub skip_all: bool,
-    pub volumes: [u8; 3],
-    pub muted: [bool; 3],
+    #[serde(deserialize_with = "audio_channels")]
+    pub volumes: [u8; 4],
+    #[serde(deserialize_with = "audio_channels")]
+    pub muted: [bool; 4],
     pub streamer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "bindings")]
     pub key_bindings: Option<serde_json::Value>,
@@ -75,17 +77,31 @@ pub struct Settings {
     )]
     pub title_settings: serde_json::Value,
 }
+// Older profiles shared their third setting between effects and dialogue.
+fn audio_channels<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Copy>(
+    d: D,
+) -> std::result::Result<[T; 4], D::Error> {
+    let values = Vec::<T>::deserialize(d)?;
+    match *values.as_slice() {
+        [a, b, c] => Ok([a, b, c, c]),
+        [a, b, c, d] => Ok([a, b, c, d]),
+        _ => Err(serde::de::Error::invalid_length(
+            values.len(),
+            &"three or four audio channels",
+        )),
+    }
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
             fullscreen: false,
             auto_save: true,
             font: None,
-            text_speed: 2,
+            text_speed: 0,
             auto_speed: 30,
             skip_all: false,
-            volumes: [80; 3],
-            muted: [false; 3],
+            volumes: [80, 80, 80, 100],
+            muted: [false; 4],
             streamer: false,
             key_bindings: None,
             key_tab: 0,
@@ -109,8 +125,8 @@ fn previous_settings_keep_their_values_and_receive_new_defaults() {
     assert_eq!(settings.text_speed, 3);
     assert!(settings.skip_all && settings.auto_save);
     assert_eq!(settings.auto_speed, 20);
-    assert_eq!(settings.volumes, [50, 60, 70]);
-    assert_eq!(settings.muted, [false, true, false]);
+    assert_eq!(settings.volumes, [50, 60, 70, 70]);
+    assert_eq!(settings.muted, [false, true, false, false]);
     assert!(!settings.fullscreen && !settings.streamer);
     assert!(settings.font.is_none() && settings.key_bindings.is_none());
     assert_eq!(settings.key_tab, 0);

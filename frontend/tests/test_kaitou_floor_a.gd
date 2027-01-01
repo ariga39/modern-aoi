@@ -105,11 +105,10 @@ func _capture(stem: String, screen: String) -> void:
 	var issue: String = _gate()
 	if not _check(issue.is_empty(), stem + ": " + issue):
 		return
-	if scale_factor == 2:
-		var ink: Array = JSON.parse_string(FileAccess.get_file_as_string(path + ".ink.json"))
-		for box: Dictionary in ink:
-			if not _check(BlueprintData.flag(box["ink_fits"]), stem + " overflow " + str(box)):
-				return
+	var ink: Array = JSON.parse_string(FileAccess.get_file_as_string(path + ".ink.json"))
+	for box: Dictionary in ink:
+		if not _check(BlueprintData.flag(box["ink_fits"]), stem + " overflow " + str(box)):
+			return
 	print("CAPTURE ", stem, " ", scale_factor, "x")
 
 func _streamer(stem: String) -> void:
@@ -155,11 +154,16 @@ func _exercise() -> void:
 	if not _check(phase in ["1x", "2x_save"], "Unknown phase"):
 		return
 	_send("open:logo")
+	# Frame zero is solid white. Sample the first cell of the second row.
+	_expect(_values()["logo_frame"] == 0, "Logo did not start at frame zero")
+	_send("tick", "", 12)
+	_expect(_values()["logo_frame"] == 4, "Wrong logo frame")
 	await _capture("logo", "Logo")
 	_send("logo:skip")
 	await _capture("title", "Title")
 	if failed:
 		return
+	_expect(not (loader.get_node("btn_extra") as Control).visible and not _actions().has("open:extra"), "Locked extra visible or actionable")
 	_expect(_rows("title_tiles").is_empty(), "Unexpected initial tiles")
 	var prologue: AoiSpriteButton = loader.get_node("btn_prologue") as AoiSpriteButton
 	prologue.mouse_entered.emit()
@@ -176,8 +180,9 @@ func _exercise() -> void:
 			hits += 1
 	_expect(scale_factor == 1 or hits > 0, "No HD title assets")
 	_send("open:option")
-	_send("opt:vol:0:down")
 	await _capture("option", "OptionWnd")
+	_send("opt:vol:0:down")
+	_expect(_values()["opt_vol_0"] == 7, "Incorrect volume step")
 	_send("option:keyconfig")
 	await _capture("keyconfig", "KeyConfig")
 	_send("keyconfig:back")
@@ -193,6 +198,10 @@ func _exercise() -> void:
 	_send("route:prologue")
 	_expect(not BlueprintData.flag(_values().get("save_allowed", true)), "Prologue allows saves")
 	await _capture("message_prologue", "MessageWnd")
+	var frame: Control = loader.find_child("frame", true, false) as Control
+	var bar: Control = loader.find_child("namebar", true, false) as Control
+	_expect(frame != null and is_equal_approx(frame.modulate.a, 0.625), "Default frame opacity")
+	_expect(bar != null and bar.visible == (str(_values()["speaker"]) != ""), "Nameplate visibility")
 	if failed:
 		return
 	if scale_factor == 2:
@@ -204,12 +213,14 @@ func _exercise() -> void:
 	await _streamer("message_prologue")
 	_send("open:backlog")
 	await _capture("backlog", "BackLogWnd")
+	_expect(BlueprintData.dict(loader.view["tracks"]).has("bg") and BlueprintData.dict(loader.view["tracks"]).has("portrait_0"), "Backlog lost the stage")
 	_send("back")
 	_send("open:option")
 	_send("open:title")
 	_send("modal:confirm")
 	_send("route:new_game")
 	await _capture("calendar", "CalendarTransition")
+	_expect(BlueprintData.dict(loader.view["tracks"]).has("bg"), "Calendar lost the background")
 	_send("calendar:confirm")
 	if not _check(BlueprintData.flag(_values().get("save_allowed", false)) and not str(_values().get("line_id", "")).is_empty(), "Missing saveable opening"):
 		return
@@ -316,6 +327,13 @@ func _verify(parent: Control, specs: Array) -> String:
 			if kind == "Sprite" and not BlueprintData.flag(entry.get("enabled", true)) and node.visible:
 				return id + " disabled item visible"
 			expected.size = AoiSprite.logical(data) / Vector2(AoiSprite.cells(crop))
+			if spec["id"] == "tile":
+				var tile_index: int = str(entry["template_id"]).to_int()
+				var origin: Vector2 = Vector2(tile_index % 13 * 73 - 17, floori(tile_index / 13.0) * 73 - 34)
+				var tile: Rect2 = Rect2(origin, Vector2(73, 73)).intersection(Rect2(0, 0, 932, 720))
+				if parent.position != tile.position:
+					return id + " wrong tile position"
+				expected.size = tile.size
 			var texture: Texture2D = (node as AoiSpriteButton).texture_normal if node is AoiSpriteButton else (node as AoiSprite).texture
 			var atlas: AtlasTexture = texture as AtlasTexture
 			if masked and source["archive"] in ["ev", "std", "kao", "sam"] and data["source_kind"] not in ["placeholder", "streamer"]:
@@ -326,8 +344,8 @@ func _verify(parent: Control, specs: Array) -> String:
 				if not atlas or atlas.atlas != data["texture"]:
 					return id + " stale texture"
 				if spec["id"] == "tile" and entry.has("template_id"):
-					var index: int = str(entry["template_id"]).to_int()
-					if node.visible != BlueprintData.flag(entry["enabled"]) or atlas.region != AoiSprite.atlas(data, Vector2i(13, 11), index).region:
+					var factor: Vector2 = atlas.atlas.get_size() / Vector2(932, 720)
+					if node.visible != BlueprintData.flag(entry["enabled"]) or atlas.region != Rect2(parent.position * factor, expected.size * factor):
 						return id + " wrong tile cell"
 			elif texture != null or (node is AoiSprite and not node.has_node("__placeholder")):
 				return id + " missing mask"

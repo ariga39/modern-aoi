@@ -108,6 +108,12 @@ func render(snapshot: Dictionary) -> void:
 			if node is AoiRangeSlider:
 				(node as AoiRangeSlider).cancel()
 	reconcile(self, BlueprintData.array(blueprint["nodes"]), "")
+	var roles: Dictionary = BlueprintData.dict(blueprint.get("roles", {}))
+	var values: Dictionary = view["values"]
+	for node_id: String in BlueprintData.array(roles.get("alpha_nodes", [])):
+		var backing: CanvasItem = find_child(node_id, true, false) as CanvasItem
+		if backing != null:
+			backing.modulate.a = clampf(BlueprintData.number(values.get("window_alpha_opacity", 1.0)), 0.15, 1.0)
 	render_count += 1
 	rendered.emit()
 	last_render_ms = (Time.get_ticks_usec() - started) / 1000.0
@@ -192,6 +198,10 @@ static func resolve_crop(crop: Variant, values: Dictionary, item_entry: Variant 
 	if not crop is Dictionary:
 		return crop
 	var spec: Dictionary = crop
+	if spec.has("ItemRegions"):
+		var regions: Array = spec["ItemRegions"]
+		var region: Array = regions[str(item_entry["template_id"]).to_int()]
+		return {"region": Rect2(BlueprintData.number(region[0]), BlueprintData.number(region[1]), BlueprintData.number(region[2]), BlueprintData.number(region[3]))}
 	if spec.has("Cell"):
 		var cell: Dictionary = spec["Cell"]
 		var index: int
@@ -226,7 +236,7 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 			if kind == "TimelineTrack" and not tracks.has(spec["track_key"]):
 				node.visible = false
 				return
-			node.visible = true
+			node.visible = spec.get("visible_when") == null or BlueprintData.flag(values.get(spec["visible_when"], false))
 			var media: Dictionary = tracks[spec["track_key"]] if kind == "TimelineTrack" else spec["media_id"]
 			var item_entry: Dictionary = node.get_meta("item_entry", {})
 			if BlueprintData.flag(spec.get("use_item_media", false)):
@@ -259,7 +269,6 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 				sprite.bind_sprite(data, crop)
 				if crop is Dictionary and BlueprintData.dict(crop).has("index") and data.has("texture"):
 					sprite.texture = AoiSprite.atlas(data, AoiSprite.cells(crop), BlueprintData.integer(crop["index"]))
-				node.visible = spec.get("visible_when") == null or BlueprintData.flag(values.get(spec["visible_when"], false))
 				if kind == "Sprite" and not BlueprintData.flag(item_entry.get("enabled", true)):
 					node.visible = false
 			AoiSprite.place(node, BlueprintData.dict(spec["placement"]), data, values)

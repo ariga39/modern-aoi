@@ -64,6 +64,7 @@ fn button(id: &str, asset: &str, target: &str, x: f32, y: f32) -> NodeKind {
         media_id: media(asset),
         placement: pos(x, y),
         crop: CropMode::VerticalStates(3),
+        visible_when: None,
         hover_target: None,
         action_target: target.into(),
         z: 1,
@@ -223,6 +224,7 @@ impl TitleAdapter for SyntheticTitle {
         }
         let popup = NineSlicePopup {
             id: "editor".into(),
+            edge_strips: false,
             pieces: ["panel", "top", "side", "base", "corner"].map(media),
             placement: PlacementRule::NineSliceMargins {
                 x: 390,
@@ -294,6 +296,7 @@ impl TitleAdapter for SyntheticTitle {
                         media_id: media("replay"),
                         placement: pos(170., 11.),
                         crop: CropMode::Grid { cols: 2, rows: 2 },
+                        visible_when: None,
                         hover_target: None,
                         action_target: "play".into(),
                         z: 1,

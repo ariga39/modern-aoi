@@ -9,6 +9,8 @@ fn dim() -> NodeKind {
 
 pub struct ModalOverlay {
     pub pieces: [MediaId; 5],
+    pub edge_strips: bool,
+    pub font_size: u32,
     pub frame: PlacementRule,
     pub yes: (MediaId, i32, i32),
     pub no: (MediaId, i32, i32),
@@ -30,9 +32,15 @@ impl UiComponent for ModalOverlay {
                 NodeKind::NineSlicePopup {
                     id: id.into(),
                     pieces: self.pieces.clone(),
+                    edge_strips: self.edge_strips,
                     placement: self.frame.clone(),
                     z: 1,
-                    text_box: Some(Box::new(text("popup_message", self.text_rect, 20, 1))),
+                    text_box: Some(Box::new(text(
+                        "popup_message",
+                        self.text_rect,
+                        self.font_size,
+                        1,
+                    ))),
                     input_box: input.then(|| InputBox {
                         rect: self.input_rect,
                         value_key: "popup_input_default".into(),

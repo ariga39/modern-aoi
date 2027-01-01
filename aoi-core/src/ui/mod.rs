@@ -166,6 +166,8 @@ mod tests {
     #[test]
     fn modal_modes() {
         let modal = ModalOverlay {
+            edge_strips: false,
+            font_size: 20,
             pieces: std::array::from_fn(|_| art()),
             frame: PlacementRule::NineSliceMargins {
                 x: 0,
@@ -221,9 +223,9 @@ mod tests {
         assert!(
             matches!(&nodes[3],NodeKind::Variant{variants,z:13,..} if variants["off"].is_empty() && matches!(&variants["on"][..], [
                 NodeKind::Sprite{z:0,..},
-                NodeKind::TimelineTrack{track_key,placement:PlacementRule::AgfOrigin,z:1,..},
-                NodeKind::Sprite{z:2,..},NodeKind::TextBox{z:3,..},NodeKind::TextBox{z:3,..},NodeKind::Sprite{z:4,..}
-            ] if track_key=="face"))
+                NodeKind::TimelineTrack{track_key,placement:PlacementRule::AgfOrigin,z:2,..},
+                NodeKind::Sprite{z:1,visible_when:Some(key),..},NodeKind::TextBox{z:3,..},NodeKind::TextBox{z:3,..},NodeKind::Sprite{z:4,..}
+            ] if track_key=="face" && key=="has_speaker"))
         );
         assert!(
             matches!(&nodes[4],NodeKind::Repeated{item_template,..} if matches!(&item_template[..],[NodeKind::SpriteButton{..},NodeKind::TextBox{text_key,..}] if text_key=="$item_label"))

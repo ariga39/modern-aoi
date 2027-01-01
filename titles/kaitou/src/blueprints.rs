@@ -12,7 +12,6 @@ use aoi_core::ui::{
 };
 use std::collections::BTreeMap;
 
-// Preserve the display order, including the two controls for channel 2.
 #[rustfmt::skip]
 const OPTION_BUTTONS: &[(char, u8, &[&str])] = &[
     ('a', 0, &["opt:window", "opt:fullscreen"]),
@@ -32,7 +31,7 @@ const OPTION_BUTTONS: &[(char, u8, &[&str])] = &[
     ('o', 1, &["opt:vol:0:down", "opt:vol:0:up", "opt:mute:0:off", "opt:mute:0:on"]),
     ('p', 1, &["opt:vol:1:down", "opt:vol:1:up", "opt:mute:1:off", "opt:mute:1:on"]),
     ('q', 1, &["opt:vol:2:down", "opt:vol:2:up", "opt:mute:2:off", "opt:mute:2:on"]),
-    ('r', 1, &["opt:vol:2:down", "opt:vol:2:up", "opt:mute:2:off", "opt:mute:2:on"]),
+    ('r', 1, &["opt:vol:3:down", "opt:vol:3:up", "opt:mute:3:off", "opt:mute:3:on"]),
     ('s', 0, &["opt:inactive:same", "opt:inactive:low", "opt:inactive:mute"]),
     ('t', 0, &["opt:pagevoice:stop", "opt:pagevoice:keep"]),
     ('u', 0, &["opt:gamespd:0", "opt:gamespd:1", "opt:gamespd:2"]),
@@ -106,10 +105,10 @@ fn modal() -> ModalOverlay {
         media("chipa", "pop_a03.agf"),
     ];
     let frame = PlacementRule::NineSliceMargins {
-        x: 340,
-        y: 230,
-        w: 600,
-        h: 260,
+        x: 468,
+        y: 296,
+        w: 344,
+        h: 128,
         margin_l: 16,
         margin_t: 16,
         margin_r: 16,
@@ -117,12 +116,14 @@ fn modal() -> ModalOverlay {
     };
 
     ModalOverlay {
+        edge_strips: true,
+        font_size: 16,
         pieces,
         frame,
-        yes: (media(A, "pop_b00.agf"), 140, 170),
-        no: (media(A, "pop_b01.agf"), 326, 170),
-        text_rect: [32, 24, 536, 60],
-        input_rect: [48, 96, 504, 44],
+        yes: (media(A, "pop_b00.agf"), 38, 128),
+        no: (media(A, "pop_b01.agf"), 172, 128),
+        text_rect: [16, 16, 312, 96],
+        input_rect: [16, 66, 312, 44],
     }
 }
 
@@ -137,8 +138,8 @@ fn message(scene: &mut SceneBuilder) {
         message: MessageBox {
             frame: media(A, "msg_a00.agf"),
             namebar: media(A, "msg_a01.agf"),
-            speaker: [274, 510, 320, 38],
-            dialogue: [274, 558, 864, 146],
+            speaker: [302, 515, 690, 36],
+            dialogue: [365, 564, 824, 150],
             indicator: media(A, "msg_a03.agf"),
             font_size: 22,
         },
@@ -198,8 +199,9 @@ pub(super) fn screen_with_data(id: &str, data: &super::Data) -> Option<ScreenBlu
     let mut scene = SceneBuilder::new(id, (1280, 720));
     match id {
         "Logo" => {
+            scene.layer(Layer::Background, vec![sprite("ev", "bg017a0", 0, 0, 0)]);
             scene.component(
-                Layer::Background,
+                Layer::Stage,
                 SpriteBtn::new("logo_anim", media("logo", "logoani.agf"), "logo:skip")
                     .pos(430, 240)
                     .alpha_mask(false)
@@ -211,6 +213,18 @@ pub(super) fn screen_with_data(id: &str, data: &super::Data) -> Option<ScreenBlu
             );
         }
         "Title" => {
+            let regions: Vec<_> = (0i32..143)
+                .map(|i| {
+                    let x = 73 * (i % 13) - 17;
+                    let y = 73 * (i / 13) - 34;
+                    [
+                        x.max(0),
+                        y.max(0),
+                        (x + 73) - x.max(0),
+                        (y + 73).min(720) - y.max(0),
+                    ]
+                })
+                .collect();
             scene
                 .layer(
                     Layer::Background,
@@ -219,29 +233,17 @@ pub(super) fn screen_with_data(id: &str, data: &super::Data) -> Option<ScreenBlu
                 .layer(
                     Layer::Stage,
                     vec![
-                        chip_sprite("tit_char", "tit_b10.agf", CropMode::Full, 0),
                         NodeKind::Repeated {
                             id: "title_tiles".into(),
                             list_key: "title_tiles".into(),
                             layout: RepeatedLayout::ExplicitItems(
-                                (0..143)
-                                    .map(|i| {
-                                        [
-                                            (i % 13) as f32 * 932.0 / 13.0,
-                                            (i / 13) as f32 * 720.0 / 11.0,
-                                        ]
-                                    })
-                                    .collect(),
+                                regions.iter().map(|r| [r[0] as f32, r[1] as f32]).collect(),
                             ),
                             item_template: vec![NodeKind::Sprite {
                                 id: "tile".into(),
                                 media_id: media(A, "tit_b11.agf"),
                                 placement: PlacementRule::ExplicitPos { x: 0.0, y: 0.0 },
-                                crop: CropMode::Cell {
-                                    cols: 13,
-                                    rows: 11,
-                                    index_key: "$item_cell".into(),
-                                },
+                                crop: CropMode::ItemRegions(regions),
                                 z: 0,
                                 visible_when: None,
                                 use_item_media: false,
@@ -263,9 +265,14 @@ pub(super) fn screen_with_data(id: &str, data: &super::Data) -> Option<ScreenBlu
             .into_iter()
             .enumerate()
             .map(|(i, (id, target))| {
-                SpriteBtn::new(id, media(A, &format!("tit_a1{i}.agf")), target)
+                let button = SpriteBtn::new(id, media(A, &format!("tit_a1{i}.agf")), target)
                     .hover_target(format!("title:hover:{i}"))
-                    .crop(CropMode::VerticalStates(2))
+                    .crop(CropMode::VerticalStates(2));
+                if i == 4 {
+                    button.visible_when("extra_unlocked")
+                } else {
+                    button
+                }
             })
             .collect();
             scene.component(Layer::Hud, ActionBar(buttons));
@@ -286,6 +293,12 @@ pub(super) fn screen_with_data(id: &str, data: &super::Data) -> Option<ScreenBlu
                 "CalendarTransition" => Layer::Overlay,
                 _ => Layer::Panel,
             };
+            if matches!(id, "BackLogWnd" | "CalendarTransition") {
+                scene.layer(
+                    Layer::Stage,
+                    aoi_core::ui::stage::stage_tracks(if id == "BackLogWnd" { 5 } else { 0 }, 0),
+                );
+            }
             scene.layer(layer, nodes);
             if id == "BackLogWnd" {
                 scene.component(
@@ -316,7 +329,10 @@ pub(super) fn screen_with_data(id: &str, data: &super::Data) -> Option<ScreenBlu
                 && let Some(children) = variants.get_mut("text_input")
             {
                 for child in children {
-                    if let NodeKind::NineSlicePopup { id, .. } = child {
+                    if let NodeKind::NineSlicePopup { id, text_box, .. } = child {
+                        if let Some(NodeKind::TextBox { rect, .. }) = text_box.as_deref_mut() {
+                            rect[3] = 46;
+                        }
                         *id = "popup_input".into();
                     }
                 }
@@ -373,13 +389,12 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
             let mut bg_variants = BTreeMap::new();
             bg_variants.insert(
                 "load".into(),
-                vec![chip_btn(
-                    "sav_commit",
-                    "sav_a02.agf",
-                    CropMode::VerticalStates(2),
-                    "slot:commit",
-                    1,
-                )],
+                vec![
+                    SpriteBtn::new("sav_commit", media(A, "sav_a02.agf"), "slot:commit")
+                        .crop(CropMode::VerticalStates(2))
+                        .visible_when("filled_slot")
+                        .node(1),
+                ],
             );
             bg_variants.insert(
                 "save".into(),
@@ -408,13 +423,10 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
                     CropMode::VerticalStates(2),
                     2,
                 ),
-                chip_btn(
-                    "sav_del",
-                    "sav_a04.agf",
-                    CropMode::VerticalStates(2),
-                    "slot:delete",
-                    5,
-                ),
+                SpriteBtn::new("sav_del", media(A, "sav_a04.agf"), "slot:delete")
+                    .crop(CropMode::VerticalStates(2))
+                    .visible_when("deletable_slot")
+                    .node(5),
                 chip_btn(
                     "sav_return",
                     "sav_a05.agf",
@@ -457,15 +469,15 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
                     z: 6,
                 });
             }
-            nodes.extend([
+            let mut details = vec![
                 sprite(A, "ofc_e10", 386, 61, 5),
                 sprite(A, "ofc_e20", 697, 61, 5),
                 sprite(A, "ofc_f00", 960, 52, 5),
                 sprite(A, "ofc_f01a", 960, 118, 5),
-            ]);
+            ];
             for i in 0..10 {
                 let y = 60 + i * 23;
-                nodes.push(cell(
+                details.push(cell(
                     A,
                     "ofc_e03",
                     (824, y),
@@ -474,7 +486,7 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
                     6,
                     None,
                 ));
-                nodes.push(digits(
+                details.push(digits(
                     A,
                     "ofc_e_2023",
                     (20, 23),
@@ -485,7 +497,7 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
             }
             for i in 0..5 {
                 for (x, who) in [(538, "actor_1"), (647, "actor_2")] {
-                    nodes.push(digits(
+                    details.push(digits(
                         A,
                         "ofc_e_2931",
                         (29, 31),
@@ -507,13 +519,15 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
                 (1123, 270, "month"),
                 (1178, 270, "week"),
             ] {
-                nodes.push(digits(A, "ofc_f_2023", (20, 23), x, y, key));
+                details.push(digits(A, "ofc_f_2023", (20, 23), x, y, key));
             }
+            nodes.push(super::bp_office::show("campaign_details", details));
+            nodes.push(super::bp_office::text("auto_summary", [25, 85, 244, 236]));
             nodes.push(NodeKind::TextBox {
                 id: "sav_preview_note".into(),
-                rect: [48, 120, 320, 160],
-                padding: 8,
-                font_size: 22,
+                rect: [510, 13, 748, 33],
+                padding: 0,
+                font_size: 20,
                 text_key: "selected_slot_info".into(),
                 scrollable: false,
                 z: 6,
@@ -521,12 +535,24 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
             nodes
         }
         "KeyConfig" => {
-            use super::bp_office::{A, button, sheet, sprite, text};
+            use super::bp_office::{A, button, sprite};
             let mut nodes = vec![
                 sprite(A, "kyc_a00", 0, 0, 0),
                 sprite(A, "kyc_b00", 0, 651, 1),
-                sheet(A, "kyc_b01", 284, 664, "keyconfig:reset", (1, 3)),
-                sheet(A, "kyc_b02", 434, 664, "keyconfig:apply", (1, 3)),
+                chip_btn(
+                    "kyc_b01",
+                    "kyc_b01.agf",
+                    option_crop("opt:automouse:on", 3),
+                    "opt:automouse:on",
+                    6,
+                ),
+                chip_btn(
+                    "kyc_b02",
+                    "kyc_b02.agf",
+                    option_crop("opt:automouse:off", 3),
+                    "opt:automouse:off",
+                    6,
+                ),
                 button(A, "kyc_a05", 1061, 630, "keyconfig:back"),
             ];
             nodes.extend(
@@ -548,8 +574,15 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
             for i in 0..10 {
                 let target = format!("keyconfig:binding:{i}");
                 nodes.push(button(A, &format!("kyc_a1{i}"), 55, 145 + i * 46, &target));
-                nodes.push(sheet(A, "kyc_a04", 610, 147 + i * 46, &target, (1, 3)));
-                nodes.push(text(&format!("binding_{i}"), [760, 157 + i * 46, 220, 30]));
+                nodes.push(NodeKind::TextBox {
+                    id: format!("binding_{i}"),
+                    text_key: format!("binding_{i}"),
+                    rect: [398, 155 + i * 46, 164, 34],
+                    padding: 0,
+                    font_size: 20,
+                    scrollable: false,
+                    z: 8,
+                });
             }
             nodes
         }
@@ -559,17 +592,14 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
                 chip_btn(
                     "opt_tab_sys",
                     "opt_001.agf",
-                    option_crop("opt:tab_sys", 2),
+                    CropMode::VerticalStates(2),
                     "opt:tab_sys",
                     3,
                 ),
-                chip_btn(
-                    "opt_tab_other",
-                    "opt_002.agf",
-                    option_crop("opt:tab_other", 2),
-                    "opt:tab_other",
-                    3,
-                ),
+                SpriteBtn::new("opt_tab_other", media(A, "opt_002.agf"), "opt:tab_other")
+                    .crop(option_crop("opt:tab_other", 2))
+                    .visible_when("in_game")
+                    .node(3),
                 chip_btn(
                     "opt_tab_key",
                     "opt_003.agf",
@@ -577,13 +607,10 @@ fn panels(id: &str) -> Option<Vec<BlueprintNode>> {
                     "option:keyconfig",
                     3,
                 ),
-                chip_btn(
-                    "opt_return_game",
-                    "opt_004.agf",
-                    CropMode::VerticalStates(2),
-                    "back",
-                    3,
-                ),
+                SpriteBtn::new("opt_return_game", media(A, "opt_004.agf"), "back")
+                    .crop(CropMode::VerticalStates(2))
+                    .visible_when("in_game")
+                    .node(3),
                 chip_btn(
                     "opt_return_title",
                     "opt_005.agf",

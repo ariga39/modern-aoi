@@ -266,7 +266,11 @@ pub fn populate_projection(
                 .iter()
                 .enumerate()
                 .map(|(i, h)| {
-                    ListItem::new(format!("hint_{i}"), "hint", format!("#{:02} {h}", i + 1))
+                    ListItem::new(
+                        format!("hint_{i}"),
+                        "hint",
+                        format!("#{:02} {}", i + 1, h.replace('|', "\n")),
+                    )
                 })
                 .collect();
             lists.insert("extra_hints".into(), rows);
@@ -275,8 +279,8 @@ pub fn populate_projection(
     }
 }
 
-fn volume(profile: &Profile) -> u16 {
-    (u16::from(profile.settings.volumes[0].min(100)) * 15 + 50) / 100
+fn volume(profile: &Profile) -> u8 {
+    super::flow::volume_step(profile.settings.volumes[0])
 }
 
 pub fn apply_action(
@@ -381,11 +385,11 @@ pub fn apply_action(
         "extra:hint" | "extra:bonus" => st.push_screen(Screen::ExtraHint),
         "extra:bgm:up" | "extra:bgm:down" => {
             let step = if a.target.ends_with("up") {
-                (volume(profile) + 1).min(15)
+                (volume(profile) + 1).min(10)
             } else {
                 volume(profile).saturating_sub(1)
             };
-            profile.settings.volumes[0] = ((step * 100 + 7) / 15) as u8;
+            profile.settings.volumes[0] = step * 10;
             profile.settings_changed()?;
         }
         b if b.starts_with("extra:bgm:") => {

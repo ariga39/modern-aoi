@@ -516,7 +516,10 @@ mod tests {
             assert!(session.apply(action(target)).is_err());
             assert_eq!(session.screen_rev, 2);
             assert_eq!(session.progress.route, "");
-            assert_eq!(session.profile.settings.text_speed, 2);
+            assert_eq!(
+                session.profile.settings.text_speed,
+                crate::profile::Settings::default().text_speed
+            );
             assert!(session.profile.global.unlocked.is_empty());
             assert_eq!(session.profile.global.next_auto, 0);
             assert_eq!(contents(), before);
