@@ -199,28 +199,19 @@ impl AoiBridge {
         };
         let root = &rt.session.policy().root;
         let mut config_error = None;
-        let (hd_available, available_translations) = if rt.hd.is_some() {
-            // Explicit packs can also use the directory layout without a manifest.
-            (
-                Overrides::open(Path::new(&rt.hd_path)).is_ok(),
-                portable::available_translations(root),
-            )
-        } else {
-            let cfg = portable::load_config(root).unwrap_or_else(|error| {
-                config_error = Some(error.to_string());
-                PortableConfig::default()
-            });
-            let assets = portable::discover_assets(root, &cfg);
-            (assets.hd_available, assets.available_translations)
-        };
+        let cfg = portable::load_config(root).unwrap_or_else(|error| {
+            config_error = Some(error.to_string());
+            PortableConfig::default()
+        });
+        let assets = portable::discover_assets(root, &cfg);
         response(Ok(json!({
             "app_version":env!("CARGO_PKG_VERSION"),
             "git_commit":option_env!("MODERN_AOI_GIT_COMMIT").unwrap_or("dev"),
             "license":"PolyForm-Noncommercial-1.0.0",
             "title_id":rt.title_id,"game_dir":rt.game_root,
             "hd_active":rt.hd.is_some(),"hd_path":rt.hd_path,
-            "hd_available":hd_available,
-            "available_translations":available_translations,
+            "hd_available":rt.hd.is_some() || assets.hd_available,"hd_dir":assets.hd_dir,
+            "available_translations":assets.available_translations,
             "config_error":config_error,
             "translation_path":rt.tsv_path,"streamer":rt.session.policy().active,
         })))

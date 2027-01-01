@@ -1,0 +1,79 @@
+msgid ""
+msgstr ""
+"Language: en\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "aoi.settings"
+msgstr "Modern Aoi Settings"
+
+msgid "aoi.compact"
+msgstr "Free for noncommercial use"
+
+msgid "aoi.notice"
+msgstr "Modern Aoi is free for noncommercial use. Do not resell it. Legitimate game files are required."
+
+msgid "aoi.version"
+msgstr "Version"
+
+msgid "aoi.commit"
+msgstr "Commit"
+
+msgid "aoi.runtime"
+msgstr "Runtime"
+
+msgid "aoi.title"
+msgstr "Active title"
+
+msgid "aoi.license"
+msgstr "License"
+
+msgid "aoi.graphics"
+msgstr "Graphics"
+
+msgid "aoi.auto"
+msgstr "Auto"
+
+msgid "aoi.original"
+msgstr "Original 1×"
+
+msgid "aoi.hd"
+msgstr "HD 2×"
+
+msgid "aoi.ready"
+msgstr "HD pack ready"
+
+msgid "aoi.missing"
+msgstr "No valid HD pack found in %s"
+
+msgid "aoi.language"
+msgstr "Interface language"
+
+msgid "aoi.text"
+msgstr "Game text"
+
+msgid "aoi.japanese"
+msgstr "Original Japanese"
+
+msgid "aoi.streamer"
+msgstr "Streamer mode"
+
+msgid "aoi.fullscreen"
+msgstr "Fullscreen"
+
+msgid "aoi.close"
+msgstr "Close"
+
+msgid "aoi.saved"
+msgstr "Settings saved"
+
+msgid "aoi.applied"
+msgstr "Applied for this session"
+
+msgid "aoi.save_error"
+msgstr "Could not save settings"
+
+msgid "aoi.switch_error"
+msgstr "Could not apply this change"
+
+msgid "aoi.config_error"
+msgstr "Could not read settings"

@@ -1,0 +1,79 @@
+msgid ""
+msgstr ""
+"Language: ja\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "aoi.settings"
+msgstr "Modern Aoi 設定"
+
+msgid "aoi.compact"
+msgstr "非商用に限り無料"
+
+msgid "aoi.notice"
+msgstr "Modern Aoi は非商用に限り無料です。転売は禁止です。正規のゲームファイルが必要です。"
+
+msgid "aoi.version"
+msgstr "バージョン"
+
+msgid "aoi.commit"
+msgstr "コミット"
+
+msgid "aoi.runtime"
+msgstr "実行環境"
+
+msgid "aoi.title"
+msgstr "プレイ中のタイトル"
+
+msgid "aoi.license"
+msgstr "ライセンス"
+
+msgid "aoi.graphics"
+msgstr "グラフィック"
+
+msgid "aoi.auto"
+msgstr "自動"
+
+msgid "aoi.original"
+msgstr "オリジナル 1×"
+
+msgid "aoi.hd"
+msgstr "高解像度 2×"
+
+msgid "aoi.ready"
+msgstr "高解像度パックが利用可能です"
+
+msgid "aoi.missing"
+msgstr "%s に有効な高解像度パックがありません"
+
+msgid "aoi.language"
+msgstr "表示言語"
+
+msgid "aoi.text"
+msgstr "ゲームテキスト"
+
+msgid "aoi.japanese"
+msgstr "日本語（原文）"
+
+msgid "aoi.streamer"
+msgstr "配信モード"
+
+msgid "aoi.fullscreen"
+msgstr "フルスクリーン"
+
+msgid "aoi.close"
+msgstr "閉じる"
+
+msgid "aoi.saved"
+msgstr "設定を保存しました"
+
+msgid "aoi.applied"
+msgstr "今回のプレイに適用しました"
+
+msgid "aoi.save_error"
+msgstr "設定を保存できませんでした"
+
+msgid "aoi.switch_error"
+msgstr "変更を適用できませんでした"
+
+msgid "aoi.config_error"
+msgstr "設定を読み込めませんでした"

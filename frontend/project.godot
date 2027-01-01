@@ -4,6 +4,9 @@ config_version=5
 config/name="Modern Aoi"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
+[internationalization]
+locale/translations=PackedStringArray("res://common/locale/en.po", "res://common/locale/zh.po", "res://common/locale/ja.po")
+
 [physics]
 common/physics_ticks_per_second=60
 
