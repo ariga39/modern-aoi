@@ -92,24 +92,32 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
 
 
-def check_revision(data, revision):
-    for key in REVISION_KEYS:
-        if key in data and (not label(data[key]) or revision and data[key] != revision):
-            raise ValueError(f"stale or invalid {key}: {data[key]}")
+def valid_revision(value):
+    return label(value) and re.fullmatch("[a-fA-F0-9]{4,64}", value) is not None
+
+
+def revision_of(data, source):
+    values = [data[k] for k in REVISION_KEYS if k in data]
+    if not values or not valid_revision(values[0]) or any(v != values[0] for v in values):
+        raise ValueError(f"missing, invalid or conflicting {source} revision")
+    return values[0]
 
 
 def canonical(binary, name):
+    # Nextest qualifies integration targets with their package name.
+    binary = binary.rsplit("::", 1)[-1].rsplit("/", 1)[-1]
     return binary.replace("-", "_") + "::" + name
 
 
-def nextest_tests(data, revision=None, cargo=None):
+def nextest_tests(data, revision):
     if (
         not isinstance(data, dict)
         or "rust-suites" not in data
         or not isinstance(data["rust-suites"], dict)
     ):
         raise ValueError("expected nextest rust-suites")
-    check_revision(data, revision)
+    if revision_of(data, "nextest") != revision:
+        raise ValueError("stale nextest revision")
     tests = set()
     for binary, suite in data["rust-suites"].items():
         if (
@@ -128,21 +136,42 @@ def nextest_tests(data, revision=None, cargo=None):
                 case.get("ignored", False) is False
                 and isinstance(match, dict)
                 and match.get("status") == "matches"
-                and (cargo is None or name in cargo)
             ):
                 tests.add(canonical(binary, name))
     return tests
 
 
-def cargo_tests(output):
-    # Bare libtest stdout has no crate identity. Never guess it from a suffix.
-    names = Counter(
-        line.removesuffix(": test") for line in output.splitlines() if line.endswith(": test")
-    )
-    return {name for name, n in names.items() if n == 1}
+def cargo_tests(output, identities=None):
+    """Use Cargo headers for identity, or filter independently identified tests."""
+    header = re.compile(r"Running .+ \((?:.*[/\\])?([\w-]+)-[0-9a-fA-F]{16}(?:\.exe)?\)")
+    names = Counter()
+    binary = None
+    has_headers = False
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("Running "):
+            match = header.fullmatch(line)
+            if not match or (not has_headers and names):
+                raise ValueError("invalid or incomplete Cargo Running headers")
+            binary = match[1]
+            has_headers = True
+        elif line.startswith("Doc-tests "):
+            binary = None
+        elif line.endswith(": test"):
+            name = line.removesuffix(": test")
+            if binary:
+                names[canonical(binary, name)] += 1
+            elif not has_headers:
+                names[name] += 1
+    unique = {name for name, n in names.items() if n == 1}
+    if has_headers:
+        return unique if identities is None else unique & identities
+    if identities is None:
+        raise ValueError("headerless --cargo-test-list requires --nextest-list or --junit")
+    return {test for test in identities if test.partition("::")[2] in unique}
 
 
-def junit_tests(root, revision=None, cargo=None):
+def junit_tests(root, revision):
     """Index passing executions, retaining failures even if another result passed."""
     passed, rejected = set(), {}
     revisions = set()
@@ -152,15 +181,13 @@ def junit_tests(root, revision=None, cargo=None):
                 revisions.add(node.get(key))
             if node.tag == "property" and node.get("name") == key:
                 revisions.add(node.get("value", node.text))
-    if (revision is not None and revisions != {revision}) or len(revisions) > 1:
+    if not valid_revision(revision) or revisions != {revision}:
         raise ValueError("missing or stale JUnit revision")
     for suite in root.iter("testsuite"):
         for case in suite.findall("testcase"):
             name = case.get("name")
             if not label(name):
                 raise ValueError("missing JUnit test name")
-            if cargo is not None and name not in cargo:
-                continue
             binary = case.get("classname") or suite.get("name")
             key = canonical(binary, name) if binary else name
             reason = next(
@@ -185,18 +212,18 @@ def junit_tests(root, revision=None, cargo=None):
 def compiled_tests(args, data):
     if not (args.cargo_test_list or args.nextest_list or args.junit):
         return rust_tests(Path(__file__).resolve().parents[1]), {}
-    revision = next((data[k] for k in REVISION_KEYS if k in data), None)
-    check_revision(data, revision)
-    cargo = None
-    if args.cargo_test_list:
-        cargo = cargo_tests(args.cargo_test_list.read_text(encoding="utf-8-sig"))
-    tests = cargo
+    tests = None
+    rejected = {}
+    if args.nextest_list or args.junit:
+        revision = revision_of(data, "logic ledger")
     if args.nextest_list:
-        tests = nextest_tests(read_json(args.nextest_list), revision, cargo)
+        tests = nextest_tests(read_json(args.nextest_list), revision)
     if args.junit:
-        passed, rejected = junit_tests(ET.parse(args.junit).getroot(), revision, cargo)
-        return (passed & tests if args.nextest_list else passed), rejected
-    return tests, {}
+        passed, rejected = junit_tests(ET.parse(args.junit).getroot(), revision)
+        tests = passed if tests is None else tests & passed
+    if args.cargo_test_list:
+        tests = cargo_tests(args.cargo_test_list.read_text(encoding="utf-8-sig"), tests)
+    return tests, rejected
 
 
 def valid_metric(block):
@@ -233,7 +260,9 @@ class Verdict:
         if expected is not None:
             sources.append(expected)
         keys = (
-            ("screens", "required_screens") if kind == "screen" else ("rules", "entries", "logic")
+            ("screens", "required_screens")
+            if kind == "screen"
+            else ("rules", "entries", "logic", "items")
         )
         inventories = []
         for source in sources:
@@ -302,7 +331,7 @@ class Verdict:
         if "metric" in data and not valid_metric(data["metric"]):
             self.missing("invalid metric")
         commit = data.get("commit")
-        if not label(commit) or not re.fullmatch("[a-fA-F0-9]{4,64}", commit):
+        if not valid_revision(commit):
             self.missing("missing or invalid commit SHA")
         rows = data.get("screens")
         if isinstance(rows, list):
@@ -513,7 +542,7 @@ class Verdict:
                     self.missing(f"{key}: unverified (status={status}, tier={tier})")
                 continue
             problems = []
-            if "comparison_scope" in row and scope != "transaction_diff":
+            if scope != "transaction_diff":
                 problems.append(f"comparison_scope={scope}")
             if tier != "transaction_diff":
                 problems.append(f"evidence_tier={tier}")
@@ -556,6 +585,7 @@ def self_test():
         "id": "move",
         "status": "ORACLE_VERIFIED",
         "evidence_tier": "transaction_diff",
+        "comparison_scope": "transaction_diff",
         "fixture": "steps",
         "rust_test": test,
         "state_diff_checked": True,
@@ -751,6 +781,14 @@ def self_test():
             if report["counts"][f"scope_{scope}"] != 1 or report["counts"]["verified_transactions"]:
                 raise AssertionError(report)
     check(False, logic={"entries": [dict(rule, comparison_scope=None)]})
+    for status in ("VERIFIED", "ORACLE_VERIFIED"):
+        missing_scope = dict(rule, status=status)
+        del missing_scope["comparison_scope"]
+        report = check(False, logic={"entries": [missing_scope]})
+        if report["counts"]["verified_transactions"]:
+            raise AssertionError(report)
+    check(True, logic={"entries": [rule], "manifest": {"items": ["move"]}})
+    check(False, logic={"entries": [rule], "manifest": {"items": ["absent"]}})
     campaign = {
         "generated": 4,
         "accepted": 3,
@@ -772,9 +810,52 @@ def self_test():
             raise AssertionError(verdict.report())
         cases += 1
 
-    evidence(True, cargo_tests(f"{test}: test\nother: benchmark"))
-    evidence(False, cargo_tests(f"{test}: benchmark"))
-    evidence(False, cargo_tests(f"{test}: test\n{test}: test"))
+    def invalid(function, *args):
+        nonlocal cases
+        try:
+            function(*args)
+        except ValueError:
+            cases += 1
+        else:
+            raise AssertionError(f"{function.__name__} accepted invalid evidence")
+
+    header = "Running unittests src/lib.rs (target/debug/deps/sample-0123456789abcdef.exe)\n"
+    bare = "tests::round_trip: test\n"
+    evidence(True, cargo_tests(header + bare + "other: benchmark"))
+    evidence(False, cargo_tests(header + "tests::round_trip: benchmark"))
+    evidence(False, cargo_tests(header + bare + bare))
+    invalid(cargo_tests, bare)
+    invalid(cargo_tests, f"{test}: test")
+    invalid(cargo_tests, header.replace("0123456789abcdef", "bad") + bare)
+    evidence(True, cargo_tests(bare, {test}))
+    evidence(False, cargo_tests("tests::other: test", {test}))
+    other = header.replace("sample-", "other-") + bare
+    evidence(False, cargo_tests(other, {test}))
+    evidence(True, cargo_tests(other + header + bare))
+    integration = (
+        "Running tests/check-one.rs (target\\debug\\deps\\check-one-0123456789abcdef)\n"
+        + bare
+    )
+    revision = "abc1234"
+    suite = {"testcases": {"tests::round_trip": {"ignored": False}}}
+    listing = {"rust-suites": {"sample::check-one": suite}, "git_sha": revision}
+    xml = ET.fromstring(
+        '<testsuite name="sample::check-one"><properties>'
+        '<property name="revision" value="abc1234"/></properties>'
+        '<testcase name="tests::round_trip"/></testsuite>'
+    )
+    for ids in (
+        cargo_tests(integration),
+        nextest_tests(listing, revision),
+        junit_tests(xml, revision)[0],
+    ):
+        if ids != {"check_one::tests::round_trip"}:
+            raise AssertionError(ids)
+        cases += 1
+    for data in ({}, {"commit": "invalid"}, {"commit": revision, "git_sha": "def1234"}):
+        invalid(revision_of, data, "logic ledger")
+    invalid(nextest_tests, {"rust-suites": {}}, revision)
+    invalid(nextest_tests, listing, "def1234")
     for case in (
         {"ignored": False},
         {"ignored": True},
@@ -783,7 +864,7 @@ def self_test():
         suite = {"testcases": {"tests::round_trip": case}}
         evidence(
             case == {"ignored": False},
-            nextest_tests({"rust-suites": {"sample": suite}}),
+            nextest_tests({"rust-suites": {"sample": suite}, "commit": revision}, revision),
         )
     for child in ("", "<error/>", "<failure/>", "<skipped/>", "<filtered/>"):
         xml = ET.fromstring(
@@ -791,13 +872,9 @@ def self_test():
             f'<testcase name="tests::round_trip">{child}</testcase></testsuite>'
         )
         evidence(not child, *junit_tests(xml, "abc1234"))
-    evidence(False, *junit_tests(ET.fromstring("<testsuite/>")))
-    try:
-        junit_tests(xml, "def1234")
-    except ValueError:
-        cases += 1
-    else:
-        raise AssertionError("stale JUnit accepted")
+    evidence(False, *junit_tests(ET.fromstring('<testsuite commit="abc1234"/>'), revision))
+    invalid(junit_tests, ET.fromstring("<testsuite/>"), revision)
+    invalid(junit_tests, xml, "def1234")
     print(f"Passed {cases} gate cases")
 
 
@@ -810,17 +887,20 @@ def main():
     parser.add_argument(
         "--nextest-list",
         type=Path,
-        help="Nextest JSON, using binary_id::test IDs with hyphens normalized to underscores",
+        help="Nextest JSON with a top-level commit, revision or git_sha "
+        "matching the required ledger revision",
     )
     parser.add_argument(
         "--cargo-test-list",
         type=Path,
-        help="Cargo --list stdout, using unique exact test names when supplied alone",
+        help="Capture cargo test -- --list 2>&1 with Running headers. "
+        "Bare names require --nextest-list or --junit",
     )
     parser.add_argument(
         "--junit",
         type=Path,
-        help="Require passing classname::name results. A ledger commit requires a matching XML commit attribute or property.",
+        help="Require passing tests and an XML commit, revision or git_sha "
+        "attribute or property matching the required ledger revision",
     )
     parser.add_argument("--json-report", type=Path)
     parser.add_argument(
