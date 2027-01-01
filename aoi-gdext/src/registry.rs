@@ -45,6 +45,8 @@ pub enum Title {
 pub static TITLES: &[(&str, Title)] = &[
     #[cfg(feature = "kaitou")]
     ("kaitou", Title::Game(&aoi_title_kaitou::CONFIG)),
+    #[cfg(feature = "maken")]
+    ("maken", Title::Game(&aoi_title_maken::CONFIG)),
     (
         "orbit",
         Title::Fixture(|| Box::<orbit::TestScriptTitle>::default()),
@@ -84,24 +86,36 @@ fn detection_uses_only_archive_indexes() -> Result<()> {
     assert!(detect_title(&root).is_err());
     for &(id, ref title) in TITLES {
         let Title::Game(game) = title else { continue };
-        // One empty entry per volume. Any attempt to parse a script would fail.
+        let mut archives = std::collections::BTreeMap::<_, Vec<_>>::new();
         for &(archive, entry) in game.corpus().detection_markers {
             assert!(detect_title(&root).is_err());
-            let mut bytes = vec![0u8; 47];
+            let entries = archives.entry(archive).or_default();
+            entries.push(entry);
+            // Empty payloads ensure detection reads only the index.
+            let size = entries.len() * 23;
+            let mut bytes = vec![0u8; 24 + size];
             bytes[..4].copy_from_slice(b"VF\0\x02");
-            bytes[4] = 1;
+            bytes[4..6].copy_from_slice(&(entries.len() as u16).to_le_bytes());
             bytes[6] = 23;
-            bytes[8] = 23;
-            bytes.extend(entry.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            bytes[8..12].copy_from_slice(&(size as u32).to_le_bytes());
+            for (i, name) in entries.iter().enumerate() {
+                let start = 16 + i * 23;
+                let offset = (bytes.len() - 24 - size) / 2;
+                bytes[start..start + 4].copy_from_slice(&(offset as u32).to_le_bytes());
+                bytes.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            }
             let end = bytes.len() as u32;
             bytes[12..16].copy_from_slice(&end.to_le_bytes());
-            bytes[26..30].copy_from_slice(&end.to_le_bytes());
-            bytes[39..43].copy_from_slice(&((end - 47) / 2).to_le_bytes());
+            bytes[16 + size..20 + size]
+                .copy_from_slice(&((end - 24 - size as u32) / 2).to_le_bytes());
+            for record in bytes[16..16 + size].as_chunks_mut::<23>().0 {
+                record[10..14].copy_from_slice(&end.to_le_bytes());
+            }
             fs::write(root.join(format!("{archive}.vfs")), bytes)?;
         }
         assert_eq!(detect_title(&root)?, id);
         assert!(open(id, &root).is_err());
-        for &(archive, _) in game.corpus().detection_markers {
+        for archive in archives.keys() {
             fs::remove_file(root.join(format!("{archive}.vfs")))?;
         }
     }

@@ -118,7 +118,10 @@ pub enum AudioFormat {
     OggVorbis,
 }
 
+pub type NamedEvents = std::collections::BTreeMap<String, (String, usize)>;
+
 pub struct Corpus {
+    pub named_events: fn(&Mount) -> io::Result<NamedEvents>,
     /// Archive entries identifying this title without reading their contents.
     pub detection_markers: &'static [(&'static str, &'static str)],
     pub table_suffix: &'static str,
@@ -130,7 +133,7 @@ pub struct Corpus {
     pub strategic: fn(Opcode) -> bool,
     pub reference: ReferenceCheck,
     pub music: &'static str,
-    pub scripts: &'static str,
+    pub scripts: &'static [&'static str],
     pub linear_script: Option<&'static str>,
     pub tables: &'static [&'static str],
     pub motions: &'static [&'static str],

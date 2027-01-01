@@ -26,14 +26,15 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let id = selected
-        .as_deref()
-        .or_else(|| {
-            TITLES
-                .iter()
-                .find_map(|(id, t)| matches!(t, Title::Game(_)).then_some(*id))
-        })
-        .ok_or("specify --title ID")?;
+    let id = match selected.as_deref() {
+        Some(id) => id,
+        None if args.len() == 3 && args[0] == "corpus" && args[1] == "--game-dir" => {
+            let id = registry::detect_title(Path::new(&args[2]))?;
+            println!("detected title={id}");
+            id
+        }
+        None => return Err("specify --title ID".into()),
+    };
     let title = registry::lookup(id)?;
     if args.len() == 1
         && args[0] == "inspect"

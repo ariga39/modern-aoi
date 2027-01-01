@@ -60,9 +60,9 @@ python scripts/check_arch.py --self-test
 python scripts/check_gates.py --self-test
 python scripts/check_arch.py
 cargo fmt --all --check
-cargo clippy --locked -p aoi-core -p aoi-title-kaitou -p aoi-cli -p aoi-gdext --all-targets -- -D warnings
+cargo clippy --locked -p aoi-core -p aoi-title-kaitou -p aoi-title-maken -p aoi-cli -p aoi-gdext --all-targets -- -D warnings
 cargo clippy --locked -p aoi-gdext --no-default-features --all-targets -- -D warnings
-cargo test --locked -p aoi-core -p aoi-title-kaitou -p aoi-cli
+cargo test --locked -p aoi-core -p aoi-title-kaitou -p aoi-title-maken -p aoi-cli
 cargo clippy --locked -p launcher --all-targets -- -D warnings
 cargo clippy --locked -p aoi-assets -p adm41 -p adm40 -p probe -p acv --all-targets --target i686-pc-windows-msvc -- -D warnings
 cargo test --locked -p launcher

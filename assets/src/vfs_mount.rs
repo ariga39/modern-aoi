@@ -153,6 +153,44 @@ impl Mount {
         Ok(self)
     }
 
+    /// Resolve a bare name in search order. The returned archive can be passed
+    /// to read or origin, including for additions with no base archive.
+    pub fn find_ordered<'a>(
+        &self,
+        order: impl IntoIterator<Item = &'a str>,
+        name: &str,
+    ) -> Option<&str> {
+        let key = normalize(name);
+        order.into_iter().find_map(|archive| {
+            let (id, files) = self.archives.get_key_value(&normalize(archive))?;
+            files.contains_key(&key).then_some(id.as_str())
+        })
+    }
+
+    /// Apply numeric patches to the first registered base containing each name.
+    /// Other namespaces and all patch archives retain their explicit identity.
+    pub fn with_ordered_patches(mut self, prefix: &str, bases: &[&str]) -> Self {
+        let patches: Vec<_> = self
+            .overlay_archives(prefix)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let bases: Vec<_> = bases.iter().map(|a| normalize(a)).collect();
+        for patch in patches {
+            let files = self.archives.remove(&patch).unwrap();
+            for (name, source) in &files {
+                for base in &bases {
+                    if let Some(entry) = self.archives.get_mut(base).and_then(|a| a.get_mut(name)) {
+                        *entry = source.clone();
+                        break;
+                    }
+                }
+            }
+            self.archives.insert(patch, files);
+        }
+        self
+    }
+
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
         self.archives
             .iter()
@@ -329,6 +367,37 @@ mod tests {
         assert_eq!(m.read("up9", "x")?, [2]);
         fs::write(dir.join("upother.vfs"), fixture(false, 0, 4))?;
         assert!(Mount::open(dir)?.with_numeric_overlays("up").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ordered_patches() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        fs::write(dir.join("evA.vfs"), fixture(false, b'A', 1))?;
+        fs::write(dir.join("ev.vfl"), fixture(true, b'A', 0))?;
+        fs::write(dir.join("sam.vfs"), fixture(false, 0, 2))?;
+        let m = Mount::open(dir)?;
+        assert_eq!(m.origin("ev", "x"), Some(dir.join("evA.vfs").as_path()));
+        assert_eq!(m.find_ordered(["sam", "ev"], "X"), Some("sam"));
+        for (id, value) in [("up9", 3), ("up10", 4)] {
+            fs::write(dir.join(format!("{id}.vfs")), fixture(false, 0, value))?;
+        }
+        let mut addition = fixture(false, 0, 5);
+        addition[47] = b'y';
+        fs::write(dir.join("up11.vfs"), addition)?;
+        assert!(Mount::open(dir)?.with_numeric_overlays("up").is_err());
+        let m = Mount::open(dir)?.with_ordered_patches("up", &["ev", "sam"]);
+        assert_eq!(m.read("ev", "x")?, [4]);
+        assert_eq!(m.origin("ev", "x"), m.origin("up10", "x"));
+        assert_eq!(m.read("sam", "x")?, [2]);
+        assert_eq!(m.read("up9", "x")?, [3]);
+        let patch = m
+            .find_ordered(m.overlay_archives("up").into_iter().rev(), "y")
+            .unwrap();
+        assert_eq!(patch, "up11");
+        assert_eq!(m.read(patch, "y")?, [5]);
+        assert!(m.origin("ev", "y").is_none());
         Ok(())
     }
 

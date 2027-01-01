@@ -13,6 +13,8 @@ func _ready() -> void:
 	var setup: Dictionary = JSON.parse_string(AoiBridge.new().load_portable_setup_json(base_dir))
 	var scene: PackedScene = SCENES.get(setup.get("detected_title", ""))
 	var shell: AoiViewportShell = scene.instantiate() as AoiViewportShell if scene else AoiViewportShell.new()
+	if setup.get("detected_title") == "maken":
+		shell.confirm_actions.append("logo:skip")
 	shell.auto_boot = false
 	shell.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(shell)

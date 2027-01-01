@@ -10,13 +10,15 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["kaitou"]
+default = ["kaitou", "maken"]
 kaitou = ["dep:aoi-title-kaitou"]
+maken = ["dep:aoi-title-maken"]
 
 [dependencies]
 aoi-assets = { path = "../assets" }
 aoi-core = { path = "../aoi-core" }
 aoi-title-kaitou = { path = "../titles/kaitou", optional = true }
+aoi-title-maken = { path = "../titles/maken", optional = true }
 godot = { version = "=0.5.6", default-features = false, features = ["api-4-7"] }
 image = { version = "0.24.9", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
