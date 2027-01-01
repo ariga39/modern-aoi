@@ -50,7 +50,8 @@ func _bind_strips(pieces: Array[Dictionary], rule: Dictionary) -> void:
 		tile.position = rects[i].position
 		var source: Vector2 = Vector2.ZERO
 		if i == 0:
-			source = position + Vector2(left, top)
+			var limit: Vector2 = AoiSprite.logical(pieces[i]) - rects[i].size
+			source = position.clamp(Vector2.ZERO, limit.max(Vector2.ZERO))
 		elif i >= 3:
 			source = AoiSprite.logical(pieces[i]) - rects[i].size
 		tile.bind_sprite(pieces[i], {"region": Rect2(source, rects[i].size)})

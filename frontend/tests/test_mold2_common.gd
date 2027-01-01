@@ -77,6 +77,30 @@ func gate() -> bool:
 			cards.erase(BlueprintData.integer(rect[0]))
 	return expected.is_empty() and cards.is_empty()
 
+func strip_piece(w: int, h: int) -> Dictionary:
+	var image: Image = Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
+	return {"texture": ImageTexture.create_from_image(image), "logical_w": w, "logical_h": h, "source_kind": "fixture"}
+
+func check_popup_regions(panel: Dictionary, origin: Vector2) -> void:
+	var popup: AoiNineSlicePopup = AoiNineSlicePopup.new()
+	var pieces: Array[Dictionary] = [
+		panel, strip_piece(1280, 16), strip_piece(16, 720), strip_piece(1280, 16), strip_piece(16, 720),
+	]
+	var rule: Dictionary = {
+		"rule": "NineSliceMargins", "x": 468, "y": 296, "w": 344, "h": 128,
+		"margin_l": 16, "margin_t": 16, "margin_r": 16, "margin_b": 16,
+	}
+	popup.bind_popup({"placement": rule, "edge_strips": true, "input_box": null}, pieces, {})
+	var regions: Array[Rect2] = [
+		Rect2(origin, Vector2(344, 128)), Rect2(0, 0, 328, 16), Rect2(0, 0, 16, 112),
+		Rect2(952, 0, 328, 16), Rect2(0, 608, 16, 112),
+	]
+	for i: int in regions.size():
+		var tile: AoiSprite = popup.get_child(i) as AoiSprite
+		var atlas: AtlasTexture = tile.texture as AtlasTexture
+		check(atlas.region == regions[i], "Popup piece %d expected %s, got %s" % [i, regions[i], atlas.region])
+	popup.free()
+
 func run() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	tmp = args[0]
@@ -91,6 +115,9 @@ func run() -> void:
 		return
 	boot()
 	if args[2] == "save":
+		check_popup_regions(strip_piece(1280, 720), Vector2(468, 296))
+		check_popup_regions(strip_piece(400, 200), Vector2(56, 72))
+		check_popup_regions(strip_piece(344, 128), Vector2.ZERO)
 		check(loader.pending > 0, "missing initial asynchronous requests")
 		loader.send("flip")
 		await settled()
