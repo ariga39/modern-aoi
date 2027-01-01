@@ -769,6 +769,32 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_focus_and_confirm_follow_rooms_and_hand_pages() {
+        let (data, mut st) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = Profile::open(dir.path()).unwrap();
+        raid_action(&data, &mut st, &mut profile, "nav:right", None);
+        assert_eq!(view(&data, &st).values["selected_item"], "room_42");
+        raid_action(&data, &mut st, &mut profile, "raid:confirm_room", None);
+        let raid = st.campaign.raid.as_mut().unwrap();
+        for i in 1..=HAND * 2 {
+            raid.hand.push(DeckCard {
+                instance_id: format!("test_{i}"),
+                ..raid.hand[0].clone()
+            });
+        }
+        for (target, page) in [("nav:l", 2), ("nav:r", 0)] {
+            raid_action(&data, &mut st, &mut profile, target, None);
+            assert_eq!(st.ui.hand_page, page);
+        }
+        raid_action(&data, &mut st, &mut profile, "nav:left", None);
+        assert_eq!(st.ui.hand_focus, Some(HAND - 1));
+        raid_action(&data, &mut st, &mut profile, "nav:right", None);
+        raid_action(&data, &mut st, &mut profile, "raid:confirm_card", None);
+        assert_eq!(st.campaign.raid.unwrap().selected_cards, ["card"]);
+    }
+
+    #[test]
     fn combo_expires_and_arrest_clears_result_points() {
         let (mut data, mut st) = fixture();
         data.tables.card_combos.push(crate::tables::CardComboDef {

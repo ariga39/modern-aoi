@@ -5,6 +5,7 @@ pub struct SpriteBtn {
     target: String,
     placement: PlacementRule,
     crop: CropMode,
+    hit_only: bool,
     alpha_mask: bool,
     use_item_media: bool,
     hover_target: Option<String>,
@@ -19,6 +20,7 @@ impl SpriteBtn {
             target: target.into(),
             placement: PlacementRule::AgfOrigin,
             crop: CropMode::Full,
+            hit_only: false,
             alpha_mask: true,
             use_item_media: false,
             hover_target: None,
@@ -41,6 +43,10 @@ impl SpriteBtn {
         self.alpha_mask = mask;
         self
     }
+    pub fn hit_only(mut self) -> Self {
+        self.hit_only = true;
+        self
+    }
     pub fn use_item_media(mut self) -> Self {
         self.use_item_media = true;
         self
@@ -59,6 +65,7 @@ impl SpriteBtn {
             media_id: self.media,
             placement: self.placement,
             crop: self.crop,
+            hit_only: self.hit_only,
             alpha_mask: self.alpha_mask,
             use_item_media: self.use_item_media,
             action_target: self.target,

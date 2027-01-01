@@ -135,17 +135,26 @@ pub fn populate_projection(
                         avail.insert("raid:clear_sel".into());
                     }
                     if r.hand.len() > HAND {
-                        avail.insert("raid:hand_page".into());
+                        avail.extend(["raid:hand_page", "nav:l", "nav:r"].map(String::from));
                     }
                     if r.pending_retreat_or_move {
                         if !adjacent_rooms(r, t).is_empty() {
-                            avail.insert("raid:move".into());
+                            avail.extend(["raid:move", "nav:left", "nav:right"].map(String::from));
+                            if st.office.room.is_some() {
+                                avail.insert("raid:confirm_room".into());
+                            }
                         }
                         if default_move(r, t).is_some() {
                             avail.insert("raid:execute".into());
                         }
                     } else {
                         avail.insert("raid:select_card".into());
+                        if !r.hand.is_empty() {
+                            avail.extend(["nav:left", "nav:right"].map(String::from));
+                            if st.ui.hand_focus.is_some() {
+                                avail.insert("raid:confirm_card".into());
+                            }
+                        }
                         if !r.selected_cards.is_empty() {
                             avail.insert("raid:execute".into());
                         }
@@ -256,7 +265,12 @@ pub fn populate_projection(
                     }
                 }
                 lists.insert("raid_hand".into(), hand_items);
-                if let Some(first_sel) = r.selected_cards.last() {
+                if let Some(card) = st.ui.hand_focus.and_then(|i| r.hand.get(start + i)) {
+                    values.insert(
+                        "selected_item".into(),
+                        format!("slot_{}", card.instance_id).into(),
+                    );
+                } else if let Some(first_sel) = r.selected_cards.last() {
                     values.insert("selected_item".into(), first_sel.clone().into());
                 } else {
                     values.insert("selected_item".into(), "".into());
@@ -333,6 +347,14 @@ pub fn populate_projection(
                     .enumerate()
                 {
                     tracks.insert(format!("combo_{i}"), media(B, &format!("cdc_a{id:02}")));
+                }
+                if r.pending_retreat_or_move
+                    && let Some(room) = st
+                        .office
+                        .room
+                        .and_then(|i| adjacent_rooms(r, t).get(i).copied())
+                {
+                    values.insert("selected_item".into(), format!("room_{}", room.id).into());
                 }
                 project_rooms(data, r, map, &st.ui.unit_motion, proj);
             }
@@ -586,6 +608,9 @@ pub fn apply_action(
     if a.target.starts_with("raid:") {
         st.ui.cutin = None;
         st.ui.cutin_motion = Default::default();
+        if a.target != "raid:confirm_card" {
+            st.ui.hand_focus = None;
+        }
     }
     match a.target.as_str() {
         "office:treasures" | "office:combos" => {
@@ -618,7 +643,36 @@ pub fn apply_action(
                 .selected_cards
                 .clear();
         }
-        "raid:hand_page" => {
+        "nav:left" | "nav:right" => {
+            let r = st.campaign.raid.as_ref().ok_or("not in raid")?;
+            if r.pending_retreat_or_move {
+                let count = adjacent_rooms(r, t).len();
+                if count == 0 {
+                    return Err("no adjacent room".into());
+                }
+                st.office.room = Some(super::flow::cycle(
+                    st.office.room,
+                    count,
+                    a.target == "nav:right",
+                ));
+                return Ok(Some(audio));
+            }
+            let count = r
+                .hand
+                .len()
+                .saturating_sub(st.ui.hand_page * HAND)
+                .min(HAND);
+            if count == 0 {
+                return Err("empty hand".into());
+            }
+            st.ui.hand_focus = Some(super::flow::cycle(
+                st.ui.hand_focus,
+                count,
+                a.target == "nav:right",
+            ));
+        }
+        "raid:hand_page" | "nav:l" | "nav:r" => {
+            st.ui.hand_focus = None;
             let pages = st
                 .campaign
                 .raid
@@ -627,7 +681,8 @@ pub fn apply_action(
                 .hand
                 .len()
                 .div_ceil(HAND);
-            st.ui.hand_page = st.ui.hand_page.saturating_add(1) % pages.max(1);
+            st.ui.hand_page =
+                super::flow::cycle(Some(st.ui.hand_page), pages.max(1), a.target != "nav:l");
         }
         "raid:prev" => st.ui.result_page = st.ui.result_page.saturating_sub(1),
         "raid:next" => st.ui.result_page += 1,
@@ -649,7 +704,14 @@ pub fn apply_action(
             tick(data, st, 0)?;
             st.feedback = format!("raid_started:{bid}");
         }
+        "raid:confirm_room" => {
+            let raid = st.campaign.raid.as_mut().ok_or("not in raid")?;
+            let index = st.office.room.take().ok_or("missing room focus")?;
+            let id = adjacent_rooms(raid, t).get(index).ok_or("missing room")?.id;
+            move_room(raid, t, id)?;
+        }
         "raid:move" => {
+            st.office.room = None;
             let id = a
                 .item_id
                 .as_deref()
@@ -658,10 +720,19 @@ pub fn apply_action(
                 .parse()?;
             move_room(st.campaign.raid.as_mut().ok_or("not in raid")?, t, id)?;
         }
-        "raid:select_card" => {
-            let raw = a.item_id.as_deref().ok_or("missing hand card")?;
-            let iid = raw.strip_prefix("slot_").unwrap_or(raw).to_owned();
+        "raid:select_card" | "raid:confirm_card" => {
             let r = st.campaign.raid.as_mut().ok_or("not in raid")?;
+            let iid = if a.target == "raid:confirm_card" {
+                let i = st.ui.hand_focus.ok_or("missing hand focus")?;
+                r.hand
+                    .get(st.ui.hand_page * HAND + i)
+                    .ok_or("missing hand card")?
+                    .instance_id
+                    .clone()
+            } else {
+                let raw = a.item_id.as_deref().ok_or("missing hand card")?;
+                raw.strip_prefix("slot_").unwrap_or(raw).to_owned()
+            };
             if r.pending_retreat_or_move || !r.hand.iter().any(|x| x.instance_id == iid) {
                 return Err("invalid card selection".into());
             }
@@ -689,6 +760,7 @@ pub fn apply_action(
             if let Some(r) = &mut st.campaign.raid
                 && r.pending_retreat_or_move
             {
+                st.office.room = None;
                 let id = default_move(r, t).ok_or("no route")?;
                 move_room(r, t, id)?;
                 return Ok(Some(audio));

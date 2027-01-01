@@ -2,11 +2,13 @@ extends "res://common/AoiViewportShell.gd"
 
 func _init() -> void:
 	title_id = "kaitou"
+	default_keys = [KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_Q, KEY_E]
 	key_actions = [
 		"nav:up", "nav:down", "nav:left", "nav:right", "nav:l", "nav:r",
 		"confirm", "cancel", "skip_hold", "open:option",
 	]
 	confirm_actions = ["advance", "calendar:confirm", "logo:skip"]
+	keyboard_confirm_actions = ["office:confirm", "map:confirm", "raid:confirm_card", "raid:confirm_room"]
 	cancel_actions = [
 		"modal:cancel", "detail:close", "back", "keyconfig:back", "extra:back",
 		"cards:cancel", "growth:close", "ranking:close", "treasures:close",
@@ -14,13 +16,6 @@ func _init() -> void:
 	]
 	option_actions = ["office:option", "open:option"]
 	active_tick_screens = ["Logo", "InfiltrationWnd"]
-
-func _sync_page() -> void:
-	super._sync_page()
-	# The advance hit mask shares the message backing. Draw the backing only once.
-	var advance: AoiSpriteButton = loader.find_child("msg_advance", true, false) as AoiSpriteButton
-	if advance != null:
-		advance.self_modulate.a = 0.0
 
 func _ready() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()

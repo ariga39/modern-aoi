@@ -74,6 +74,7 @@ func _backing_changed(low: Image, high: Image) -> bool:
 			var delta: Color = low.get_pixelv(point) - high.get_pixelv(point)
 			difference += absf(delta.r) + absf(delta.g) + absf(delta.b)
 			samples += 3
+	print("Dialogue mean RGB difference: ", difference * 255.0 / samples)
 	return difference / samples > 4.0 / 255.0
 
 func _opacity() -> String:
@@ -218,6 +219,19 @@ func _play() -> String:
 	loader.send("title:hover:1")
 	if not _button("open:option") or loader.view["screen_id"] != "OptionWnd":
 		return "Could not open options from Title"
+	loader.send("option:keyconfig")
+	loader.send("keyconfig:binding:3")
+	_key(KEY_X, true)
+	_key(KEY_X, false)
+	loader.send("keyconfig:apply")
+	loader.send("back")
+	loader.send("open:load")
+	_key(KEY_X, true)
+	_key(KEY_X, false)
+	if loader.last_event.get("target") != "nav:right" or loader.view["lists"]["slots"][0]["instance_id"] != "slot_10":
+		return "Rebound key did not advance the save page"
+	loader.send("back")
+	loader.send("open:option")
 	for target: String in ["opt:text_speed:4", "opt:alpha:0", "opt:skip:all"]:
 		if not _button(target) or loader.view["values"][target] != true:
 			return "Option did not apply: " + target
@@ -324,8 +338,10 @@ func _run() -> void:
 			_key(KEY_CTRL, false)
 		while loader.pending > 0:
 			await process_frame
+		loader.audio.stop_all()
 	shell.free()
-	await create_timer(0.15).timeout
+	# Allow the audio mixer to release pending stream playbacks before shutdown.
+	await create_timer(0.5).timeout
 	if failure.is_empty():
 		print("KAITOU_PLAY_SHELL_PASS")
 	else:

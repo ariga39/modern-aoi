@@ -40,8 +40,16 @@ func apply_settings(bridge: AoiBridge) -> void:
 
 func consume(bridge: AoiBridge) -> void:
 	var commands: Array = JSON.parse_string(bridge.drain_audio_json())
+	consume_commands(bridge, commands)
+
+func consume_commands(bridge: AoiBridge, commands: Array) -> void:
 	for cmd: Dictionary in commands:
 		var channel: String = cmd["channel"]
+		if channel in ["pause-bgm", "resume-bgm"]:
+			for active: AudioStreamPlayer in get_children():
+				if active.get_meta("channel") == "bgm":
+					active.stream_paused = channel == "pause-bgm"
+			continue
 		if channel in ["bgm", "voice"] or channel.begins_with("stop-"):
 			stop_channel(channel.trim_prefix("stop-"))
 		if channel.begins_with("stop-"):

@@ -46,6 +46,11 @@ macro_rules! action_targets {
 pub(super) use action_targets;
 
 action_targets!(OfficeAction {
+    Confirm => "office:confirm",
+    Left => "nav:left",
+    Right => "nav:right",
+    PrevFloor => "nav:l",
+    NextFloor => "nav:r",
     GrowthUp => "growth:up",
     PreparaExec => "prepara:exec",
     NextWeek => "office:next_week",
@@ -561,8 +566,50 @@ pub(super) fn apply_action(
     use OfficeAction::*;
     let t = &data.tables;
     let mut audio = Vec::new();
+    let map_id = if st.screen == Screen::OfficeMapView {
+        current_target(st, &targets(st))
+    } else {
+        None
+    };
     let o = &mut st.office;
     match action {
+        Left | Right if st.screen == Screen::OfficeMapView => {
+            let id = map_id.ok_or("missing building")?;
+            let floor = *floors(data, id).get(o.floor).ok_or("missing floor")?;
+            let count = t
+                .rooms
+                .iter()
+                .filter(|r| r.build_id == id && r.floor == floor)
+                .count();
+            if count == 0 {
+                return Err("empty floor".into());
+            }
+            o.room = Some(super::flow::cycle(o.room, count, action == Right));
+        }
+        Left | Right => {
+            let ids: Vec<_> = st
+                .campaign
+                .buildings
+                .iter()
+                .filter(|s| s.is_open())
+                .map(|s| s.id)
+                .collect();
+            if ids.is_empty() {
+                return Err("no open target".into());
+            }
+            let current = ids.iter().position(|&id| Some(id) == o.selected);
+            o.selected = Some(ids[super::flow::cycle(current, ids.len(), action == Right)]);
+            o.hovered = None;
+        }
+        PrevFloor | NextFloor => {
+            let levels = floors(data, map_id.ok_or("missing building")?);
+            if levels.is_empty() {
+                return Err("missing floor".into());
+            }
+            o.floor = super::flow::cycle(Some(o.floor), levels.len(), action == NextFloor);
+            o.room = None;
+        }
+        Confirm => open_map(st, st.screen == Screen::OfficeWnd),
         NextWeek => audio = advance_campaign_week(data, st, p, profile)?,
         Gather | TabGather | TabRaid | Prepara => {
             let slot = if action == Prepara {
@@ -594,8 +641,7 @@ pub(super) fn apply_action(
         }
         Up => o.sidebar = o.sidebar.saturating_sub(1),
         Down => o.sidebar += 1,
-        Hover(id) if st.screen == Screen::OfficeGatherMap => o.hovered = Some(id),
-        Hover(id) => o.selected = Some(id),
+        Hover(id) => o.hovered = Some(id),
         Select(_) | Side(_) => {
             let id = match action {
                 Select(id) => id,
@@ -635,8 +681,14 @@ pub(super) fn apply_action(
             }
             open_map(st, st.screen == Screen::OfficeWnd && action == View);
         }
-        MapUp => o.floor += 1,
-        MapDown => o.floor = o.floor.saturating_sub(1),
+        MapUp | MapDown => {
+            o.room = None;
+            o.floor = if action == MapUp {
+                o.floor + 1
+            } else {
+                o.floor.saturating_sub(1)
+            };
+        }
         MapModeGather | MapModeRaid => {
             o.raid = action == MapModeRaid;
             o.browse = false;
@@ -668,6 +720,7 @@ pub(super) fn apply_action(
             }
             let delta = if action == MapNext { 1 } else { ids.len() - 1 };
             st.office.selected = Some(ids[(i + delta) % ids.len()]);
+            st.office.room = None;
             st.office.floor = 0;
         }
         Status | Growth => {
@@ -925,8 +978,16 @@ fn open_map(st: &mut KaitouState, view_only: bool) {
                 .iter()
                 .any(|s| Some(s.id) == o.selected && s.info >= s.info_max));
     o.browse = false;
+    o.room = None;
     o.floor = 0;
     st.push_screen(Screen::OfficeMapView);
+}
+
+fn current_target(st: &KaitouState, ids: &[i32]) -> Option<i32> {
+    st.office
+        .selected
+        .filter(|id| ids.contains(id))
+        .or_else(|| ids.first().copied())
 }
 
 fn targets(st: &KaitouState) -> Vec<i32> {
@@ -1067,7 +1128,10 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
             for (s, d) in c.buildings.iter().zip(&t.buildings) {
                 let id = d.id;
                 let selected = o.selected == Some(id);
-                v.insert(format!("highlight:pin_{id}"), selected.into());
+                v.insert(
+                    format!("highlight:pin_{id}"),
+                    (selected || o.hovered == Some(id)).into(),
+                );
                 v.insert(format!("floors_{id}"), d.floors.into());
                 v.insert(format!("pin_name_{id}"), (id - 1).clamp(0, 24).into());
                 v.insert(format!("pin_vigil_{id}"), s.vigilance.clamp(0, 6).into());
@@ -1087,7 +1151,9 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
                 items.push(item);
                 a.insert(OfficeAction::Select(id).to_target());
                 a.insert(OfficeAction::Hover(id).to_target());
+                a.extend(["nav:left", "nav:right"].map(String::from));
                 if selected {
+                    a.insert("office:confirm".into());
                     v.insert(
                         if gather {
                             "office_gather_dots"
@@ -1164,11 +1230,7 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
         }
         Screen::OfficeMapView => {
             let ids = targets(st);
-            let id = o
-                .selected
-                .filter(|id| ids.contains(id))
-                .or_else(|| ids.first().copied())
-                .unwrap_or_default();
+            let id = current_target(st, &ids).unwrap_or_default();
             let levels = floors(data, id);
             let floor = levels.get(o.floor).copied().unwrap_or_default();
             k.insert("floor".into(), format!("{id}_{floor}"));
@@ -1186,7 +1248,21 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
                 .into(),
             );
             if let Some(d) = t.buildings.iter().find(|d| d.id == id) {
-                v.insert("map_name".into(), format!("{}  {floor}F", d.name).into());
+                let mut name = format!("{}  {floor}F", d.name);
+                if levels.len() > 1 {
+                    a.extend(["nav:l", "nav:r"].map(String::from));
+                }
+                let mut rooms = t
+                    .rooms
+                    .iter()
+                    .filter(|r| r.build_id == id && r.floor == floor);
+                if rooms.clone().next().is_some() {
+                    a.extend(["nav:left", "nav:right"].map(String::from));
+                }
+                if let Some(room) = o.room.and_then(|i| rooms.nth(i)) {
+                    name.push_str(&format!("  #{}", room.id));
+                }
+                v.insert("map_name".into(), name.into());
             }
             if o.floor > 0 {
                 a.insert(OfficeAction::MapDown.to_target());

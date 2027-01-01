@@ -88,6 +88,21 @@ mod tests {
         }
     }
     #[test]
+    fn hit_only_defaults_to_false() {
+        let plain = serde_json::to_value(button("plain").node(0)).unwrap();
+        assert!(plain.get("hit_only").is_none());
+        assert!(matches!(
+            serde_json::from_value(plain).unwrap(),
+            NodeKind::SpriteButton {
+                hit_only: false,
+                ..
+            }
+        ));
+        let hit = serde_json::to_value(button("hit").hit_only().node(0)).unwrap();
+        assert_eq!(hit["hit_only"], true);
+        assert_eq!(hit["alpha_mask"], true);
+    }
+    #[test]
     fn layers_shift_roots_only() {
         let mut scene = SceneBuilder::new("test", (640, 480));
         scene

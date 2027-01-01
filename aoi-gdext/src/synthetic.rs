@@ -67,6 +67,7 @@ fn button(id: &str, asset: &str, target: &str, x: f32, y: f32) -> NodeKind {
         hover_target: None,
         action_target: target.into(),
         z: 1,
+        hit_only: false,
         alpha_mask: true,
         use_item_media: false,
     }
@@ -122,7 +123,14 @@ impl TitleAdapter for SyntheticTitle {
             vec!["save", "cancel"]
         } else {
             vec![
-                "select", "flip", "reorder", "open", "volume", "play", "tick",
+                "select",
+                "flip",
+                "nav:right",
+                "reorder",
+                "open",
+                "volume",
+                "play",
+                "tick",
             ]
         };
         let script = aoi_assets::spact::script(
@@ -173,7 +181,7 @@ impl TitleAdapter for SyntheticTitle {
         match a.target.as_str() {
             "select" => s.selected = a.item_id.clone().ok_or("missing item")?,
             "flip" => s.page = !s.page,
-            "reorder" => s.reverse = !s.reverse,
+            "nav:right" | "reorder" => s.reverse = !s.reverse,
             "open" => s.modal = true,
             "cancel" => s.modal = false,
             "save" => {
@@ -289,6 +297,7 @@ impl TitleAdapter for SyntheticTitle {
                         hover_target: None,
                         action_target: "play".into(),
                         z: 1,
+                        hit_only: false,
                         alpha_mask: true,
                         use_item_media: false,
                     }],
