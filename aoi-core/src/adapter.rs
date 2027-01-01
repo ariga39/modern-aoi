@@ -17,6 +17,14 @@ pub trait TitleAdapter: VmHost {
     fn autoload_slot0(&self) -> bool {
         true
     }
+    fn initial_audio(
+        &self,
+        _p: &crate::profile::Progress,
+        _profile: &crate::profile::Profile,
+        _policy: &StreamerPolicy,
+    ) -> Vec<crate::session::AudioCmd> {
+        Vec::new()
+    }
     fn project(
         &self,
         _p: &crate::profile::Progress,

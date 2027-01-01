@@ -372,11 +372,13 @@ mod tests {
         assert!(
             matches!(&blueprints::screen("Logo").unwrap().nodes[0],Node::SpriteButton{crop:CropMode::Cell{cols:4,rows:6,index_key},..} if index_key=="logo_frame")
         );
-        for i in 0..23 {
+        for i in 0..24 {
             assert_eq!(run.view().values["logo_frame"], i);
             assert_eq!(run.send("tick", 2.into()).values["logo_frame"], i);
             run.send("tick", 1.into());
         }
+        assert_eq!(run.send("tick", 17.into()).values["logo_frame"], 23);
+        run.send("tick", 1.into());
         assert_eq!(run.view().screen_id, "Title");
         run.send("open:option", Default::default());
         let p = run.send("option:keyconfig", Default::default());

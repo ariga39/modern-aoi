@@ -33,6 +33,11 @@ def fixtures(root):
 
     for sub in ["art", "hd/art", "voice", "se", "chime", "streamer/art"]:
         (root / sub).mkdir(parents=True)
+    header = struct.pack("<8s7I", b"AOIMOV01", 2, 2, 10, 1, 2, 16000, 3200)
+    frames = bytes([255, 0, 0, 255]) * 4 + bytes([0, 255, 0, 255]) * 4
+    pcm = struct.pack("<ff", 0.01, -0.01) * 3200
+    for name in ("a", "b"):
+        (root / name).write_bytes(header + frames + pcm)
     font = ImageFont.truetype("arial.ttf", 19)
     small = ImageFont.truetype("arial.ttf", 14)
     ink = "#e2f6ff"
@@ -156,6 +161,9 @@ def test_orbit(binary, root):
     # On Windows the open handle prevents replacement of the last file in the batch.
     with slot.open("rb"):
         run("reload", "ORBIT SHELL PASS")
+    (root / "a").unlink()
+    (root / "b").write_bytes(b"AOIMOV01")
+    run("broken", "ORBIT MEDIA ERRORS PASS")
     if before != (slot.read_bytes(), bank.read_bytes()) or original != studio.read_bytes():
         raise SystemExit("Cross-title save or failed transaction changed a checkpoint")
 
@@ -239,6 +247,10 @@ def main():
         OUT.mkdir(exist_ok=True, parents=True)
         with tempfile.TemporaryDirectory() as tmp:
             fixtures(Path(tmp))
+            log = run_engine(binary, "--rendering-method", "gl_compatibility", "--script",
+                             "res://tests/test_shell_input.gd", "--", tmp, Path(tmp) / "input")
+            if "SHELL INPUT PASS" not in log:
+                raise SystemExit("Shell input failed")
             phases = [("save", "MOLD2 SAVED"), ("reload", "MOLD2 PASS"), ("invalid", "MOLD2 REJECTED")]
             for phase, marker in phases:
                 if phase == "invalid":

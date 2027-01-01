@@ -570,6 +570,7 @@ pub(super) fn apply_action(
                 5
             } else {
                 o.raid = action == TabRaid;
+                o.hovered = None;
                 o.selected = None;
                 o.view_only = false;
                 o.sidebar = 0;
@@ -593,6 +594,7 @@ pub(super) fn apply_action(
         }
         Up => o.sidebar = o.sidebar.saturating_sub(1),
         Down => o.sidebar += 1,
+        Hover(id) if st.screen == Screen::OfficeGatherMap => o.hovered = Some(id),
         Hover(id) => o.selected = Some(id),
         Select(_) | Side(_) => {
             let id = match action {
@@ -617,6 +619,7 @@ pub(super) fn apply_action(
                 _ => unreachable!(),
             };
             let o = &mut st.office;
+            o.hovered = None;
             if o.selected == Some(id) && st.screen == Screen::OfficeGatherMap {
                 open_map(st, false);
             } else {
@@ -624,6 +627,9 @@ pub(super) fn apply_action(
             }
         }
         Raid | View => {
+            if let Some(id) = o.hovered.take() {
+                o.selected = Some(id);
+            }
             if action == Raid {
                 o.raid = true;
             }
@@ -1080,10 +1086,7 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
                 item.selected = selected;
                 items.push(item);
                 a.insert(OfficeAction::Select(id).to_target());
-                // On the action map only a click should arm the second-click shortcut.
-                if st.screen == Screen::OfficeWnd {
-                    a.insert(OfficeAction::Hover(id).to_target());
-                }
+                a.insert(OfficeAction::Hover(id).to_target());
                 if selected {
                     v.insert(
                         if gather {
@@ -1096,6 +1099,8 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
                             .clamp(0, 4)
                             .into(),
                     );
+                }
+                if o.hovered.or(o.selected) == Some(id) {
                     let count = c
                         .trea_slots
                         .iter()

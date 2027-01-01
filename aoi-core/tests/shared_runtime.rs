@@ -43,6 +43,33 @@ fn field(s: &GameSession, key: &str) -> Value {
 }
 
 #[test]
+fn initial_audio_is_filtered_after_autoload_and_drained_once() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = Profile::open(root.path()).unwrap();
+    let mut p = Progress {
+        boundary: aoi_core::vm::runtime::Boundary::Movie("clip".into()),
+        ..Default::default()
+    };
+    p.vm.bgm = Some(7);
+    profile.save(0, String::new(), &p).unwrap();
+    let mut session = GameSession::new(
+        Box::<TestScriptTitle>::default(),
+        profile,
+        aoi_core::streamer::StreamerPolicy {
+            active: true,
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        json!(session.take_initial_audio()),
+        json!([{"channel":"bgm","cue":"7"}])
+    );
+    assert!(session.take_initial_audio().is_empty());
+}
+
+#[test]
 fn wait_and_skip_resume_once() {
     let root = tempfile::tempdir().unwrap();
     for skip in [false, true] {

@@ -1664,7 +1664,13 @@ mod tests {
             r.send(&format!("office:tab_{mode}"), None);
             let v = r.view();
             assert_eq!(v.values["office_dots_vis"], false);
-            assert!(!v.available_actions.contains("office:hover:1"));
+            assert!(v.available_actions.contains("office:hover:1"));
+            r.send("office:hover:1", Some("pin_1"));
+            let preview = r.view();
+            assert_eq!(preview.screen_id, "OfficeGatherMap");
+            assert_eq!(preview.variants["preview"], "on");
+            assert_eq!(preview.values["office_dots_vis"], false);
+            assert!(!preview.lists["pin_1"][0].selected);
             r.send("office:select:1", Some("pin_1"));
             let v = r.view();
             assert_eq!(v.screen_id, "OfficeGatherMap");

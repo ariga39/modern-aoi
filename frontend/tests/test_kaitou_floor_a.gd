@@ -86,7 +86,9 @@ func _exercise_profile() -> void:
 	loader = BlueprintLoader.new()
 	root.add_child(loader)
 	loader.start(bridge)
-	if _check(_screen() == "Title", "Expected cold start at Title"):
+	if _check(_screen() == "Logo", "Expected cold start at Logo"):
+		_send("logo:skip")
+		_expect(_screen() == "Title", "Logo skip failed")
 		await _exercise()
 
 func _capture(stem: String, screen: String) -> void:

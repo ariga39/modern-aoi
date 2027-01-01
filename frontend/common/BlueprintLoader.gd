@@ -51,6 +51,7 @@ func start(api: AoiBridge) -> void:
 		push_error("Policy connection failed")
 	audio.apply_settings(bridge)
 	render(BlueprintData.dict(JSON.parse_string(bridge.observe_json())))
+	audio.consume(bridge)
 
 func token(item: String = "") -> Dictionary:
 	return {"expected_rev":BlueprintData.integer(view["screen_rev"]), "policy_gen":generation, "item_id":null if item.is_empty() else item}

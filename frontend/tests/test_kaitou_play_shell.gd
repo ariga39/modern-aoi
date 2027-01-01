@@ -207,9 +207,15 @@ func _office_tutorial() -> String:
 func _play() -> String:
 	if loader.view["screen_id"] != "Logo":
 		return "Cold boot expected Logo, got " + str(loader.view["screen_id"])
+	if not loader.audio.is_channel_playing("se") or loader.audio.get_child(0).get_meta("source") != "logo":
+		return "Missing logo sound"
 	_click(UPPER)
 	if loader.view["screen_id"] != "Title" or not loader.audio.is_channel_playing("bgm"):
 		return "Logo skip did not reach Title with BGM"
+	var music: AudioStreamPlayer = loader.audio.get_child(0) as AudioStreamPlayer
+	if music.get_meta("channel") != "bgm" or music.get_meta("cue") != "2":
+		return "Unexpected title music"
+	loader.send("title:hover:1")
 	if not _button("open:option") or loader.view["screen_id"] != "OptionWnd":
 		return "Could not open options from Title"
 	for target: String in ["opt:text_speed:4", "opt:alpha:0", "opt:skip:all"]:
@@ -218,6 +224,10 @@ func _play() -> String:
 	_click(Vector2(100, 100), MOUSE_BUTTON_RIGHT)
 	if loader.view["screen_id"] != "Title":
 		return "Blank right click did not return to Title"
+	if not is_instance_valid(music) or not music.playing:
+		return "Title music restarted"
+	if OS.get_cmdline_user_args().has("--boot-media"):
+		return ""
 	var opening: String = _start_game()
 	if not opening.is_empty():
 		return opening

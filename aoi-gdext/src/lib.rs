@@ -1,6 +1,7 @@
 use godot::prelude::*;
 mod bridge;
 mod media;
+mod movie;
 mod profile_stats;
 pub mod registry;
 struct Aoi;

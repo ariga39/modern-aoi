@@ -327,6 +327,15 @@ impl Data {
 }
 
 impl TitleAdapter for Data {
+    fn initial_audio(
+        &self,
+        p: &aoi_core::profile::Progress,
+        _: &aoi_core::profile::Profile,
+        _: &StreamerPolicy,
+    ) -> Vec<aoi_core::session::AudioCmd> {
+        flow::initial_audio(p)
+    }
+
     fn autoload_slot0(&self) -> bool {
         false
     }

@@ -1,6 +1,7 @@
 class_name AoiViewportShell
 extends Control
 
+const MovieOverlay = preload("res://common/AoiMovieOverlay.gd")
 const DebugOverlay = preload("res://common/AoiDebugOverlay.gd")
 const SKIP_INTERVAL: float = 1.0 / 25.0
 
@@ -13,6 +14,7 @@ var active_tick_screens: Array[String] = []
 
 var bridge: AoiBridge
 var loader: BlueprintLoader
+var movie: MovieOverlay
 var debug_overlay: DebugOverlay
 var streamer_on: bool = false
 var skip_held: bool = false
@@ -37,6 +39,9 @@ func boot_shell(game_dir: String, profile_dir: String, tsv_path: String, hd_dir:
 	add_child(loader)
 	if loader.rendered.connect(_sync_page) != OK:
 		return "Could not connect page updates"
+	movie = MovieOverlay.new()
+	movie.loader = loader
+	add_child(movie)
 	loader.start(bridge)
 	debug_overlay = DebugOverlay.new()
 	add_child(debug_overlay)
@@ -46,6 +51,7 @@ func boot_shell(game_dir: String, profile_dir: String, tsv_path: String, hd_dir:
 # Run after reconciliation and before the new page's audio commands are consumed.
 func _sync_page() -> void:
 	var values: Dictionary = loader.view["values"]
+	movie.sync(values)
 	var changed: bool = _line_id != values.get("line_id") or _history_len != values.get("history_len")
 	if changed and _line_id != null and not loader.audio.keep_voice_on_advance:
 		loader.audio.stop_channel("voice")
@@ -83,6 +89,8 @@ func _process(delta: float) -> void:
 			Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
 	elif _idle > 0.0:
 		_show_cursor()
+	if movie.active_request_id >= 0:
+		return
 	var skipping: bool = BlueprintData.flag(values.get("skip_mode", false))
 	if _dialogue != null:
 		if skipping or skip_held:
@@ -152,6 +160,20 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		_show_cursor()
 	if loader == null or loader.view.is_empty():
+		return
+	if movie.active_request_id >= 0 and event.is_pressed():
+		var skip: bool = false
+		if event is InputEventMouseButton:
+			skip = (event as InputEventMouseButton).button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]
+		elif event is InputEventKey:
+			var code: Key = (event as InputEventKey).keycode
+			var bindings: Array = BlueprintData.array(BlueprintData.dict(loader.view["values"]).get("key_bindings", []))
+			skip = _key_action(code, bindings) in ["confirm", "cancel", "movie:skip"]
+			if code == KEY_F9 and not event.is_echo():
+				var _handled: bool = _key_pressed(code)
+		get_viewport().set_input_as_handled()
+		if skip and not event.is_echo():
+			movie.skip()
 		return
 	if event is InputEventKey:
 		var key: InputEventKey = event as InputEventKey

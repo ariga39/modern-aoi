@@ -310,7 +310,7 @@ func _extras() -> void:
 	var err: String = bridge.boot("kaitou", args[0], args[1], args[2] if scale_factor == 2 else "", args[3] if scale_factor == 2 else "", false)
 	if _check(err.is_empty(), err):
 		loader.start(bridge)
-		if _screen() == "Logo":
+		if _check(_screen() == "Logo", "Expected Logo after reboot"):
 			_send("logo:skip")
 		_expect(_actions().has("open:extra"), "Expected Extra unlocked after reboot")
 		if not failed:

@@ -109,6 +109,7 @@ pub fn preview(adapter: Box<dyn TitleAdapter>) -> Result<(ScreenBlueprint, Title
 }
 
 pub struct GameSession {
+    initial_audio: Vec<AudioCmd>,
     adapter: Box<dyn TitleAdapter>,
     progress: Progress,
     profile: Profile,
@@ -126,6 +127,7 @@ impl GameSession {
         adapter.classify(&mut policy);
         profile.settings.streamer = policy.active;
         let mut s = Self {
+            initial_audio: Vec::new(),
             adapter,
             profile,
             policy,
@@ -140,7 +142,12 @@ impl GameSession {
             script_rt::preserve_media_watermark(&mut s.progress, 0)?;
         }
         s.validate_with(&s.progress, &s.profile)?;
+        s.initial_audio = s.adapter.initial_audio(&s.progress, &s.profile, &s.policy);
+        s.initial_audio.retain(|cmd| cmd.allowed(&s.policy));
         Ok(s)
+    }
+    pub fn take_initial_audio(&mut self) -> Vec<AudioCmd> {
+        std::mem::take(&mut self.initial_audio)
     }
     pub fn settings(&self) -> &crate::profile::Settings {
         &self.profile.settings
@@ -224,6 +231,7 @@ impl GameSession {
     pub fn set_streamer(&mut self, on: bool) -> SemanticSnapshot {
         if self.policy.toggle(on) {
             self.profile.settings.streamer = on;
+            self.initial_audio.retain(|cmd| cmd.allowed(&self.policy));
             self.screen_rev += 1;
         }
         self.observe()
