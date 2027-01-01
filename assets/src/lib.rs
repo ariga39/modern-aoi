@@ -21,6 +21,7 @@ pub fn dialogue_tag(tag: &str) -> Option<Option<usize>> {
 }
 pub mod agf;
 pub mod agf_pack;
+pub mod spani;
 pub mod vf2;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 

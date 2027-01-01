@@ -2,7 +2,7 @@ use super::{Data, host, tables};
 use aoi_assets::vfs_mount::Mount;
 use aoi_core::adapter::{AudioFormat::*, Corpus, Result, TitleConfig};
 
-const BASES: &[&str] = &[
+pub(crate) const BASES: &[&str] = &[
     "chipa", "chipb", "box", "std", "kao", "ev", "logo", "se", "bmdata", "bmap", "unit", "voice",
     "bgm", "obj", "testa", "testb",
 ];
@@ -32,6 +32,7 @@ pub const CONFIG: TitleConfig<Data> = TitleConfig {
         verify_mount,
         audio: &[
             ("logo", ".wav", PcmWave),
+            ("up110", ".wav", PcmWave),
             ("se", ".wav", PcmWave),
             ("chipa", ".wav", PcmWave),
             ("unit", ".wav", PcmWave),
@@ -75,6 +76,24 @@ fn verify_mount(m: &Mount) -> Result<()> {
             m.read(winner, name)?;
         }
         println!("{patch}: overrides={replacements} additions={additions}");
+    }
+    for (a, n) in m
+        .entries()
+        .filter(|(a, n)| *a == "ev" && n.starts_with("ani") && n.ends_with(".txt"))
+    {
+        let file = format!("{}.agf", n.trim_end_matches(".txt"));
+        let (prefix, size) = m.read_prefix(a, &file, 128)?;
+        let header = aoi_assets::agf::header_prefix(&prefix, size)?;
+        let [w, h] = [56, 60].map(|offset| {
+            f32::from_le_bytes(prefix[offset..offset + 4].try_into().unwrap()) as usize
+        });
+        if w == 0 || h == 0 || !header.width.is_multiple_of(w) || !header.height.is_multiple_of(h) {
+            return Err("invalid animation grid".into());
+        }
+        aoi_assets::spani::FrameList::parse(
+            &m.read(a, n)?,
+            ((header.width / w) * (header.height / h)).try_into()?,
+        )?;
     }
     tables::load(m)?;
     Ok(())
