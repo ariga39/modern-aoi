@@ -549,6 +549,20 @@ mod tests {
                 label: String::new(),
             });
         }
+        data.tables.buildings.push(crate::tables::BuildingDef {
+            id: 1,
+            name: String::new(),
+            short_name: String::new(),
+            sprite_id: 0,
+            rank: 1,
+            flag: 0,
+            start: 0,
+            end: -1,
+            floors: 1,
+            info_max: 1,
+        });
+        st.campaign.buildings = crate::campaign::CampaignState::new(&data.tables).buildings;
+        st.screen = Screen::OfficeMapView;
         st.campaign.week = 1;
         st.campaign.deck = st.campaign.raid.take().unwrap().hand;
         let dir = tempfile::tempdir().unwrap();

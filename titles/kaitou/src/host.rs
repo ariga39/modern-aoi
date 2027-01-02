@@ -1,6 +1,6 @@
 use super::{
     Data, agf,
-    campaign::{CampaignState, DeckCard},
+    campaign::{CG020, CampaignState, DeckCard},
     state::KaitouState,
 };
 use aoi_assets::aoimy01::{HostOpcode, Instruction, Opcode, Value};
@@ -166,16 +166,27 @@ fn execute_typed(
             stop = Some(Boundary::Custom("WeekEffect".into()));
         }
         0x83 => {
-            // Adds carryover bonus to total and carryover points
-            c.total_points = c.total_points.saturating_add(c.ng_plus_carryover);
-            c.carryover_points = c.carryover_points.saturating_add(c.ng_plus_carryover);
+            let bonus = vars
+                .global
+                .get(&CG020)
+                .copied()
+                .unwrap_or(c.ng_plus_carryover);
+            for index in [20, 70] {
+                let value = vars.get((2, index)).saturating_add(bonus);
+                vars.set((2, index), value);
+            }
+            c.total_points = c.total_points.saturating_add(bonus);
+            c.carryover_points = c.carryover_points.saturating_add(bonus);
         }
         0x94..=0x98 => {
             let id = vars.number(&args[0])?;
             match h.byte {
                 0x96 => output = Some(c.ranking_rank_of(id)),
                 0x97 if id <= 0 => output = Some(c.season_points),
-                0x98 if id <= 0 => c.season_points = vars.number(&args[1])?.max(0),
+                0x98 if id <= 0 => {
+                    c.season_points = vars.number(&args[1])?.max(0);
+                    vars.set((2, 45), c.season_points);
+                }
                 _ => {
                     let idx = c
                         .rivals
@@ -285,6 +296,7 @@ fn execute_typed(
                 b.sabotage = 0;
             }
             b.rival_id = rid;
+            vars.set((2, 175), rid);
             c.raid_rival_id = rid;
             c.raid_rival_active = rid != 0;
         }

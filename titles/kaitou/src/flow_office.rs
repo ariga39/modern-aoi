@@ -2,7 +2,7 @@ use super::{
     Data,
     bp_office::{CARDS, FILTERS},
     bp_records::{COMBOS, RANKS, TABS, TREASURES},
-    script_flow::{advance_campaign_week, run_event_slot},
+    script_flow::{advance_campaign_week, bind_target, run_event_slot, weekly_event},
     state::{Detail, KaitouState, ModalState, Screen, ScriptOwner, TitleSettings, extension},
 };
 use aoi_core::{
@@ -561,7 +561,9 @@ pub(super) fn execute_preparation(
         .ok_or("missing preparation stock")?;
     *stock += gain;
     st.feedback = format!("prepara_ok:{idx}");
-    advance_campaign_week(data, st, p, profile)
+    p.vm.vars.set((2, 161), data.tables.preparations[idx].id);
+    p.vm.vars.set((2, 162), gain);
+    weekly_event(8, data, st, p, profile)
 }
 
 pub(super) fn apply_action(
@@ -619,9 +621,19 @@ pub(super) fn apply_action(
             o.room = None;
         }
         Confirm => open_map(st, st.screen == Screen::OfficeWnd),
-        NextWeek => audio = advance_campaign_week(data, st, p, profile)?,
-        Gather | TabGather | TabRaid | Prepara => {
-            let slot = if action == Prepara {
+        NextWeek if st.screen == Screen::OfficeWnd => {
+            audio = advance_campaign_week(data, st, p, profile)?
+        }
+        NextWeek => return Err("invalid weekly confirmation".into()),
+        Gather | TabGather | TabRaid | Prepara | Ranking
+            if st.screen != Screen::InfiltrationWnd =>
+        {
+            let slot = if action == Ranking {
+                o.page = 0;
+                o.detail = None;
+                st.push_screen(Screen::RankingWnd);
+                20
+            } else if action == Prepara {
                 o.preparation_preview = false;
                 st.push_screen(Screen::PreparaWnd);
                 5
@@ -639,7 +651,7 @@ pub(super) fn apply_action(
                 return_screen: st.screen.clone(),
                 return_stack: st.nav_stack.clone(),
             };
-            audio = run_event_slot(slot, true, owner, data, st, p, profile)?;
+            audio = run_event_slot(slot, owner, data, st, p, profile)?;
         }
         Sidebar => {
             o.rivals = !o.rivals;
@@ -746,11 +758,10 @@ pub(super) fn apply_action(
                 .deck
                 .clone_from(o.deck_before.as_ref().ok_or("missing deck snapshot")?);
         }
-        Ranking | Treasures | Combos if st.screen != Screen::InfiltrationWnd => {
+        Treasures | Combos if st.screen != Screen::InfiltrationWnd => {
             o.page = 0;
             o.detail = None;
             st.push_screen(match action {
-                Ranking => Screen::RankingWnd,
                 Treasures => Screen::TreasureList,
                 _ => Screen::ComboList,
             });
@@ -808,25 +819,26 @@ pub(super) fn apply_action(
             o.preparation_preview = true;
         }
         GatherPick => {
+            if !matches!(st.screen, Screen::OfficeMapView | Screen::OfficeGatherMap) {
+                return Err("invalid gathering screen".into());
+            }
             let bid: i32 = a
                 .item_id
                 .as_deref()
                 .and_then(|s| s.strip_prefix("bld_"))
                 .and_then(|n| n.parse().ok())
                 .ok_or("missing building id")?;
-            let gather_lv = st.campaign.levels.get(18).copied().unwrap_or(0) as i32;
-            let slot = st
+            let building = st
                 .campaign
                 .buildings
-                .iter_mut()
+                .iter()
                 .find(|b| b.id == bid)
                 .ok_or("unknown building")?;
-            let added = slot.add_info(1 + gather_lv);
-            if added <= 0 {
+            if building.info >= building.info_max {
                 return Err("building intel already max".into());
             }
-            st.feedback = format!("gathered:{bid}:+{added}");
-            audio = advance_campaign_week(data, st, p, profile)?;
+            bind_target(data, st, p, bid)?;
+            audio = weekly_event(7, data, st, p, profile)?;
         }
         PreparaPick(_) | PreparaExec => {
             let idx = if let PreparaPick(i) = action {

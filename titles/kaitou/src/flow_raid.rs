@@ -3,13 +3,13 @@ use super::{
     bp_office::{B, BUILD, media},
     bp_raid::{HAND, RESULTS},
     campaign::RaidState,
-    flow::advance_campaign_week,
     flow_office::card_chip_entry,
     raid::{
         adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
-        execute_play, move_room, retreat_raid, room_display_name, selected_power_and_combos,
-        settle_raid, start_raid, target_difficulty,
+        move_room, resolve_play, retreat_raid, roll_guard, room_display_name,
+        selected_power_and_combos, settle_raid, start_raid, target_difficulty,
     },
+    script_flow::{bind_target, weekly_event},
     state::{KaitouState, Screen},
 };
 use aoi_core::{
@@ -689,9 +689,86 @@ fn project_rooms(
     }
 }
 
-fn finish_raid(st: &mut KaitouState, t: &super::tables::Tables, outcome: u8) {
+pub(super) fn launch(data: &Data, st: &mut KaitouState, p: &mut Progress) -> Result<()> {
+    let bid = st.campaign.target_building.ok_or("missing raid target")?;
+    start_raid(&mut st.campaign, &data.tables, bid, &mut p.vm.rng)?;
+    Ok(())
+}
+
+pub(super) fn play_room(data: &Data, st: &mut KaitouState, p: &mut Progress) -> Result<()> {
+    let t = &data.tables;
+    let before = st.campaign.raid.as_ref().ok_or("not in raid")?;
+    let room = current_room(before, t).ok_or("invalid room")?;
+    let obstacle = t
+        .room_types
+        .iter()
+        .find(|d| d.id == room.obstacle_id)
+        .or_else(|| {
+            t.room_types
+                .iter()
+                .find(|d| !room.obstacle_name.is_empty() && d.name == room.obstacle_name)
+        });
+    let guard_id = (p.vm.vars.get((2, 350)) == 2).then(|| p.vm.vars.get((2, 364)));
+    let guard = guard_id.and_then(|id| t.room_types.iter().find(|g| g.id == id));
+    let bonus = selected_power_and_combos(before, t).1.point_bonus;
+    let building = st
+        .campaign
+        .buildings
+        .iter()
+        .position(|b| b.id == before.build_id);
+    let vigilance = building.map(|i| (i, st.campaign.buildings[i].vigilance));
+    resolve_play(&mut st.campaign, t, &mut p.vm.rng, guard_id)
+        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+    st.ui.hand_page = 0;
+    st.ui.vigilance_raised |=
+        vigilance.is_some_and(|(i, old)| st.campaign.buildings[i].vigilance > old);
+    let raid = st.campaign.raid.as_ref().ok_or("not in raid")?;
+    if let Some(turn) = raid
+        .played_history
+        .last()
+        .filter(|turn| turn.success && !turn.combos.is_empty())
+    {
+        // A guard can replace the previewed obstacle during execution.
+        st.ui.action_points += match (obstacle, guard) {
+            (Some(base), Some(g))
+                if base.category_id == g.category_id && base.points != g.points =>
+            {
+                bonus
+            }
+            (_, Some(g)) if turn.category_id == g.category_id => turn.points - g.points,
+            _ => turn.points - obstacle.map_or(50, |d| d.points),
+        };
+    }
+    let success = raid.played_history.last().is_some_and(|turn| turn.success);
+    let (id, size) = raid.motion.unwrap_or_default();
+    let suffix = if success { 'a' } else { 'z' };
+    let action = [(id, size), (0, size), (0, 0)]
+        .into_iter()
+        .map(|(id, size)| format!("ra{id:02}{}00{suffix}", char::from(b'a' + size)))
+        .find(|name| data.motion("unit", name).is_some());
+    if let Some(action) = action {
+        st.ui.unit_motion = Default::default();
+        st.ui.unit_motion.action = Some(action);
+    }
+    p.vm.vars.set((2, 360), i32::from(success));
+    Ok(())
+}
+
+pub(super) fn finish_raid(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    outcome: u8,
+) -> Result<()> {
+    let t = &data.tables;
     let ui = &mut st.ui;
-    let raid = st.campaign.raid.as_ref().unwrap();
+    let raid = st.campaign.raid.as_ref().ok_or("missing raid outcome")?;
+    let result = if raid.arrested {
+        2
+    } else {
+        i32::from(raid.collected_treasures.is_empty())
+    };
+    p.vm.vars.set((2, 454), result);
     ui.result_items = if raid.arrested {
         Vec::new()
     } else {
@@ -722,7 +799,15 @@ fn finish_raid(st: &mut KaitouState, t: &super::tables::Tables, outcome: u8) {
         res.trea_combo_points,
         res.total_points,
     ];
-    st.reset_nav(Screen::BuildResult);
+    p.vm.vars.set((2, 460), ui.result_items.len() as i32);
+    let count = ui.result_items.len() as i32;
+    for index in [41, 46] {
+        let total = p.vm.vars.get((2, index)).saturating_add(count);
+        p.vm.vars.set((2, index), total);
+    }
+    p.vm.vars.set((2, 40), st.campaign.total_points);
+    p.vm.vars.set((2, 45), st.campaign.season_points);
+    Ok(())
 }
 
 pub fn apply_action(
@@ -735,6 +820,9 @@ pub fn apply_action(
     let t = &data.tables;
     let mut audio = Vec::new();
     if a.target.starts_with("raid:") {
+        if matches!(st.script_owner, super::state::ScriptOwner::WeeklyEvent(_)) {
+            return Err("raid event still active".into());
+        }
         st.ui.cutin = None;
         st.ui.cutin_motion = Default::default();
         if a.target != "raid:confirm_card" {
@@ -816,6 +904,9 @@ pub fn apply_action(
         "raid:prev" => st.ui.result_page = st.ui.result_page.saturating_sub(1),
         "raid:next" => st.ui.result_page += 1,
         "raid:launch" => {
+            if st.screen != Screen::OfficeMapView || st.campaign.raid.is_some() {
+                return Err("invalid raid launch".into());
+            }
             st.ui.action_points = 0;
             st.campaign.route_view_visible = true;
             st.ui.vigilance_raised = false;
@@ -826,12 +917,8 @@ pub fn apply_action(
                 .and_then(|s| s.strip_prefix("bld_"))
                 .and_then(|n| n.parse().ok())
                 .ok_or("missing building id")?;
-            start_raid(&mut st.campaign, t, bid, &mut p.vm.rng)
-                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-            st.reset_nav(Screen::InfiltrationWnd);
-            st.ui.unit_motion = Default::default();
-            audio.extend(tick(data, st, 0)?);
-            st.feedback = format!("raid_started:{bid}");
+            bind_target(data, st, p, bid)?;
+            audio = weekly_event(9, data, st, p, profile)?;
         }
         "raid:confirm_room" => {
             let raid = st.campaign.raid.as_mut().ok_or("not in raid")?;
@@ -897,80 +984,23 @@ pub fn apply_action(
                 st.campaign.route_view_visible = false;
                 return Ok(Some(audio));
             }
-            let before = st.campaign.raid.as_ref().ok_or("not in raid")?;
-            let room = current_room(before, t).ok_or("invalid room")?;
-            let obstacle = t
-                .room_types
-                .iter()
-                .find(|d| d.id == room.obstacle_id)
-                .or_else(|| {
-                    t.room_types
-                        .iter()
-                        .find(|d| !room.obstacle_name.is_empty() && d.name == room.obstacle_name)
-                });
-            let guard = t
-                .room_types
-                .iter()
-                .find(|d| !room.guard_name.is_empty() && d.name == room.guard_name);
-            let bonus = selected_power_and_combos(before, t).1.point_bonus;
-            let building = st
-                .campaign
-                .buildings
-                .iter()
-                .position(|b| b.id == before.build_id);
-            let vigilance = building.map(|i| (i, st.campaign.buildings[i].vigilance));
-            let finished = execute_play(&mut st.campaign, t, &mut p.vm.rng)
-                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-            st.ui.hand_page = 0;
-            st.ui.vigilance_raised |=
-                vigilance.is_some_and(|(i, old)| st.campaign.buildings[i].vigilance > old);
-            let raid = st.campaign.raid.as_ref().ok_or("not in raid")?;
-            if let Some(turn) = raid
-                .played_history
-                .last()
-                .filter(|turn| turn.success && !turn.combos.is_empty())
-            {
-                // A guard can replace the previewed obstacle during execution.
-                st.ui.action_points += match (obstacle, guard) {
-                    (Some(base), Some(g))
-                        if base.category_id == g.category_id && base.points != g.points =>
-                    {
-                        bonus
-                    }
-                    (_, Some(g)) if turn.category_id == g.category_id => turn.points - g.points,
-                    _ => turn.points - obstacle.map_or(50, |d| d.points),
-                };
-            }
-            let success = raid.played_history.last().is_some_and(|turn| turn.success);
-            let (id, size) = raid.motion.unwrap_or_default();
-            let suffix = if success { 'a' } else { 'z' };
-            let action = [(id, size), (0, size), (0, 0)]
-                .into_iter()
-                .map(|(id, size)| format!("ra{id:02}{}00{suffix}", char::from(b'a' + size)))
-                .find(|name| data.motion("unit", name).is_some());
-            if let Some(action) = action {
-                st.ui.unit_motion = Default::default();
-                st.ui.unit_motion.action = Some(action);
-            }
-            if finished {
-                let outcome = if raid.arrested {
-                    1
-                } else if raid.room_clears == 0 {
-                    3
-                } else {
-                    4
-                };
-                finish_raid(st, t, outcome);
-            }
-            audio.extend(tick(data, st, 0)?);
+            let guard = roll_guard(&st.campaign, t, &mut p.vm.rng)?;
+            p.vm.vars.set((2, 364), guard.unwrap_or(0));
+            p.vm.vars.set((2, 350), if guard.is_some() { 2 } else { 1 });
+            p.vm.vars.set((2, 940), 0);
+            audio = weekly_event(if guard.is_some() { 35 } else { 36 }, data, st, p, profile)?;
         }
         "raid:retreat" => {
             retreat_raid(&mut st.campaign)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-            finish_raid(st, t, 2);
+            finish_raid(data, st, p, 2)?;
+            audio = weekly_event(33, data, st, p, profile)?;
         }
         "raid:finish" => {
-            audio = advance_campaign_week(data, st, p, profile)?;
+            if st.screen != Screen::BuildResult {
+                return Err("no raid result".into());
+            }
+            audio = weekly_event(12, data, st, p, profile)?;
         }
         _ => return Ok(None),
     }

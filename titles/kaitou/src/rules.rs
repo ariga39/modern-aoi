@@ -120,7 +120,11 @@ pub fn run_ranking_week(
         }
     }
 
-    // 3. Assemble entries (rivals + player id=-1) and sort: pts DESC, signed i16 id ASC
+    standings(slots, player_points)
+}
+
+pub(crate) fn standings(slots: &[RivalRankingSlot], player_points: i32) -> RankingResult {
+    // Player ID -1 wins ties in signed ID order.
     let mut rows: Vec<(i16, i32)> = slots.iter().map(|s| (s.id, s.points)).collect();
     rows.push((-1, player_points));
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
