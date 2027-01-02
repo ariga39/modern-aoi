@@ -7,6 +7,10 @@ pub struct Vars {
     pub global: Bank,
     pub scenario: Bank,
     pub strings: BTreeMap<u16, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_strings: BTreeMap<u16, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub global_strings: BTreeMap<u16, String>,
 }
 pub type Key = (u8, u16);
 impl Vars {

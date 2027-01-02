@@ -573,6 +573,20 @@ fn clean_profile_earns_replay_and_starts_next_cycle() {
     r.click("modal:confirm", MESSAGE);
     assert_eq!(r.campaign().week, 2);
     assert_eq!(r.campaign().prepara_stock[0], 1);
+    assert_eq!(r.view.projection.values["dialogue"], "Complete 2");
+    r.click("open:backlog", "BackLogWnd");
+    assert_eq!(
+        r.view.projection.lists["backlog"].last().unwrap().label,
+        "Complete 2"
+    );
+    r.toggle(true);
+    assert_eq!(
+        r.view.projection.lists["backlog"].last().unwrap().label,
+        "[Hidden]"
+    );
+    r.click("back", MESSAGE);
+    assert_eq!(r.view.projection.values["dialogue"], "[Hidden]");
+    r.toggle(false);
     r.click("advance", "Title");
     let earned = r.canonical();
     assert_eq!(earned["global"]["ng_plus_carryover"], 2);
@@ -598,7 +612,7 @@ fn clean_profile_earns_replay_and_starts_next_cycle() {
     assert_eq!(r.canonical(), before);
     assert_eq!(r.files(), saves);
     r.item("extra:evnt_play", "evnt_0", MESSAGE);
-    assert_eq!(r.view.projection.values["dialogue"], "Memory");
+    assert_eq!(r.view.projection.values["dialogue"], "Memory 99");
     assert!(!r.view.projection.available_actions.contains("open:save"));
     r.click("advance", "ExtraEvnt");
     compare(&r.canonical(), &before, "replay return");

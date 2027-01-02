@@ -243,11 +243,10 @@ impl GameSession {
                     if let (Boundary::Line(line), Some(key)) =
                         (&self.progress.boundary, bp.roles.dialogue_value_key)
                     {
-                        let text = projection.values.entry(key).or_insert_with(|| {
-                            self.translations
-                                .dialogue(&line.path, line.end, &line.text)
-                                .into()
-                        });
+                        let text = projection
+                            .values
+                            .entry(key)
+                            .or_insert_with(|| line.render(&self.translations).into());
                         if self.policy.masked(&line.id()) {
                             *text = "[Hidden]".into();
                         }
@@ -589,6 +588,40 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn dialogue_uses_only_captured_values_after_translation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut session = GameSession::new(
+            Box::new(TestAdapter(Default::default())),
+            Profile::open(dir.path())?,
+            Default::default(),
+            Translations::parse(
+                "context\tsource\ttarget\nstory#7\t&C001& / &C002&\tB=&C002&, A=&C001&, &C003&",
+            )?,
+        )?;
+        let mut line = Message {
+            path: "story".into(),
+            end: 7,
+            ..Default::default()
+        };
+        let vars = &mut session.progress.vm.vars;
+        vars.set((2, 1), -3);
+        vars.set((2, 3), 42);
+        line.append_text("&C001& / &C002&", vars);
+        vars.set((2, 1), 10);
+        session.policy.sensitive.insert(line.id());
+        session.progress.boundary = Boundary::Line(line);
+        assert_eq!(
+            session.observe().projection.values["body"],
+            "B=0, A=-3, &C003&"
+        );
+        assert_eq!(
+            session.set_streamer(true).projection.values["body"],
+            "[Hidden]"
+        );
+        Ok(())
+    }
+
     #[test]
     fn refresh_preserves_progress() -> Result<()> {
         let dir = tempfile::tempdir()?;

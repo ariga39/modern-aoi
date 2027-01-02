@@ -34,6 +34,8 @@ struct Frame {
     pc: usize,
     calls: Vec<usize>,
     locals: Bank,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    local_strings: BTreeMap<u16, String>,
     repeat: bool,
     cards: Vec<u32>,
     cursor: usize,
@@ -44,6 +46,8 @@ pub struct Message {
     pub end: usize,
     pub speaker: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<super::tokens::Binding>,
     pub voice: String,
     pub face: String,
 }
@@ -174,7 +178,11 @@ impl Vars {
     pub fn string(&self, arg: &Operand) -> String {
         match &arg.value {
             Value::Text(s) | Value::Expression(s) => s.clone(),
-            Value::Variable(i) => self.strings.get(i).cloned().unwrap_or_default(),
+            Value::Variable(i) => self
+                .string_bank(arg.tag)
+                .get(i)
+                .cloned()
+                .unwrap_or_default(),
             Value::Integer(n) => n.to_string(),
             _ => String::new(),
         }
@@ -272,6 +280,7 @@ impl Vm {
             ..Default::default()
         };
         self.vars.local.clear();
+        self.vars.local_strings.clear();
         self.events.clear();
         self.buffer = Message::default()
     }
@@ -279,6 +288,7 @@ impl Vm {
         if self.events.len() >= 128 {
             return Err(VmError::Invalid("event depth".into()));
         }
+        self.frame.local_strings = std::mem::take(&mut self.vars.local_strings);
         self.frame.locals = std::mem::take(&mut self.vars.local);
         self.events.push(std::mem::replace(
             &mut self.frame,
@@ -305,6 +315,7 @@ impl Vm {
     }
     fn exit(&mut self) -> bool {
         if let Some(mut f) = self.events.pop() {
+            self.vars.local_strings = std::mem::take(&mut f.local_strings);
             self.vars.local = std::mem::take(&mut f.locals);
             self.frame = f;
             false
@@ -373,12 +384,7 @@ impl Vm {
             f.pc = i.end_pc;
             match op {
                 Non => (),
-                Text => {
-                    if !self.buffer.text.is_empty() {
-                        self.buffer.text.push('\n')
-                    }
-                    self.buffer.text.push_str(&s(0))
-                }
+                Text => self.buffer.append_text(&s(0), v),
                 Name => {
                     self.buffer.speaker = s(0);
                     self.buffer.voice = s(1);
@@ -404,8 +410,13 @@ impl Vm {
                 }
                 Set if args[0].tag & 15 == 8 => {
                     let text = s(1);
-                    let (_, k) = v.key(&args[0])?;
-                    v.strings.insert(k, text);
+                    let (tag, k) = v.key(&args[0])?;
+                    match tag & 0x60 {
+                        32 => &mut v.local_strings,
+                        64 => &mut v.global_strings,
+                        _ => &mut v.strings,
+                    }
+                    .insert(k, text);
                 }
                 Loop => {
                     let key = v.key(&args[0])?;

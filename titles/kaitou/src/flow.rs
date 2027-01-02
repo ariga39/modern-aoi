@@ -472,11 +472,10 @@ pub fn project_session(
             );
             if let Boundary::Line(line) = &p.boundary {
                 let raw_speaker = translations.label(&line.path, &line.speaker);
-                let raw_text = translations.dialogue(&line.path, line.end, &line.text);
                 let filtered_text = if policy.active {
                     "[Hidden]".to_string()
                 } else {
-                    raw_text.to_string()
+                    line.render(translations)
                 };
                 values.insert(
                     "speaker".into(),
@@ -545,7 +544,7 @@ pub fn project_session(
                     let txt = if policy.active {
                         "[Hidden]".to_string()
                     } else {
-                        translations.dialogue(&m.path, m.end, &m.text).to_string()
+                        m.render(translations)
                     };
                     let label = if sp.is_empty() {
                         txt
