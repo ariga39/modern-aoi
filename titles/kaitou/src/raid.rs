@@ -416,21 +416,17 @@ fn combo_views(views: &[ComboCardView], hand_len: usize, t: &Tables) -> ComboEva
 }
 
 pub fn selected_power_and_combos(r: &RaidState, t: &Tables) -> (i32, ComboEval) {
-    preview_power(r, t, &[])
-}
-
-pub(super) fn preview_power(r: &RaidState, t: &Tables, owned: &[DeckCard]) -> (i32, ComboEval) {
     let Some(room) = current_room(r, t) else {
         return (0, ComboEval::default());
     };
-    power(r, t, obstacle(room, t), &effects(r, t, room), owned)
+    power(r, t, obstacle(room, t), &effects(r, t, room))
 }
 
-pub(super) fn hand_powers(r: &RaidState, t: &Tables, map: bool, owned: &[DeckCard]) -> Vec<i32> {
+pub(super) fn hand_powers(r: &RaidState, t: &Tables, map: bool) -> Vec<i32> {
     let room = current_room(r, t);
     let rt = room.filter(|_| !map).and_then(|rm| obstacle(rm, t));
     let fx = room.map(|rm| effects(r, t, rm)).unwrap_or_default();
-    let mut selected = effective_cards(r, t, rt, &fx, owned).into_iter();
+    let mut selected = effective_cards(r, t, rt, &fx).into_iter();
     r.hand
         .iter()
         .map(|card| {
@@ -452,7 +448,6 @@ fn effective_cards(
     t: &Tables,
     rt: Option<&RoomTypeDef>,
     fx: &Effects,
-    owned: &[DeckCard],
 ) -> Vec<ComboCardView> {
     use CardEffectId::*;
     let selected = r
@@ -461,12 +456,14 @@ fn effective_cards(
         .filter(|c| r.selected_cards.contains(&c.instance_id));
     // Value-setting effects replace the base, leaving hand boosts intact.
     let (mut cards, boosts): (Vec<_>, Vec<_>) = selected
-        .map(|c| {
-            let mut view = to_combo_view(c, t);
-            if r.prepara_used > 0 || r.hand_power_boost != 0 {
-                view.power = base_power(c, owned, t);
-            }
-            let boost = c.power - view.power;
+        .map(|card| {
+            let mut view = to_combo_view(card, t);
+            let boost = r
+                .hand_boosts
+                .get(&card.instance_id)
+                .copied()
+                .unwrap_or_default();
+            view.power -= boost;
             (view, boost)
         })
         .unzip();
@@ -510,14 +507,8 @@ fn effective_cards(
     cards
 }
 
-fn power(
-    r: &RaidState,
-    t: &Tables,
-    rt: Option<&RoomTypeDef>,
-    fx: &Effects,
-    owned: &[DeckCard],
-) -> (i32, ComboEval) {
-    let cards = effective_cards(r, t, rt, fx, owned);
+fn power(r: &RaidState, t: &Tables, rt: Option<&RoomTypeDef>, fx: &Effects) -> (i32, ComboEval) {
+    let cards = effective_cards(r, t, rt, fx);
     let combos = combo_views(&cards, r.hand.len(), t);
     (
         cards.iter().map(|c| c.power).sum::<i32>()
@@ -526,6 +517,33 @@ fn power(
             + fx.extra_power,
         combos,
     )
+}
+
+impl RaidState {
+    fn boost_hand(&mut self, mut roll: impl FnMut() -> i32) {
+        for card in &mut self.hand {
+            let amount = roll();
+            card.power += amount;
+            *self
+                .hand_boosts
+                .entry(card.instance_id.clone())
+                .or_default() += amount;
+        }
+    }
+
+    fn leave_hand(&mut self, mut card: DeckCard) -> DeckCard {
+        if let Some(boost) = self.hand_boosts.remove(&card.instance_id) {
+            card.power -= boost;
+        }
+        card
+    }
+
+    fn take_hand(&mut self) -> Vec<DeckCard> {
+        std::mem::take(&mut self.hand)
+            .into_iter()
+            .map(|card| self.leave_hand(card))
+            .collect()
+    }
 }
 
 fn apply_piles(r: &mut RaidState, fx: &Effects, rng: &mut Random) {
@@ -544,18 +562,17 @@ fn apply_piles(r: &mut RaidState, fx: &Effects, rng: &mut Random) {
                     }
                 }
             }
-            Use3Power => {
-                r.hand_power_boost += amount;
-                for c in &mut r.hand {
-                    c.power += amount;
-                }
-            }
+            Use3Power => r.boost_hand(|| amount),
             SetValDiscard => {
                 if let Some(card) = r.hand.pop() {
+                    let card = r.leave_hand(card);
                     r.discard.push(card);
                 }
             }
-            SwapHandDiscard => std::mem::swap(&mut r.hand, &mut r.discard),
+            SwapHandDiscard => {
+                let outgoing = r.take_hand();
+                r.hand = std::mem::replace(&mut r.discard, outgoing);
+            }
             SwapDeckDiscard => std::mem::swap(&mut r.deck, &mut r.discard),
             _ => {}
         }
@@ -620,29 +637,6 @@ fn shuffle_pile(deck: &mut [DeckCard], rng: &mut Random) {
     }
 }
 
-// Generated copies can have a power absent from the permanent deck.
-// Keep their original power in the instance key across saves and redraws.
-fn base_power(card: &DeckCard, owned: &[DeckCard], t: &Tables) -> i32 {
-    original_power(card, owned)
-        .or_else(|| t.fixed_power(card.card_id))
-        .unwrap_or(card.power)
-}
-
-fn original_power(card: &DeckCard, owned: &[DeckCard]) -> Option<i32> {
-    if let Some(power) = card
-        .instance_id
-        .strip_prefix("prep:")
-        .and_then(|key| key.split_once(':'))
-        .and_then(|(_, p)| p.parse().ok())
-    {
-        return Some(power);
-    }
-    owned
-        .iter()
-        .find(|d| d.instance_id == card.instance_id && d.card_id == card.card_id)
-        .map(|d| d.power)
-}
-
 pub fn apply_prepara_charge(
     c: &mut CampaignState,
     prep_idx: usize,
@@ -661,7 +655,7 @@ pub fn apply_prepara_charge(
             for i in 0..count {
                 let (card_id, power) = pool[rng.aoi_random(0, pool.len() as u32 - 1) as usize];
                 r.deck.push(DeckCard {
-                    instance_id: format!("prep:{}_{i}:{power}", r.prepara_used),
+                    instance_id: format!("prep:{}_{i}", r.prepara_used),
                     enabled: true,
                     card_id,
                     power,
@@ -671,9 +665,7 @@ pub fn apply_prepara_charge(
             Ok(format!("Added {count} to deck"))
         }
         4 => {
-            for card in &mut r.hand {
-                card.power += rng.aoi_random_signed(1, 2);
-            }
+            r.boost_hand(|| rng.aoi_random_signed(1, 2));
             Ok("Boosted hand".into())
         }
         5 => {
@@ -699,10 +691,8 @@ pub fn apply_prepara_charge(
         }
         8 => {
             let count = r.hand.len();
-            for card in &mut r.hand {
-                card.power = original_power(card, &c.deck).unwrap_or(card.power);
-            }
-            r.deck.append(&mut r.hand);
+            let outgoing = r.take_hand();
+            r.deck.extend(outgoing);
             r.selected_cards.clear();
             shuffle_pile(&mut r.deck, rng);
             r.hand.extend(r.deck.drain(r.deck.len() - count..).rev());
@@ -763,7 +753,7 @@ pub(super) fn resolve_play(
     }
     let rt = guard.or_else(|| obstacle(room, t));
     let target = difficulty(c, r, t, rt, room, &fx).total();
-    let (total_power, combos) = power(r, t, rt, &fx, &c.deck);
+    let (total_power, combos) = power(r, t, rt, &fx);
     let r = c.raid.as_mut().unwrap();
     let (played, kept): (Vec<_>, _) = std::mem::take(&mut r.hand)
         .into_iter()
@@ -779,8 +769,8 @@ pub(super) fn resolve_play(
         *r.use_counts.entry(card.card_id).or_default() += 1;
     }
     apply_piles(r, &fx, rng);
-    for mut card in played.iter().cloned() {
-        card.power = base_power(&card, &c.deck, t);
+    for card in &played {
+        let card = r.leave_hand(card.clone());
         r.discard.push(card);
     }
     r.power_bonus = 0;
@@ -1488,7 +1478,7 @@ mod raid_tests {
                 fixed_power: r.hand[0].power,
                 ..Default::default()
             });
-            assert_eq!(hand_powers(r, &t, false, &c.deck)[0], expected);
+            assert_eq!(hand_powers(r, &t, false)[0], expected);
             execute_play(&mut c, &t, &mut rng).unwrap();
             assert_eq!(c.raid.unwrap().use_counts[&id], prior + 1);
         }
@@ -1694,10 +1684,161 @@ mod raid_tests {
         c.prepara_stock[8] = 1;
         apply_prepara_charge(&mut c, 4, &mut rng).unwrap();
         let r = c.raid.as_ref().unwrap();
-        assert_eq!(preview_power(r, &t, &c.deck).0, 5);
+        assert_eq!(hand_powers(r, &t, false)[0], 5);
+        assert_eq!(selected_power_and_combos(r, &t).0, 5);
         apply_prepara_charge(&mut c, 8, &mut rng).unwrap();
         let r = c.raid.unwrap();
         assert!(r.hand.iter().chain(&r.deck).all(|c| c.power == 3));
+    }
+
+    fn check_boost_redraw(effect: CardEffectId) {
+        let (mut c, mut t, mut rng) = fixture();
+        t.rooms[0].base_diff = 90;
+        t.cards[0].effect = CardEffectId::Use3Power;
+        c.raid.as_mut().unwrap().hand.truncate(6);
+        select(&mut c, 3);
+        execute_play(&mut c, &t, &mut rng).unwrap();
+        let r = c.raid.as_mut().unwrap();
+        r.hand.truncate(3);
+        r.deck.truncate(1);
+        r.discard.clear();
+        let kept = r.hand[1].instance_id.clone();
+        let outgoing = r.hand[2].instance_id.clone();
+        assert_eq!(r.hand[2].power, 5);
+        c.prepara_stock[4..=7].fill(2);
+        apply_prepara_charge(&mut c, 4, &mut rng).unwrap();
+        select(&mut c, 1);
+        t.cards[0].effect = effect;
+        execute_play(&mut c, &t, &mut rng).unwrap();
+        let r = c.raid.as_ref().unwrap();
+        let retained = effect == CardEffectId::SetValDiscard;
+        assert_eq!(
+            r.hand
+                .iter()
+                .any(|card| card.instance_id == kept && card.power >= 6),
+            retained
+        );
+        assert_eq!(r.hand_boosts.len(), usize::from(retained));
+        assert!(r.discard.iter().all(|card| card.power == 3));
+        assert!(r.discard.iter().any(|card| card.instance_id == outgoing));
+        apply_prepara_charge(&mut c, 5, &mut rng).unwrap();
+        apply_prepara_charge(&mut c, 7, &mut rng).unwrap();
+        if !retained {
+            apply_prepara_charge(&mut c, 7, &mut rng).unwrap();
+        }
+        let r = c.raid.as_mut().unwrap();
+        let redrawn = r
+            .hand
+            .iter()
+            .find(|card| card.instance_id == outgoing)
+            .unwrap();
+        assert_eq!(redrawn.power, 3);
+        r.selected_cards = vec![outgoing];
+        t.cards[0].effect = CardEffectId::SetVal;
+        assert_eq!(selected_power_and_combos(r, &t).0, 2);
+    }
+
+    #[test]
+    fn boost_expires_on_forced_discard() {
+        check_boost_redraw(CardEffectId::SetValDiscard);
+    }
+
+    #[test]
+    fn boost_expires_on_hand_discard_swap() {
+        check_boost_redraw(CardEffectId::SwapHandDiscard);
+    }
+
+    fn cold_reload(data: &Data, c: CampaignState, legacy: bool) -> CampaignState {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Progress {
+            boundary: aoi_core::vm::runtime::Boundary::Line(Default::default()),
+            title_state: KaitouState {
+                campaign: c,
+                ..Default::default()
+            }
+            .to_value()
+            .unwrap(),
+            ..Default::default()
+        };
+        if legacy {
+            let raid = p.title_state["campaign"]["raid"].as_object_mut().unwrap();
+            raid.remove("hand_boosts");
+            raid.insert("hand_power_boost".into(), 2.into());
+        }
+        let profile = Profile::open(dir.path()).unwrap();
+        profile.save(1, String::new(), &p).unwrap();
+        drop(profile);
+        let profile = Profile::open(dir.path()).unwrap();
+        let save = data.load_slot(&profile, 1).unwrap().unwrap();
+        KaitouState::from_progress(&save.progress).unwrap().campaign
+    }
+
+    #[test]
+    fn legacy_hand_boost_is_recovered_once_from_owned_power() {
+        let (mut c, mut t, mut rng) = fixture();
+        t.cards[0].effect = CardEffectId::SetVal;
+        let hand = &mut c.raid.as_mut().unwrap().hand;
+        hand[0].power += 2;
+        hand[1].instance_id = "prep:1_0:1".into();
+        hand[1].power = 3;
+        let data = Data {
+            tables: t,
+            ..Default::default()
+        };
+        let c = cold_reload(&data, c, true);
+        let mut c = cold_reload(&data, c, false);
+        assert_eq!(c.raid.as_ref().unwrap().hand_boosts["prep:1_0:1"], 2);
+        assert_eq!(
+            selected_power_and_combos(c.raid.as_ref().unwrap(), &data.tables).0,
+            4
+        );
+        execute_play(&mut c, &data.tables, &mut rng).unwrap();
+        assert_eq!(c.raid.unwrap().discard[0].power, 3);
+    }
+
+    #[test]
+    fn injected_boost_survives_reload_and_expires_on_play() {
+        use aoi_core::vm::runtime::VmHost;
+        let (mut c, mut t, mut rng) = fixture();
+        t.cards[0].effect = CardEffectId::SetVal;
+        c.raid.as_mut().unwrap().deck.clear();
+        let data = Data {
+            tables: t,
+            ..Default::default()
+        };
+        let mut json = KaitouState {
+            campaign: c,
+            ..Default::default()
+        }
+        .to_value()
+        .unwrap();
+        let code = [0xd0, 130, 0, 0, 0, 9, 130, 0, 0, 0, 1];
+        let op = aoi_assets::aoimy01::decode_with(&code, crate::host::opcode).unwrap();
+        data.execute(
+            &op[0],
+            &mut Default::default(),
+            &mut Default::default(),
+            &mut json,
+            &mut rng,
+        )
+        .unwrap();
+        let mut c = KaitouState::from_value(&json).unwrap().campaign;
+        let r = c.raid.as_mut().unwrap();
+        let original = r.deck[0].clone();
+        c.prepara_stock[7] = 1;
+        c.prepara_stock[4] = 1;
+        apply_prepara_charge(&mut c, 7, &mut rng).unwrap();
+        c.raid.as_mut().unwrap().selected_cards = vec![original.instance_id.clone()];
+        apply_prepara_charge(&mut c, 4, &mut rng).unwrap();
+        let mut c = cold_reload(&data, c, false);
+        let r = c.raid.as_ref().unwrap();
+        let added = r.hand.last().unwrap().power - original.power;
+        assert!((1..=2).contains(&added));
+        assert_eq!(selected_power_and_combos(r, &data.tables).0, 2 + added);
+        execute_play(&mut c, &data.tables, &mut rng).unwrap();
+        let r = c.raid.unwrap();
+        assert_eq!(r.discard[0].power, original.power);
+        assert!(matches!(r.last_outcome, RaidOutcome::Cleared { power, .. } if power == 2 + added));
     }
 
     #[test]
