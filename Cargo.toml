@@ -1,5 +1,5 @@
 [workspace]
-members = ["assets", "proxy", "adm40", "probe", "launcher", "acv", "aoi-core", "runtime-crux", "aoi-cli", "aoi-gdext", "titles/kaitou", "titles/maken"]
+members = ["assets", "proxy", "adm40", "probe", "launcher", "acv", "aoi-core", "runtime-crux", "aoi-cli", "aoi-gdext", "titles/kaitou", "titles/maken", "domains/maken"]
 default-members = ["assets"]
 resolver = "3"
 
