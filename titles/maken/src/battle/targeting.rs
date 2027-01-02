@@ -139,7 +139,7 @@ impl Data {
             if tables::attack_hits(s).is_none() {
                 continue;
             }
-            let level = enemy_level(p, u, col, s);
+            let level = actor.skill_level(p, u, col, s);
             let [min, max, _, radius] = self.ranges(s, level);
             let ready = actor.energy >= self.curve(s, 76, 82, level, 1, int(s, 12))?
                 && actor.cooldowns.get(&int(s, 0)).is_none_or(|&cd| cd <= 0);
@@ -205,12 +205,16 @@ impl Data {
 impl Area<'_> {
     pub(super) fn landing(&self, p: &Progress, source: usize) -> usize {
         let end = if matches!(self.shape, Shape::Line(_)) {
+            // Extend only the facing coordinate. Wide lines land on the
+            // center axis even when the cast itself was aimed diagonally.
             (0..COUNT)
-                .filter(|&t| {
-                    self.contains(t) && (t % SIDE == source % SIDE || t / SIDE == source / SIDE)
+                .filter(|&t| self.contains(t))
+                .fold(self.center, |end, tile| match self.facing {
+                    0 => end.min(tile / SIDE * SIDE + self.center % SIDE),
+                    1 => end.max(self.center / SIDE * SIDE + tile % SIDE),
+                    2 => end.max(tile / SIDE * SIDE + self.center % SIDE),
+                    _ => end.min(self.center / SIDE * SIDE + tile % SIDE),
                 })
-                .max_by_key(|&t| distance(source, t))
-                .unwrap_or(source)
         } else {
             self.center
         };

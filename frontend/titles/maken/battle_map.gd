@@ -10,17 +10,21 @@ var bounds: Vector2
 var origin: Vector2
 var generation: int = -1
 var elapsed: float = 0.0
-var frame: int = 0
-var defeats: Dictionary = {}
+const FRAME_SECONDS: float = 4.0 / 60.0
+var next_frame: float = 0.0
+var defeats: Array[Dictionary] = []
 
 func _process(delta: float) -> void:
 	if state.is_empty() or state["player"] == null:
 		return
 	elapsed += delta
-	var next: int = floori(elapsed * 60.0 / 4.0)
-	if frame != next:
-		frame = next
+	if elapsed >= next_frame:
 		queue_redraw()
+
+func _step(start: float) -> int:
+	var index: int = floori((elapsed - start) / FRAME_SECONDS)
+	next_frame = minf(next_frame, start + (index + 1) * FRAME_SECONDS)
+	return index
 
 func _init() -> void:
 	clip_contents = true
@@ -46,6 +50,8 @@ func bind(source: BlueprintLoader, data: Dictionary) -> void:
 	if state.get("id") != data["id"] or generation != source.generation:
 		state = {}
 		images.clear()
+		visible_images.clear()
+		elapsed = 0.0
 		starts.clear()
 		defeats.clear()
 		generation = source.generation
@@ -61,16 +67,15 @@ func bind(source: BlueprintLoader, data: Dictionary) -> void:
 	for sprite: Dictionary in BlueprintData.array(data["sprites"]):
 		if not sprite.has("slot"):
 			continue
-		var slot: String = str(sprite["slot"])
+		var instance: String = str(sprite.get("instance", sprite["slot"]))
 		var serial: int = int(BlueprintData.number(sprite["serial"]))
-		var previous: Vector2i = starts.get(slot, Vector2i(-1, 0))
-		active[slot] = previous if previous.x == serial else Vector2i(serial, frame)
-	if state.get("id") == data["id"] and data["kills"] > state.get("kills", 0):
+		var previous: Dictionary = starts.get(instance, {})
+		active[instance] = previous if previous.get("serial") == serial else {"serial":serial, "start":elapsed}
+	if state.get("id") == data["id"]:
+		var killed: bool = data["kills"] > state.get("kills", 0)
 		for sprite: Dictionary in BlueprintData.array(state["sprites"]):
-			if sprite.has("defeat") and not active.has(str(sprite["slot"])):
-				defeats[str(sprite["slot"])] = {"sprite":sprite,"start":frame}
-	for slot: String in active:
-		var _removed: bool = defeats.erase(slot)
+			if sprite.has("defeat") and (killed or sprite.has("summoned")) and not active.has(sprite["instance"]):
+				defeats.append({"media":sprite["defeat"], "pos":sprite["pos"], "start":elapsed})
 	starts = active
 	state = data
 	queue_redraw()
@@ -131,6 +136,7 @@ static func _duration(layers: Array) -> int:
 func _draw() -> void:
 	if state.is_empty():
 		return
+	next_frame = INF
 	visible_images.clear()
 	_paint(state["background"], Vector2.ZERO, false)
 	_paint(state["raster"], -camera, false)
@@ -143,11 +149,11 @@ func _draw() -> void:
 			_paint(state["target"], pos)
 	for sprite: Dictionary in BlueprintData.array(state["sprites"]):
 		var layers: Array = BlueprintData.array(sprite["layers"])
-		var step: int = frame
+		var step: int = 0
 		if sprite.has("slot"):
-			var timing: Vector2i = starts[str(sprite["slot"])]
+			var timing: Dictionary = starts[str(sprite.get("instance", sprite["slot"]))]
 			var motion: Array = BlueprintData.array(sprite["motion"])
-			var age: int = frame - timing.y
+			var age: int = _step(BlueprintData.number(timing["start"]))
 			var duration: int = _duration(motion)
 			if sprite["phase"] == "defeat" and age >= duration:
 				continue
@@ -160,14 +166,13 @@ func _draw() -> void:
 				step = age - duration
 		for layer: Dictionary in layers:
 			_paint(layer, offset + _point(sprite["pos"]), true, step)
-	for slot: String in defeats.keys():
-		var retired: Dictionary = defeats[slot]
-		var sprite: Dictionary = retired["sprite"]
-		var age: int = frame - BlueprintData.integer(retired["start"])
-		if age >= _duration([sprite["defeat"]]):
-			var _removed: bool = defeats.erase(slot)
+	for i: int in range(defeats.size() - 1, -1, -1):
+		var retired: Dictionary = defeats[i]
+		var age: int = _step(BlueprintData.number(retired["start"]))
+		if age >= _duration([retired["media"]]):
+			defeats.remove_at(i)
 		else:
-			_paint(sprite["defeat"], offset + _point(sprite["pos"]), true, age)
+			_paint(retired["media"], offset + _point(retired["pos"]), true, age)
 	_draw_minimap()
 	for key: String in images.keys():
 		if not visible_images.has(key):

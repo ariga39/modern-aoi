@@ -170,11 +170,14 @@ impl Data {
                             v.values.insert("board_log".into(), json!(err.to_string()));
                             vec![]
                         });
-                        if commands.iter().filter(|cmd| cmd.target == "skill").count() > 1 {
+                        if commands
+                            .windows(2)
+                            .any(|pair| pair[0].target == pair[1].target)
+                        {
                             a.insert("board:next".into());
                             v.values.insert("board:next".into(), json!(true));
                             v.values
-                                .insert("board_next_label".into(), json!("Next skill"));
+                                .insert("board_next_label".into(), json!("Next action"));
                         }
                         for cmd in commands {
                             let target = format!("board:{}", cmd.target);
@@ -1208,6 +1211,7 @@ impl Data {
                     ("travel", 18)
                 }
                 Some("travel") => {
+                    self.travel_charge(p)?;
                     if !enabled(p, 50) {
                         let [x, y, room] = self.adjacent_room(p).ok_or("missing adjacent room")?;
                         if !enabled(p, 55) {
@@ -1273,7 +1277,7 @@ impl Data {
                     if self.resolve_hits(p)? || (player_action && self.poison_leader(p)?) {
                         continue;
                     }
-                    self.clear_recovery(p);
+                    self.clear_recovery(p)?;
                     let recovery =
                         serde_json::from_value(p.title_state["battle"]["recovery"].take())?;
                     if self.elapse(p, recovery)? {

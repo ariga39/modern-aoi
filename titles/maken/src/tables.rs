@@ -82,6 +82,29 @@ const ATTACKS: [&str; 5] = ["攻撃", "２回攻撃", "３回攻撃", "４回攻
 const SINGLE: &str = "単体";
 const SELF: &str = "本人";
 const HEAL: &str = "回復";
+const SUMMON: &str = "召喚";
+const EMPTY: &str = "空";
+const AUTO_CURE: &str = "自動異常回復";
+const CHARGES: [&str; 2] = ["移動時チャージ", "防御時チャージ"];
+
+pub(super) fn summon(s: &[Cell]) -> bool {
+    name(s, 4) == SUMMON && name(s, 37) == SUMMON && name(s, 56) == EMPTY
+}
+
+pub(super) fn auto_cure(s: &[Cell]) -> bool {
+    name(s, 4) == HEAL && name(s, 5) == SELF && name(s, 37) == AUTO_CURE
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ChargeTrigger {
+    Move,
+    Guard,
+}
+
+pub(super) fn charges(s: &[Cell], trigger: ChargeTrigger) -> bool {
+    name(s, 37) == CHARGES[trigger as usize]
+}
+
 const MANUAL_HEALS: [&str; 2] = [HEAL, "異常回復"];
 
 pub(super) fn attack_attribute(skill: &[Cell], unit: &[Cell]) -> Option<usize> {
@@ -141,12 +164,18 @@ pub(super) fn attack_hits(s: &[Cell]) -> Option<usize> {
         .or_else(|| (!statuses(s).is_empty() && name(s, 4) == ATTACKS[0]).then_some(1))
 }
 
+const CONTACT: &str = "自壊速度減少";
+pub(super) fn contact(s: &[Cell]) -> bool {
+    name(s, 37) == CONTACT
+}
+
 pub(super) fn statuses(s: &[Cell]) -> &'static [usize] {
     const TAGS: &[(&str, &[usize])] = &[
         ("毒", &[0]),
         ("攻撃減少", &[1]),
         ("耐性減少", &[2]),
         ("速度減少", &[3]),
+        (CONTACT, &[3]),
         ("炎傷", &[4]),
         ("凍傷", &[5]),
         ("雷傷", &[6]),
@@ -258,7 +287,33 @@ pub(super) fn reaction_rate(incoming: &[Cell], mask: i32, rate: Option<i32>) -> 
     rate
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Support {
+    Heal,
+    Buff(usize),
+}
+
+pub(super) fn support(s: &[Cell]) -> Option<Support> {
+    const TEAM: &str = "味";
+    if name(s, 56) != TEAM {
+        return None;
+    }
+    if name(s, 37) == HEAL {
+        Some(Support::Heal)
+    } else {
+        buff_index(s).map(Support::Buff)
+    }
+}
+
 pub(super) fn buff(s: &[Cell]) -> Option<usize> {
+    const OWN: &str = "自";
+    if name(s, 56) != OWN {
+        return None;
+    }
+    buff_index(s)
+}
+
+fn buff_index(s: &[Cell]) -> Option<usize> {
     const BUFFS: [&str; 6] = [
         "攻撃増加",
         "耐性増加",
@@ -267,10 +322,6 @@ pub(super) fn buff(s: &[Cell]) -> Option<usize> {
         "闇の解放",
         "闇の結界",
     ];
-    const OWN: &str = "自";
-    if name(s, 56) != OWN {
-        return None;
-    }
     BUFFS
         .iter()
         .position(|&tag| tag == name(s, 37))
@@ -278,17 +329,75 @@ pub(super) fn buff(s: &[Cell]) -> Option<usize> {
 }
 
 pub(super) fn item_buff(s: &[Cell]) -> Option<usize> {
-    const ITEMS: [&str; 2] = ["攻撃増加道具", "テンポアップ"];
+    const ITEMS: [&str; 3] = ["疲労耐性", "攻撃増加道具", "テンポアップ"];
     if name(s, 5) != SELF {
         return None;
     }
     ITEMS
         .iter()
         .position(|&tag| tag == name(s, 37))
-        .map(|i| i + 18)
+        .map(|i| i + 17)
 }
 
 pub(super) fn area_height(s: &[Cell]) -> bool {
     const FLAGS: [char; 2] = ['高', '全'];
     name(s, 70).contains(FLAGS)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Passive {
+    Health,
+    Attack,
+    AttackDefense,
+    Defense(usize),
+    Accuracy,
+    Dodge,
+    Speed,
+    Resistance,
+    Recovery,
+    Travel,
+    Drops,
+    Mastery,
+    Fatigue,
+    Curse,
+    CurseLimit,
+}
+
+pub(super) fn passive(s: &[Cell]) -> Option<Passive> {
+    use Passive::*;
+    const PASSIVES: &[(&str, Passive)] = &[
+        ("生命力", Health),
+        ("攻撃力", Attack),
+        ("攻撃防御力", AttackDefense),
+        ("斬撃防御力", Defense(0)),
+        ("打撃防御力", Defense(1)),
+        ("突刺防御力", Defense(2)),
+        ("火炎防御力", Defense(4)),
+        ("冷気防御力", Defense(5)),
+        ("電撃防御力", Defense(6)),
+        ("命中クリ", Accuracy),
+        ("回避", Dodge),
+        ("チャージ力", Speed),
+        ("状態異常耐性", Resistance),
+        ("全滅時回復割合", Recovery),
+        ("エリア移動チャージ", Travel),
+        ("ドロップ", Drops),
+        ("冒険マスタリー", Mastery),
+        ("疲労耐性", Fatigue),
+        ("呪い耐性", Curse),
+        ("呪い最大値", CurseLimit),
+    ];
+    PASSIVES
+        .iter()
+        .find_map(|&(tag, kind)| (tag == name(s, 84)).then_some(kind))
+}
+
+pub(super) fn fixed_push(s: &[Cell]) -> bool {
+    const FIXED: &str = "固定ノックバック";
+    name(s, 84) == FIXED
+}
+
+pub(super) fn impact(s: &[Cell]) -> bool {
+    const IMPACT: &str = "飛ばされ攻撃";
+    name(s, 37) == IMPACT
 }

@@ -91,8 +91,16 @@ impl Catalog {
         }
         Ok(catalog)
     }
-    pub fn motion(&self, id: &MediaId) -> serde_json::Value {
-        json!({"archive":id.archive,"entry":id.entry,"frames":self.frames.get(&id.entry).map(|list|list.frames())})
+    pub fn motion(&self, id: &MediaId, reaction: bool) -> serde_json::Value {
+        let frames = self.frames.get(&id.entry).map(|list| {
+            let order = list.frames();
+            if reaction {
+                &order[order.len() / 2..]
+            } else {
+                order
+            }
+        });
+        json!({"archive":id.archive,"entry":id.entry,"frames":frames})
     }
 
     pub fn sprite(&self, name: &str) -> Option<MediaId> {

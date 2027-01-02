@@ -118,6 +118,36 @@ func check_variant_dim() -> void:
 	loader.send("cancel")
 	check(loader.dim_z == RenderingServer.CANVAS_ITEM_Z_MIN, "Closed variant retained its shade")
 
+func check_battle_retirement() -> void:
+	const BoardView = preload("res://titles/maken/battle_map.gd")
+	var board: BoardView = BoardView.new()
+	root.add_child(board)
+	board.set_process(false)
+	var idle: Dictionary = {"archive":"art", "entry":"idle.agf", "frames":[0]}
+	var defeat: Dictionary = {"archive":"art", "entry":"glow.agf", "frames":[0,0,0]}
+	var unit: Dictionary = {"slot":"1", "instance":"1/0", "pos":[200,200], "serial":0,
+		"phase":"idle", "layers":[idle], "motion":[], "defeat":defeat}
+	var before: Dictionary = {"id":1, "raster":{"archive":"art", "entry":"background.agf"},
+		"background":null, "tiles":[], "rooms":[], "player":1, "kills":0, "sprites":[unit]}
+	board.bind(loader, before)
+	board._process(0.06)
+	var after: Dictionary = before.duplicate(true)
+	after["kills"] = 1
+	after["sprites"][0]["instance"] = "1/1"
+	after["sprites"][0]["pos"] = [300,200]
+	board.bind(loader, after)
+	board.bind(loader, after)
+	await RenderingServer.frame_post_draw
+	check(board.defeats.size() == 1 and board.starts.keys() == ["1/1"], "Reused slot lost its defeat")
+	check(board.images.has("art/glow.agf") and board.images.has("art/idle.agf"), "Missing battle layers")
+	board._process(0.19)
+	await RenderingServer.frame_post_draw
+	check(board.defeats.size() == 1, "Defeat ended before three full intervals")
+	board._process(0.02)
+	await RenderingServer.frame_post_draw
+	check(board.defeats.is_empty() and not board.images.has("art/glow.agf"), "Retired texture retained")
+	board.free()
+
 func check_track_scale() -> void:
 	var sprite: AoiSprite = AoiSprite.new()
 	loader.apply_track(sprite, "portrait_0", {}, {"track_scale:portrait_0": 0.75})
@@ -155,6 +185,7 @@ func run() -> void:
 	if args[2] == "reload":
 		await verify_reload()
 		return
+	await check_battle_retirement()
 	check_variant_dim()
 	check(gate(), "geometry")
 	var cards: Control = loader.get_node("cards") as Control
