@@ -2447,7 +2447,7 @@ fn combat_move_wait_and_retreat_replay() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut game = combat_start(root.path(), dir.path())?;
     let p = checkpoint(&mut game, dir.path())?;
-    let replay = |game: &mut GameSession| {
+    let replay = |game: &mut Session| {
         select(game, 127);
         let moved = select(game, 127);
         assert_eq!(moved.values["board"]["player"], 127);
