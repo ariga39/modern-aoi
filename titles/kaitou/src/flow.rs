@@ -3370,9 +3370,36 @@ mod tests {
             install_campaign(&mut r, op(0, Opcode::Calc, vec![Arg::Text("FG5=1".into())]));
             r.data.tables.weeks.truncate(1);
             r.data.tables.weeks[0].actionable = false;
+            let bg = |pc, opcode, name: &str| {
+                let mut i = op(pc, opcode, vec![Arg::Text(name.into()), Arg::Omitted]);
+                i.operands[0].tag = 0x88;
+                i
+            };
+            for (file, flag) in [
+                ("first.agf", 20),
+                ("second.agf", 21),
+                ("paired.agf", 21),
+                ("locked.agf", 22),
+                ("FIRST.AGF", 23),
+            ] {
+                r.data.tables.ex_cgs.push(crate::tables::ExCgDef {
+                    file: file.into(),
+                    flag,
+                });
+            }
+            let week = &mut r.data.scripts.get_mut("bo0100.box").unwrap()[0].code;
+            week.truncate(1);
+            week.extend([
+                bg(1, Opcode::Bgset, "First.AGF"),
+                bg(2, Opcode::Bgseto, "SECOND.agf"),
+                bg(3, Opcode::Bgset, "locked"),
+                bg(4, Opcode::Bgset, "scenery.agf"),
+                op(5, Opcode::Cr, vec![]),
+            ]);
             r.script(vec![
                 op(0, Opcode::Calc, vec![Arg::Text("FG6=1".into())]),
-                op(1, Opcode::Cr, vec![]),
+                bg(1, Opcode::Bgset, "locked.agf"),
+                op(2, Opcode::Cr, vec![]),
             ]);
             for flag in [5, 5, 6] {
                 r.data.tables.ex_evnts_b.push(ExEvntDef {
@@ -3405,11 +3432,28 @@ mod tests {
         assert_eq!(send(&mut s, "advance", None).screen_id, "Title");
         drop(s);
         let before = Profile::open(dir.path())?.global;
-        assert_eq!(before.vars[&((68 << 16) | 5)], 1);
-        let mut s = open()?;
-        for target in ["logo:skip", "open:extra", "extra:evnt_b"] {
-            send(&mut s, target, None);
+        for flag in [5, 20, 21] {
+            assert_eq!(before.vars[&((68 << 16) | flag)], 1);
         }
+        for flag in [6, 22, 23] {
+            assert!(!before.vars.contains_key(&((68 << 16) | flag)));
+        }
+        let mut s = open()?;
+        let check_gallery = |s: &mut GameSession| {
+            let gallery = send(s, "extra:cg", None);
+            assert_eq!(
+                gallery.lists["cg_page"]
+                    .iter()
+                    .map(|row| row.enabled)
+                    .collect::<Vec<_>>(),
+                [true, true, true, false, false]
+            );
+            send(s, "extra:back", None);
+        };
+        send(&mut s, "logo:skip", None);
+        send(&mut s, "open:extra", None);
+        check_gallery(&mut s);
+        send(&mut s, "extra:evnt_b", None);
         let page = s.observe().projection;
         assert_eq!(
             page.lists["event_page"]
@@ -3431,10 +3475,13 @@ mod tests {
             send(&mut s, "extra:evnt_play", Some("evnt_1")).screen_id,
             "MessageWnd"
         );
+        assert_eq!(Profile::open(dir.path())?.global.vars, before.vars);
         let restored = send(&mut s, "advance", None);
         assert_eq!(restored.screen_id, "ExtraEvnt");
         assert_eq!(restored.values, page.values);
         assert!(!restored.lists["event_page"][2].enabled);
+        send(&mut s, "extra:back", None);
+        check_gallery(&mut s);
         assert_eq!(
             serde_json::to_value(Profile::open(dir.path())?.global)?,
             serde_json::to_value(before)?

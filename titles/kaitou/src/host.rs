@@ -60,6 +60,18 @@ fn count_map(map: &std::collections::BTreeMap<i32, i32>, types_only: bool) -> i3
 }
 
 impl VmHost for Data {
+    fn on_bg_set(&self, vars: &mut Vars, entry: &str) {
+        if let Some(cg) = self
+            .tables
+            .ex_cgs
+            .iter()
+            .find(|cg| cg.file.eq_ignore_ascii_case(entry))
+            && cg.flag != 0
+        {
+            vars.set((68, cg.flag), 1);
+        }
+    }
+
     fn stage_entry(&self, name: String) -> String {
         agf(name)
     }
@@ -103,6 +115,10 @@ impl<'a> TypedHost<'a> {
 }
 
 impl VmHost for TypedHost<'_> {
+    fn on_bg_set(&self, vars: &mut Vars, entry: &str) {
+        self.data.on_bg_set(vars, entry);
+    }
+
     fn stage_entry(&self, name: String) -> String {
         self.data.stage_entry(name)
     }

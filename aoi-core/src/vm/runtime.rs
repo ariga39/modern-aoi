@@ -216,6 +216,9 @@ pub trait VmHost {
     fn present_on_line(&self) -> bool {
         false
     }
+    /// Receives the resolved script string before stage filename normalization.
+    fn on_bg_set(&self, _vars: &mut Vars, _entry: &str) {}
+
     fn stage_entry(&self, name: String) -> String {
         name
     }
@@ -578,8 +581,12 @@ impl Vm {
                 Ses => sound.push(("stop-se".into(), String::new())),
                 Run => self.stage = self.pending.clone(),
                 Bgset | Bgseto => {
+                    let entry = s(0);
+                    if args[0].tag & 8 != 0 {
+                        host.on_bg_set(v, &entry);
+                    }
                     self.pending.previous =
-                        std::mem::replace(&mut self.pending.bg, host.stage_entry(s(0)));
+                        std::mem::replace(&mut self.pending.bg, host.stage_entry(entry));
                     self.pending.pos = (0, 0)
                 }
                 Bgback => std::mem::swap(&mut self.pending.previous, &mut self.pending.bg),
@@ -625,6 +632,58 @@ impl Vm {
         }
         Err(VmError::Invalid("instruction budget exhausted".into()))
     }
+}
+
+#[test]
+fn background_commands_report_each_raw_string_before_presentation() {
+    struct Host(std::cell::RefCell<Vec<String>>);
+    impl VmHost for Host {
+        fn on_bg_set(&self, _: &mut Vars, entry: &str) {
+            self.0.borrow_mut().push(entry.into());
+        }
+        fn stage_entry(&self, name: String) -> String {
+            format!("stage/{name}")
+        }
+    }
+    let code = [
+        (Opcode::Bgset, 0x88, Value::Text("A".into())),
+        (Opcode::Bgseto, 8, Value::Variable(1)),
+        (Opcode::Bgback, 0, Value::Omitted),
+        (Opcode::Run, 0, Value::Omitted),
+        (Opcode::Cr, 0, Value::Omitted),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(pc, (opcode, tag, value))| Instruction {
+        pc,
+        end_pc: pc + 1,
+        opcode,
+        target: None,
+        operands: vec![Operand {
+            tag,
+            value,
+            indirect: vec![],
+        }],
+    })
+    .collect();
+    let program = Program::from([(
+        "demo".into(),
+        vec![Script {
+            path: "demo".into(),
+            code,
+        }],
+    )]);
+    let host = Host(Default::default());
+    let mut vm = Vm::default();
+    vm.start("demo");
+    vm.vars.strings.insert(1, "B".into());
+    assert!(matches!(
+        vm.run(&program, &host, &mut vec![]).unwrap(),
+        Boundary::Line(_)
+    ));
+    assert_eq!(host.0.into_inner(), ["A", "B"]);
+    assert_eq!(vm.stage.bg, "stage/A");
+    assert_eq!(vm.stage.previous, "stage/B");
 }
 
 #[test]
