@@ -354,10 +354,10 @@ fn to_combo_view(dc: &DeckCard, t: &Tables) -> ComboCardView {
         (1, dc.card_id, -1)
     } else if (6..=10).contains(&dc.card_id) {
         (2, dc.card_id - 5, -1)
-    } else if dc.card_id == 51 {
-        (0, 0, -2)
+    } else if let Some(skill) = crate::tables::skill_index(dc.card_id) {
+        (0, dc.card_id, skill as i32)
     } else {
-        (0, dc.card_id, dc.card_id - 21)
+        (0, 0, -2)
     };
     ComboCardView {
         card_id: dc.card_id,
@@ -530,7 +530,7 @@ pub fn apply_prepara_charge(
             // Skill+ : add a skill card to hand
             r.hand.push(DeckCard {
                 instance_id: format!("prep_sk_{}", r.prepara_used),
-                card_id: 21,
+                card_id: crate::tables::STAT_CARDS[10],
                 power: 3,
                 enabled: true,
             });

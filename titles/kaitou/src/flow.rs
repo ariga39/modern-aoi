@@ -90,11 +90,15 @@ pub(crate) fn save_allowed(p: &Progress) -> bool {
 pub use script_flow::advance_campaign_week;
 
 pub fn validate_state(v: &Value) -> Result<()> {
+    validated_state(v).map(|_| ())
+}
+
+pub(super) fn validated_state(v: &Value) -> Result<KaitouState> {
     let st = KaitouState::from_value(v)?;
     if (st.script_owner == ScriptOwner::ExtraReplay) != st.replay_backup.is_some() {
         return Err("invalid replay continuation".into());
     }
-    Ok(())
+    Ok(st)
 }
 
 fn restore_bindings(st: &mut KaitouState, profile: &Profile) -> Result<()> {

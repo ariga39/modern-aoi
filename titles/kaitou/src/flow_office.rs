@@ -4,6 +4,7 @@ use super::{
     bp_records::{COMBOS, RANKS, TABS, TREASURES},
     script_flow::{advance_campaign_week, bind_target, run_event_slot, weekly_event},
     state::{Detail, KaitouState, ModalState, Screen, ScriptOwner, TitleSettings, extension},
+    tables::{STAT_CARDS, skill_index},
 };
 use aoi_core::{
     adapter::Result,
@@ -116,12 +117,6 @@ action_targets!(OfficeAction {
     DeckFilter(String) => "deck:filter",
     ComboTab(String) => "combo:tab",
 });
-
-pub fn card_chip_entry(prefix: &str, card_id: i32) -> String {
-    let idx = (card_id - 1).clamp(0, 27);
-    let mapped = if (10..20).contains(&idx) { 0 } else { idx };
-    format!("{prefix}{mapped:02}.agf")
-}
 
 pub fn landmark_media(sprite_id: i32) -> MediaId {
     MediaId {
@@ -500,7 +495,7 @@ pub fn populate_projection(
             let (a_on, a_tot) = cnt(|_| true);
             let (t_on, t_tot) = cnt(|id| (1..=5).contains(&id));
             let (m_on, m_tot) = cnt(|id| (6..=10).contains(&id));
-            let (s_on, s_tot) = cnt(|id| id >= 20);
+            let (s_on, s_tot) = cnt(|id| skill_index(id).is_some());
             values.insert("deck_all_on".into(), format!("{a_on:2}").into());
             values.insert("deck_all_tot".into(), format!("{a_tot:2}").into());
             values.insert("deck_actor_1_on".into(), format!("{t_on:2}").into());
@@ -523,7 +518,7 @@ pub fn populate_projection(
                         template_id: "deck_card".into(),
                         thumbnail: Some(MediaId {
                             archive: "chipa".into(),
-                            entry: card_chip_entry("ccb_c", dc.card_id),
+                            entry: t.card_entry("ccb_c", dc.card_id),
                         }),
                         label: format!("{cname} P{}", dc.power),
                         enabled: dc.enabled,
@@ -1037,7 +1032,7 @@ fn visible_cards(st: &KaitouState) -> impl Iterator<Item = &super::campaign::Dec
         .filter(|dc| match st.deck_filter.as_str() {
             "actor_1" => (1..=5).contains(&dc.card_id),
             "actor_2" => (6..=10).contains(&dc.card_id),
-            "skill" => dc.card_id >= 20,
+            "skill" => skill_index(dc.card_id).is_some(),
             "enabled" => dc.enabled,
             "disabled" => !dc.enabled,
             _ => true,
@@ -1485,11 +1480,10 @@ fn populate_widgets(
         }
         Screen::StatusGrowth => {
             let idx = o.growth_stat;
-            if idx < 18 {
-                let id = if idx < 10 { idx + 1 } else { idx + 11 };
+            if let Some(&id) = STAT_CARDS.get(idx) {
                 p.tracks.insert(
                     "growth_preview".into(),
-                    super::flow_raid::card(data, "crd_a", id as i32),
+                    super::flow_raid::card(data, "crd_a", id),
                 );
             }
             v.insert("remaining".into(), c.carryover_points.into());

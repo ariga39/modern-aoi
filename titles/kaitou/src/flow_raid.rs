@@ -3,7 +3,6 @@ use super::{
     bp_office::{B, BUILD, media},
     bp_raid::{HAND, RESULTS},
     campaign::{RaidOutcome, RaidState},
-    flow_office::card_chip_entry,
     raid::{
         adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
         move_room, resolve_play, retreat_raid, roll_guard, room_display_name,
@@ -680,10 +679,7 @@ pub fn populate_projection(
 }
 
 pub(super) fn card(data: &Data, prefix: &str, id: i32) -> MediaId {
-    let entry = data.tables.cards.iter().find(|d| d.id == id).map_or_else(
-        || card_chip_entry(prefix, id),
-        |d| format!("{prefix}{:02}.agf", d.sprite_idx),
-    );
+    let entry = data.tables.card_entry(prefix, id);
     if !data.assets.is_empty() && !data.assets.contains(&(B.into(), entry.clone())) {
         return media(B, &format!("{prefix}50"));
     }

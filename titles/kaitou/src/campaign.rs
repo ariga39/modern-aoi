@@ -3,7 +3,7 @@ use super::{
         BuildSlot, RivalRankingDef, RivalRankingSlot, TreaSlot, place_season_treasures,
         run_ranking_week, run_rival_action_week, run_rival_season_start,
     },
-    tables::Tables,
+    tables::{STAT_CARDS, Tables},
 };
 use aoi_core::vm::{calc::Vars, prng::Random};
 use serde::{Deserialize, Serialize};
@@ -271,6 +271,41 @@ impl CampaignState {
         }
     }
 
+    // Older profiles numbered skills consecutively. Only repair generated copies,
+    // since the same numeric ID can also identify a different, valid skill.
+    pub(super) fn migrate_skill_cards(&mut self, t: &Tables) -> aoi_core::adapter::Result<bool> {
+        let mut changed = false;
+        for card in &mut self.deck {
+            let Some((stat, copy)) = card
+                .instance_id
+                .strip_prefix("c_")
+                .and_then(|s| s.split_once('_'))
+            else {
+                continue;
+            };
+            let (Ok(i), Ok(j)) = (stat.parse::<usize>(), copy.parse::<usize>()) else {
+                continue;
+            };
+            let Some(&id) = STAT_CARDS.get(i) else {
+                continue;
+            };
+            if i < 10 || card.card_id == id || card.card_id != i as i32 + 11 {
+                continue;
+            }
+            let level = self.levels.get(i).ok_or("missing skill level")?;
+            let power = t
+                .stats
+                .get(i)
+                .and_then(|s| s.powers.get(*level))
+                .and_then(|p| p.get(j))
+                .ok_or("invalid saved skill copy")?;
+            card.card_id = id;
+            card.power = t.fixed_power(id).unwrap_or(*power);
+            changed = true;
+        }
+        Ok(changed)
+    }
+
     pub fn rebuild_deck(&mut self, t: &Tables) {
         let prev_disabled: BTreeSet<String> = self
             .deck
@@ -279,22 +314,9 @@ impl CampaignState {
             .map(|c| c.instance_id.clone())
             .collect();
         let mut cards = Vec::new();
-        for (stat_idx, st) in t.stats.iter().enumerate() {
+        for (stat_idx, (st, card_id)) in t.stats.iter().zip(STAT_CARDS).enumerate() {
             let lv = self.levels.get(stat_idx).copied().unwrap_or(0).min(5);
-            if stat_idx >= 18 {
-                continue;
-            }
-            let card_id = if stat_idx < 10 {
-                (stat_idx + 1) as i32
-            } else {
-                (stat_idx + 11) as i32
-            };
-            let fixed = t
-                .cards
-                .iter()
-                .find(|card| card.id == card_id)
-                .map(|card| card.fixed_power)
-                .filter(|&value| value != -100);
+            let fixed = t.fixed_power(card_id);
             for (copy_idx, &power) in st.powers[lv].iter().enumerate() {
                 let instance_id = format!("c_{stat_idx}_{copy_idx}");
                 cards.push(DeckCard {

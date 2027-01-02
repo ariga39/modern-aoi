@@ -2307,6 +2307,61 @@ mod tests {
         assert_eq!(r.view().values["deck:page:0"], true);
     }
     #[test]
+    fn skill_growth_and_art() {
+        let mut r = Run::new();
+        let ids = [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 24, 25, 26, 27, 28, 29, 30,
+        ];
+        r.data.tables.cards = ids
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, &id)| CardDef {
+                id,
+                sprite_idx: 40 - i as i32,
+                fixed_power: id,
+                ..Default::default()
+            })
+            .collect();
+        for stat in &mut r.data.tables.stats[10..18] {
+            stat.powers[0].clear();
+            stat.powers[1] = vec![0];
+        }
+        r.actions(&["office:growth"]);
+        for (i, &id) in ids.iter().enumerate().skip(10) {
+            r.actions(&[&format!("growth:up:{i}")]);
+            let c = KaitouState::from_value(&r.p.title_state).unwrap().campaign;
+            assert_eq!(
+                c.deck
+                    .iter()
+                    .filter(|x| x.card_id > 10)
+                    .map(|x| x.card_id)
+                    .collect::<Vec<_>>(),
+                ids[10..=i]
+            );
+            assert_eq!(c.deck.last().unwrap().power, id);
+            assert_eq!(
+                r.view().tracks["growth_preview"].entry,
+                format!("crd_a{:02}.agf", 40 - i)
+            );
+        }
+        r.actions(&["growth:close", "office:cards"]);
+        let v = r.view();
+        for (i, id) in ids.into_iter().enumerate() {
+            let row = v.lists["deck_cards"]
+                .iter()
+                .find(|x| x.instance_id == format!("c_{i}_0"))
+                .unwrap();
+            let raid = crate::flow_raid::card(&r.data, "crd_a", id);
+            assert_eq!(raid.entry, format!("crd_a{:02}.agf", 40 - i));
+            assert_eq!(
+                row.thumbnail.as_ref().unwrap().entry,
+                format!("ccb_c{:02}.agf", 40 - i)
+            );
+        }
+    }
+
+    #[test]
     fn raid_records_and_sorting() {
         let mut r = Run::new();
         r.actions(&["office:raid"]);

@@ -163,8 +163,11 @@ impl Data {
             if !s.progress.vm.valid_for(&self.scripts) {
                 return Err("invalid saved VM location".into());
             }
-            self.validate_state(&s.progress.title_state)?;
             let p = &mut s.progress;
+            let mut state = flow::validated_state(&p.title_state)?;
+            if state.campaign.migrate_skill_cards(&self.tables)? {
+                p.title_state["campaign"]["deck"] = serde_json::to_value(state.campaign.deck)?;
+            }
             if p.route == "new_game"
                 && matches!(p.boundary, aoi_core::vm::runtime::Boundary::Line(_))
                 && p.title_state.get("script_owner").is_none()

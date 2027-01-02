@@ -1177,7 +1177,7 @@ mod tests {
         assert!(eval_card_combo_type(CardComboKind::SumMod7, 3, &mod7_3, 5));
 
         // Skills and jammers
-        let sk_mix = [mk(21, 1, 1, 0, 0), mk(22, 1, 2, 0, 1), mk(1, 1, 3, 3, -1)];
+        let sk_mix = [mk(21, 1, 1, 0, 0), mk(24, 1, 2, 0, 1), mk(1, 1, 3, 3, -1)];
         assert!(eval_card_combo_type(
             CardComboKind::SkillCount,
             2,
