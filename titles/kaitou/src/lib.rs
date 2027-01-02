@@ -175,36 +175,39 @@ impl Data {
     ) -> Result<Option<aoi_core::profile::Save>> {
         let mut save = profile.load(slot)?;
         if let Some(s) = &mut save {
-            if !flow::save_allowed(&s.progress) {
-                return Err("invalid saved script boundary".into());
-            }
-            if !s.progress.vm.valid_for(&self.scripts) {
-                return Err("invalid saved VM location".into());
-            }
-            let p = &mut s.progress;
-            let mut state = flow::validated_state(&p.title_state)?;
-            let skills_changed = state.campaign.migrate_skill_cards(&self.tables)?;
-            let boosts_changed = p.title_state["campaign"]["raid"]
-                .get("hand_boosts")
-                .is_none()
-                && state.campaign.migrate_hand_boosts(&self.tables);
-            if skills_changed {
-                p.title_state["campaign"]["deck"] = serde_json::to_value(state.campaign.deck)?;
-            }
-            if (skills_changed || boosts_changed)
-                && let Some(raid) = state.campaign.raid
-            {
-                p.title_state["campaign"]["raid"] = serde_json::to_value(raid)?;
-            }
-            if p.route == "new_game"
-                && matches!(p.boundary, aoi_core::vm::runtime::Boundary::Line(_))
-                && p.title_state.get("script_owner").is_none()
-            {
-                p.title_state["script_owner"] =
-                    serde_json::to_value(state::ScriptOwner::CampaignWeek)?;
-            }
+            self.validate_slot(&mut s.progress)?;
         }
         Ok(save)
+    }
+
+    fn validate_slot(&self, p: &mut aoi_core::profile::Progress) -> Result<state::KaitouState> {
+        if !flow::save_allowed(p) {
+            return Err("invalid saved script boundary".into());
+        }
+        if !p.vm.valid_for(&self.scripts) {
+            return Err("invalid saved VM location".into());
+        }
+        let mut state = flow::validated_state(&p.title_state)?;
+        let skills_changed = state.campaign.migrate_skill_cards(&self.tables)?;
+        let boosts_changed = p.title_state["campaign"]["raid"]
+            .get("hand_boosts")
+            .is_none()
+            && state.campaign.migrate_hand_boosts(&self.tables);
+        if skills_changed {
+            p.title_state["campaign"]["deck"] = serde_json::to_value(&state.campaign.deck)?;
+        }
+        if (skills_changed || boosts_changed)
+            && let Some(raid) = &state.campaign.raid
+        {
+            p.title_state["campaign"]["raid"] = serde_json::to_value(raid)?;
+        }
+        if p.route == "new_game"
+            && matches!(p.boundary, aoi_core::vm::runtime::Boundary::Line(_))
+            && p.title_state.get("script_owner").is_none()
+        {
+            p.title_state["script_owner"] = serde_json::to_value(state::ScriptOwner::CampaignWeek)?;
+        }
+        Ok(state)
     }
 
     fn load(m: &Mount) -> io::Result<Self> {

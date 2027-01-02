@@ -613,7 +613,10 @@ mod tests {
         put(&mut slot, 21 + COUNTERS + 4, 1);
         put(&mut slot, 21 + COUNTERS + 8, 0x80000000);
         fs::write(source.path().join(format!("{}04.dat", CONFIG.name)), &slot)?;
-        let mut profile = Profile::open(dest.path())?;
+        use aoi_core::profile::SlotStatus;
+        let mut parent = Profile::open(dest.path())?;
+        assert!(matches!(parent.slot_summary(4), SlotStatus::Empty));
+        let mut profile = parent.staged();
         import(
             &sample(),
             source.path(),
@@ -626,6 +629,10 @@ mod tests {
         )?;
         profile.flush()?;
         profile.settings_changed()?;
+        parent.commit(profile)?;
+        assert!(
+            matches!(parent.slot_summary(4), SlotStatus::Occupied(s) if s.saved_at == Some(0x180000000))
+        );
         let profile = Profile::open(dest.path())?;
         let g = &profile.global.title_global;
         assert_eq!(g["puzzle"][0], true);

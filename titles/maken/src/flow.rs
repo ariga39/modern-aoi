@@ -311,15 +311,18 @@ impl Data {
                     for i in 0..10 {
                         a.insert(format!("page:{i}"));
                         let n = slot(p, i);
-                        let save = profile.load(n);
-                        if save.is_ok() && (saving || matches!(save, Ok(Some(_)))) {
+                        use aoi_core::profile::SlotStatus;
+                        let save = profile.slot_summary(n);
+                        if matches!(save, SlotStatus::Occupied(_))
+                            || (saving && matches!(save, SlotStatus::Empty))
+                        {
                             a.insert(format!("slot:{i}"));
                         }
                         let note = match save {
-                            Ok(Some(save)) if !policy.notes_hidden() => save.note,
-                            Ok(Some(_)) => "[Hidden]".into(),
-                            Ok(None) => String::new(),
-                            Err(_) => "Invalid save".into(),
+                            SlotStatus::Occupied(save) if !policy.notes_hidden() => save.note,
+                            SlotStatus::Occupied(_) => "[Hidden]".into(),
+                            SlotStatus::Empty => String::new(),
+                            SlotStatus::Corrupt => "Invalid save".into(),
                         };
                         v.values
                             .insert(format!("note{i}"), json!(format!("{n:02}  {note}")));

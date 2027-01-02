@@ -311,6 +311,7 @@ impl GameSession {
 
     pub fn bump_visual_gen(&mut self) -> SemanticSnapshot {
         self.policy.policy_gen += 1;
+        self.profile.refresh_slot_summaries();
         self.refresh_projection();
         self.observe()
     }
@@ -530,13 +531,14 @@ mod tests {
             v.values
                 .insert("unlocked".into(), json!(profile.global.unlocked));
             if p.route == "slots" {
+                use crate::profile::SlotStatus;
                 let start = p.elapsed as u8 * 10;
                 for n in start..start + 10 {
-                    let label = match profile.load(n) {
-                        Ok(Some(save)) if !policy.notes_hidden() => save.note,
-                        Ok(Some(_)) => "Hidden".into(),
-                        Ok(None) => "Empty".into(),
-                        Err(_) => "Corrupt".into(),
+                    let label = match profile.slot_summary(n) {
+                        SlotStatus::Occupied(save) if !policy.notes_hidden() => save.note,
+                        SlotStatus::Occupied(_) => "Hidden".into(),
+                        SlotStatus::Empty => "Empty".into(),
+                        SlotStatus::Corrupt => "Corrupt".into(),
                     };
                     v.lists
                         .entry("slots".into())
@@ -774,6 +776,9 @@ mod tests {
         );
         assert_eq!(json!(disk.load(0)?.unwrap().progress), progress);
         std::fs::write(dir.path().join("slot_00.json"), b"{")?;
+        let hover = game.dispatch(action("hover"));
+        assert!(hover.diag.accepted);
+        assert_eq!(hover.view.projection.lists["slots"][0].label, "Note");
         let corrupt = game.bump_visual_gen();
         let slots = &corrupt.projection.lists["slots"];
         assert_eq!(slots[0].label, "Corrupt");
@@ -782,6 +787,33 @@ mod tests {
         assert!(!rejected.diag.accepted && rejected.audio.is_empty());
         assert_eq!(json!(rejected.view), json!(corrupt));
         assert_eq!(json!(game.progress), progress);
+        Ok(())
+    }
+
+    #[test]
+    fn visual_refresh_rechecks_cached_slots_after_external_corruption() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut game, _) = counted(dir.path())?;
+        assert!(game.dispatch(action("advance")).diag.accepted);
+        let disk = Profile::open(dir.path())?;
+        disk.save(1, "External".into(), &game.progress)?;
+        let page = game.dispatch(action("page"));
+        assert!(page.diag.accepted);
+        assert_eq!(page.view.projection.lists["slots"][1].label, "External");
+        std::fs::write(dir.path().join("slot_01.json"), b"{")?;
+        assert_eq!(
+            game.set_streamer(true).projection.lists["slots"][1].label,
+            "Hidden"
+        );
+        assert_eq!(
+            game.bump_visual_gen().projection.lists["slots"][1].label,
+            "Corrupt"
+        );
+        disk.delete(1)?;
+        assert_eq!(
+            game.bump_visual_gen().projection.lists["slots"][1].label,
+            "Empty"
+        );
         Ok(())
     }
 

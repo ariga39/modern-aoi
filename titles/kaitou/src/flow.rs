@@ -7,7 +7,7 @@ use super::{
 use aoi_core::{
     adapter::Result,
     blueprint::MediaId,
-    profile::{Profile, Progress},
+    profile::{Profile, Progress, SlotStatus, SlotSummary},
     script_rt,
     session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
     streamer::StreamerPolicy,
@@ -15,7 +15,10 @@ use aoi_core::{
     vm::runtime::Boundary,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 flow_office::action_targets!(KeyAction {
     Back => "keyconfig:back",
@@ -108,9 +111,55 @@ fn restore_bindings(st: &mut KaitouState, profile: &Profile) -> Result<()> {
     }
     Ok(())
 }
+struct SlotPreview {
+    sequence: i32,
+    season: i32,
+    points: i32,
+    week: usize,
+    panel: BTreeMap<String, Value>,
+}
+
+fn slot_panel(data: &Data, c: &super::campaign::CampaignState) -> BTreeMap<String, Value> {
+    let mut values = BTreeMap::new();
+    flow_office::panel_values(c, &mut values);
+    values.insert("season_num_str".into(), format!("{:2}", c.season).into());
+    if !c.ranking_published {
+        values.insert("rank_str".into(), " 0".into());
+    }
+    let date = data.tables.weeks.get(c.week);
+    for (key, n) in [
+        ("year", date.map_or(0, |d| d.year % 100)),
+        ("month", date.map_or(0, |d| d.month)),
+        ("week", date.map_or(0, |d| d.week_of_month)),
+    ] {
+        values.insert(key.into(), format!("{n:2}").into());
+    }
+    values
+}
+
+fn slot_summary(data: &Data, profile: &Profile, slot: u8) -> SlotStatus<Arc<SlotPreview>> {
+    profile.slot_summary_with(slot, |p| {
+        let state = data.validate_slot(p).ok()?;
+        let c = &state.campaign;
+        Some(Arc::new(SlotPreview {
+            sequence: p
+                .vm
+                .vars
+                .scenario
+                .get(&((2 << 16) | 3))
+                .copied()
+                .unwrap_or_default(),
+            season: c.season,
+            points: c.season_points,
+            week: c.week,
+            panel: slot_panel(data, c),
+        }))
+    })
+}
+
 // Older manual saves used the internal route as the default note.
-fn manual_note(save: &aoi_core::profile::Save) -> &str {
-    if save.note == save.progress.route {
+fn manual_note(save: &SlotSummary<Arc<SlotPreview>>) -> &str {
+    if save.note == save.route {
         ""
     } else {
         &save.note
@@ -293,11 +342,10 @@ pub fn project_session(
                 )
             } else {
                 let default = if *has_existing {
-                    profile
-                        .load(*slot)
-                        .ok()
-                        .flatten()
-                        .map(|s| manual_note(&s).to_owned())
+                    match slot_summary(data, profile, *slot) {
+                        SlotStatus::Occupied(s) => Some(manual_note(&s).to_owned()),
+                        _ => None,
+                    }
                 } else {
                     None
                 };
@@ -687,18 +735,11 @@ pub fn project_session(
                 } else {
                     format!("{slot_label} {slot:02}")
                 };
-                let result = data.load_slot(profile, slot);
+                let result = slot_summary(data, profile, slot);
                 let manual = st.saveload_save_mode && !st.saveload_auto_mode;
                 let (label, enabled) = match &result {
-                    Ok(Some(save)) => {
-                        let sequence = save
-                            .progress
-                            .vm
-                            .vars
-                            .scenario
-                            .get(&((2 << 16) | 3))
-                            .copied()
-                            .unwrap_or_default();
+                    SlotStatus::Occupied(save) => {
+                        let sequence = save.details.sequence;
                         let priority = (options.last_manual_slot == Some(slot), sequence);
                         if newest.is_none_or(|n| priority > n) {
                             newest = Some(priority);
@@ -713,16 +754,16 @@ pub fn project_session(
                         };
                         (label, true)
                     }
-                    Ok(None) => (format!("{name} - {no_data}"), manual),
-                    Err(_) => (format!("{name} [{corrupt}]"), false),
+                    SlotStatus::Empty => (format!("{name} - {no_data}"), manual),
+                    SlotStatus::Corrupt => (format!("{name} [{corrupt}]"), false),
                 };
                 let mut row = ListItem::new(format!("slot_{slot}"), "slot", &label);
                 row.enabled = enabled;
                 row.selected = st.selected_slot == Some(slot);
-                if modal.is_none() && result.is_ok() {
+                if modal.is_none() && !matches!(result, SlotStatus::Corrupt) {
                     avail.insert(format!("slot:select:{i}"));
                     if row.selected {
-                        let occupied = matches!(result, Ok(Some(_)));
+                        let occupied = matches!(result, SlotStatus::Occupied(_));
                         if (manual && save_allowed(p)) || (!st.saveload_save_mode && occupied) {
                             avail.insert("slot:commit".into());
                         }
@@ -731,37 +772,30 @@ pub fn project_session(
                         }
                     }
                 }
-                if row.selected {
-                    selected = result.ok().flatten();
-                    if selected.is_some() {
-                        preview = label.clone();
-                    }
-                    if let Some(save) = &selected
-                        && !policy.notes_hidden()
-                        && slot < 100
-                        && !manual_note(save).is_empty()
-                    {
-                        preview = format!("{name}: {route_label} — {}", save.note);
-                    }
-                }
                 if row.selected
-                    && let Some(time) = selected
-                        .as_ref()
-                        .and_then(|s| s.saved_at)
-                        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+                    && let SlotStatus::Occupied(save) = result
                 {
-                    let local = time.to_zoned(jiff::tz::TimeZone::system());
-                    preview = format!("{}  {preview}", local.strftime("%Y-%m-%d %H:%M"));
+                    preview =
+                        if !policy.notes_hidden() && slot < 100 && !manual_note(&save).is_empty() {
+                            format!("{name}: {route_label} — {}", save.note)
+                        } else {
+                            label.clone()
+                        };
+                    if let Some(time) = save
+                        .saved_at
+                        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+                    {
+                        let local = time.to_zoned(jiff::tz::TimeZone::system());
+                        preview = format!("{}  {preview}", local.strftime("%Y-%m-%d %H:%M"));
+                    }
+                    selected = Some(save.details);
                 }
                 rows.push(row);
                 values.insert(format!("slot_label_{i}"), label.into());
             }
             lists.insert("slots".into(), rows);
-            let saved = selected
-                .as_ref()
-                .and_then(|save| KaitouState::from_value(&save.progress.title_state).ok());
+            let saved = selected.as_ref();
             let current = st.saveload_save_mode && !st.saveload_auto_mode;
-            let details = if current { Some(&st) } else { saved.as_ref() };
             values.insert("filled_slot".into(), saved.is_some().into());
             values.insert(
                 "deletable_slot".into(),
@@ -769,14 +803,17 @@ pub fn project_session(
             );
             variants.insert(
                 "campaign_details".into(),
-                if details.is_some() { "on" } else { "off" }.into(),
+                if current || saved.is_some() {
+                    "on"
+                } else {
+                    "off"
+                }
+                .into(),
             );
             let last_auto = 100 + (profile.global.next_auto % 10 + 9) % 10;
-            let summary = match data.load_slot(profile, last_auto) {
-                Ok(Some(auto)) => {
-                    let state = KaitouState::from_value(&auto.progress.title_state)
-                        .expect("validated slot");
-                    let c = &state.campaign;
+            let summary = match slot_summary(data, profile, last_auto) {
+                SlotStatus::Occupied(auto) => {
+                    let c = &auto.details;
                     let date = data
                         .tables
                         .weeks
@@ -787,32 +824,21 @@ pub fn project_session(
                         "{auto_label} {:02}\n\n{season_label} {}\n\n{} P\n\n{}",
                         last_auto - 100,
                         c.season,
-                        c.season_points,
+                        c.points,
                         date
                     )
                 }
-                Ok(None) => no_data.into(),
-                Err(_) => format!("[{corrupt}]"),
+                SlotStatus::Empty => no_data.into(),
+                SlotStatus::Corrupt => format!("[{corrupt}]"),
             };
             values.insert("auto_summary".into(), summary.into());
             if current && saved.is_none() {
                 preview = if zh { "当前" } else { "現在" }.into();
             }
-            if let Some(state) = details {
-                let c = &state.campaign;
-                flow_office::panel_values(c, &mut values);
-                values.insert("season_num_str".into(), format!("{:2}", c.season).into());
-                if !c.ranking_published {
-                    values.insert("rank_str".into(), " 0".into());
-                }
-                let date = data.tables.weeks.get(c.week);
-                for (key, n) in [
-                    ("year", date.map_or(0, |d| d.year % 100)),
-                    ("month", date.map_or(0, |d| d.month)),
-                    ("week", date.map_or(0, |d| d.week_of_month)),
-                ] {
-                    values.insert(key.into(), format!("{n:2}").into());
-                }
+            if current {
+                values.extend(slot_panel(data, &st.campaign));
+            } else if let Some(saved) = saved {
+                values.extend(saved.panel.clone());
             }
             values.insert("selected_slot_info".into(), preview.into());
         }
@@ -3664,6 +3690,57 @@ mod tests {
         let v = view(&r);
         assert_eq!(v.values["speaker"], "[Hidden]");
         assert!(v.available_actions.contains("advance") && !v.available_actions.contains("choose"));
+        Ok(())
+    }
+
+    #[test]
+    fn cached_slot_selection_revalidates_on_restore() -> Result<()> {
+        use aoi_core::session::GameSession;
+        let mut r = Run::new(Screen::MessageWnd);
+        r.script(vec![instruction(Opcode::Cr)]);
+        r.click("advance");
+        r.profile
+            .save_with_timestamp(1, "memo".into(), &r.p, Some(1234567890))?;
+        std::fs::write(r._dir.path().join("slot_02.json"), b"{")?;
+        let mut session = GameSession::new(
+            Box::new(r.data),
+            r.profile,
+            Default::default(),
+            Default::default(),
+        )?;
+        let action = |target: &str| SemanticAction {
+            target: target.into(),
+            ..Default::default()
+        };
+        for target in ["logo:skip", "open:load", "slot:select:1"] {
+            assert!(session.dispatch(action(target)).diag.accepted);
+        }
+        let before = session.observe().projection;
+        assert!(
+            before.values["selected_slot_info"]
+                .as_str()
+                .unwrap()
+                .contains("memo")
+        );
+        assert!(!before.lists["slots"][2].enabled);
+        let hidden = session.set_streamer(true);
+        assert!(!serde_json::to_string(&hidden)?.contains("memo"));
+        assert_eq!(
+            serde_json::to_value(session.set_streamer(false).projection)?,
+            serde_json::to_value(&before)?
+        );
+        for i in 0..10 {
+            std::fs::write(r._dir.path().join(format!("slot_{i:02}.json")), b"{")?;
+        }
+        std::fs::write(r._dir.path().join("auto_09.json"), b"{")?;
+        assert!(session.dispatch(action("slot:select:0")).diag.accepted);
+        let selected = session.dispatch(action("slot:select:1"));
+        assert!(selected.diag.accepted);
+        assert_eq!(
+            serde_json::to_value(selected.view.projection)?,
+            serde_json::to_value(before)?
+        );
+        assert!(!session.dispatch(action("slot:commit")).diag.accepted);
         Ok(())
     }
 
