@@ -828,7 +828,15 @@ pub fn project_session(
         &mut proj,
     );
     flow_raid::populate_projection(data, &st, modal.is_some(), translations, &mut proj);
-    flow_extra::populate_projection(data, &st, profile, policy, modal.is_some(), &mut proj);
+    flow_extra::populate_projection(
+        data,
+        &st,
+        profile,
+        policy,
+        modal.is_some(),
+        translations,
+        &mut proj,
+    );
     for &(key, action) in nav_aliases(&st.screen) {
         if proj.available_actions.contains(action) {
             proj.available_actions.insert(key.into());
@@ -1472,6 +1480,76 @@ mod tests {
             operands: vec![],
             target: None,
         }
+    }
+
+    #[test]
+    fn combo_and_hint_cells_use_only_their_own_table() -> Result<()> {
+        use crate::tables::{CardComboDef, ResComboDef, TreaComboDef};
+        let mut r = Run::new(Screen::ComboList);
+        let t = &mut r.data.tables;
+        t.card_combos.push(CardComboDef {
+            id: 1,
+            name: "Pair".into(),
+            desc: "One|Two".into(),
+            ..Default::default()
+        });
+        t.res_combos.push(ResComboDef {
+            id: 1,
+            name: "Pair".into(),
+            desc: "One|Two".into(),
+            ..Default::default()
+        });
+        t.trea_combos.push(TreaComboDef {
+            id: 1,
+            name: "Pair".into(),
+            desc: "One|Two".into(),
+            points: 0,
+            items: vec![],
+        });
+        t.hints.push("One|Two".into());
+        let mut st = KaitouState::from_progress(&r.p)?;
+        st.office.detail = Some(crate::state::Detail::Combo(0));
+        st.campaign.card_combo_counts.insert(1, 2);
+        st.campaign.res_combo_counts.insert(1, 2);
+        st.campaign.trea_combo_counts.insert(1, 2);
+        let ui =
+            Translations::parse("context\tsource\ttarget\nui\tPair\tWrong\nui\tOne|Two\tWrong")?;
+        let tables = Translations::parse(
+            "context\tsource\ttarget\n\
+            cardcmbo.obj\tPair\tCard\ncardcmbo.obj\tOne|Two\tCard|Detail\n\
+            rescmbo.obj\tPair\tResult\nrescmbo.obj\tOne|Two\tResult|Detail\n\
+            treacmbo.obj\tPair\tLoot\ntreacmbo.obj\tOne|Two\tLoot|Detail\n\
+            exhint.obj\tOne|Two\tHint|Body",
+        )?;
+        for (tr, translated) in [(&ui, false), (&tables, true)] {
+            st.screen = Screen::ComboList;
+            for (tab, target) in [("card", "Card"), ("res", "Result"), ("trea", "Loot")] {
+                st.combo_tab = tab.into();
+                r.p.title_state = st.to_value()?;
+                let v = project_session(&r.data, &r.p, &r.profile, &Default::default(), tr);
+                let name = if translated { target } else { "Pair" };
+                let detail = if translated {
+                    format!("{target}\nDetail")
+                } else {
+                    "One\nTwo".into()
+                };
+                assert_eq!(v.values["name_0"], name);
+                assert_eq!(v.lists["combo_rows"][0].label, format!("{name} (+0P) x2"));
+                assert_eq!(v.values["combo_text"], format!("{name}\n{detail}"));
+            }
+            st.screen = Screen::ExtraHint;
+            r.p.title_state = st.to_value()?;
+            let v = project_session(&r.data, &r.p, &r.profile, &Default::default(), tr);
+            assert_eq!(
+                v.lists["extra_hints"][0].label,
+                if translated {
+                    "#01 Hint\nBody"
+                } else {
+                    "#01 One\nTwo"
+                }
+            );
+        }
+        Ok(())
     }
 
     #[test]

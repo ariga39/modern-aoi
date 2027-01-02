@@ -407,6 +407,10 @@ pub(super) fn import(
             continue;
         };
         globals(data, &raw, profile)?;
+        // A wrapped cursor can be zero even when the destination has saves.
+        if profile.global.next_auto == 0 && (0..110).all(|n| matches!(profile.load(n), Ok(None))) {
+            profile.global.next_auto = (word(&raw, 0x68) % 10) as u8;
+        }
         if options.import_options {
             settings(&raw, profile)?;
             report.options_imported = true;
@@ -756,6 +760,69 @@ mod tests {
     }
 
     #[test]
+    fn imported_rotation_survives_reopen_and_merge() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let path = |suffix: &str| source.path().join(format!("{}{suffix}", CONFIG.name));
+        let mut opt = vec![0; OPTIONS];
+        for n in 0..8 {
+            fs::write(path(&format!("A{n}.dat")), office())?;
+        }
+        let data = sample();
+        for (import_options, counter) in [(false, 8), (true, 18)] {
+            put(&mut opt, 0x68, counter);
+            fs::write(path(".opt"), packed(&opt))?;
+            let dest = tempfile::tempdir()?;
+            let options = ImportOptions {
+                import_options,
+                ..Default::default()
+            };
+            let mut session = GameSession::new(
+                Box::new(sample()),
+                Profile::open(dest.path())?,
+                Default::default(),
+                Default::default(),
+            )?;
+            let (report, _) = session.import_legacy_saves(source.path(), &options)?;
+            assert_eq!(report.options_imported, import_options);
+            assert_eq!(report.slots_imported, (100..108).collect::<Vec<_>>());
+            drop(session);
+            let mut profile = Profile::open(dest.path())?;
+            assert_eq!(profile.global.next_auto, 8);
+            assert!(profile.load(108)?.is_none() && profile.load(109)?.is_none());
+            let mut p = data.load_slot(&profile, 105)?.unwrap().progress;
+            let mut st = KaitouState::from_progress(&p)?;
+            st.screen = Screen::SaveLoadWnd;
+            p.title_state = st.to_value()?;
+            let view = crate::flow::project_session(
+                &data,
+                &p,
+                &profile,
+                &Default::default(),
+                &Default::default(),
+            );
+            assert!(
+                view.values["auto_summary"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("自動 07\n")
+            );
+            let first = serde_json::to_value(profile.load(100)?)?;
+            crate::script_flow::enter_office_with_autosave(&mut st, &mut p, &mut profile)?;
+            assert_eq!(profile.load(108)?.unwrap().note, "Auto 8");
+            assert_eq!(serde_json::to_value(profile.load(100)?)?, first);
+            import(
+                &data,
+                source.path(),
+                &mut profile,
+                &options,
+                &mut BTreeSet::new(),
+            )?;
+            assert_eq!(profile.global.next_auto, 9);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn import_is_additive_and_slots_survive_reopen() -> Result<()> {
         let source = tempfile::tempdir()?;
         let dest = tempfile::tempdir()?;
@@ -777,6 +844,7 @@ mod tests {
         opt[5] = 3;
         opt[6] = 4;
         put(&mut opt, 168, 17);
+        put(&mut opt, 0x68, 8);
         put(&mut opt, 3008, 2);
         put(&mut opt, 3012, 5);
         put(&mut opt, 2768, 4);
@@ -844,6 +912,7 @@ mod tests {
                 .into()
         );
         assert!(p.global.unlocked.contains("old") && p.global.unlocked.contains("sample"));
+        assert_eq!(p.global.next_auto, 0);
         assert_eq!(p.global.vars[&((68 << 16) | 45)], 1);
         let g: TitleGlobal = extension(&p.global.title_global)?;
         assert_eq!(
