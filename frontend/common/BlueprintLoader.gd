@@ -94,18 +94,25 @@ func policy_changed(snapshot: String) -> void:
 func apply_track(sprite: AoiSprite, key: String, data: Dictionary, values: Dictionary) -> void:
 	if values.has("track_order:" + key):
 		sprite.z_index += BlueprintData.integer(values["track_order:" + key])
-	var grid: Array = values.get("track_grid:" + key, [])
-	if not grid.is_empty():
+	var grid: Variant = values.get("track_grid:" + key)
+	if grid is Array and BlueprintData.array(grid).size() >= 3:
 		var cells: Vector2i = Vector2i(BlueprintData.integer(grid[0]), BlueprintData.integer(grid[1]))
-		sprite.size = AoiSprite.logical(data) / Vector2(cells)
-		if data.has("texture"):
-			sprite.texture = AoiSprite.atlas(data, cells, BlueprintData.integer(grid[2]))
-	var offset: Array = values.get("track_offset:" + key, [0, 0])
-	sprite.position += Vector2(BlueprintData.number(offset[0]), BlueprintData.number(offset[1]))
-	var zoom: Array = values.get("track_scale:" + key, [1, 1])
-	sprite.scale = Vector2(BlueprintData.number(zoom[0]), BlueprintData.number(zoom[1]))
-	var tint: Array = values.get("track_color:" + key, [])
-	if not tint.is_empty():
+		if cells.x > 0 and cells.y > 0:
+			sprite.size = AoiSprite.logical(data) / Vector2(cells)
+			if data.has("texture"):
+				sprite.texture = AoiSprite.atlas(data, cells, BlueprintData.integer(grid[2]))
+	var offset: Variant = values.get("track_offset:" + key)
+	if offset is Array and BlueprintData.array(offset).size() >= 2:
+		sprite.position += Vector2(BlueprintData.number(offset[0]), BlueprintData.number(offset[1]))
+	var zoom: Variant = values.get("track_scale:" + key)
+	if zoom is Array and BlueprintData.array(zoom).size() >= 2:
+		sprite.scale = Vector2(BlueprintData.number(zoom[0]), BlueprintData.number(zoom[1]))
+	elif zoom is float or zoom is int:
+		sprite.scale = Vector2.ONE * BlueprintData.number(zoom)
+	else:
+		sprite.scale = Vector2.ONE
+	var tint: Variant = values.get("track_color:" + key)
+	if tint is Array and BlueprintData.array(tint).size() >= 4:
 		sprite.modulate *= Color(BlueprintData.number(tint[0]), BlueprintData.number(tint[1]), BlueprintData.number(tint[2]), BlueprintData.number(tint[3]))
 
 func render(snapshot: Dictionary) -> void:
