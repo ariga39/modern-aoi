@@ -4,11 +4,13 @@ use crate::vm::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Progress {
@@ -218,16 +220,38 @@ impl std::fmt::Display for ProfileError {
 }
 impl std::error::Error for ProfileError {}
 type Result<T> = std::result::Result<T, ProfileError>;
+#[derive(Clone)]
+pub enum SlotStatus<T = ()> {
+    Empty,
+    Occupied(SlotSummary<T>),
+    Corrupt,
+}
+
+#[derive(Clone)]
+pub struct SlotSummary<T = ()> {
+    pub note: String,
+    pub saved_at: Option<i64>,
+    pub route: String,
+    pub details: T,
+}
+
+// Title-specific summaries are identified by their details type.
+type Summaries = Arc<BTreeMap<u8, Arc<dyn Any + Send + Sync>>>;
+
 enum DiskOp {
     Save(u8, Box<Save>),
     Delete(u8),
 }
 #[derive(Default)]
 struct Overlay {
+    base_summaries: Option<Summaries>,
     staged_slots: BTreeMap<u8, Option<Save>>,
     pending_ops: Vec<DiskOp>,
 }
+#[cfg(test)]
+thread_local! {static SLOT_READS: Cell<usize> = const {Cell::new(0)};}
 pub struct Profile {
+    summaries: RefCell<Summaries>,
     staged: bool,
     overlay: RefCell<Overlay>,
     dirty_global: bool,
@@ -306,7 +330,11 @@ impl Profile {
             settings: self.settings.clone(),
             global: self.global.clone(),
             staged: true,
-            overlay: Default::default(),
+            summaries: self.summaries.clone(),
+            overlay: RefCell::new(Overlay {
+                base_summaries: Some(self.summaries.borrow().clone()),
+                ..Default::default()
+            }),
             dirty_global: false,
             dirty_settings: Cell::new(false),
         }
@@ -336,7 +364,8 @@ impl Profile {
             );
         }
         // Only the final operation on each slot is externally visible.
-        for op in staged.overlay.into_inner().pending_ops {
+        let overlay = staged.overlay.into_inner();
+        for op in overlay.pending_ops {
             match op {
                 DiskOp::Save(n, save) => files.insert(
                     self.slot(n)?,
@@ -346,6 +375,18 @@ impl Profile {
             };
         }
         publish_batch(files)?;
+        // Keep pages populated during staged validation unless the parent changed
+        // independently while the transaction was open.
+        if overlay
+            .base_summaries
+            .is_some_and(|base| Arc::ptr_eq(&base, self.summaries.get_mut()))
+        {
+            self.summaries = staged.summaries;
+        } else {
+            for slot in overlay.staged_slots.keys() {
+                self.invalidate_slot(*slot);
+            }
+        }
         self.settings = staged.settings;
         self.global = staged.global;
         Ok(())
@@ -377,6 +418,7 @@ impl Profile {
         Ok(Self {
             dir: dir.into(),
             staged: false,
+            summaries: Default::default(),
             overlay: Default::default(),
             dirty_global: false,
             dirty_settings: Cell::new(false),
@@ -391,6 +433,53 @@ impl Profile {
             _ => return Err(ProfileError::InvalidSlot),
         }))
     }
+    pub fn refresh_slot_summaries(&self) {
+        self.summaries.replace(Default::default());
+    }
+
+    fn invalidate_slot(&self, n: u8) {
+        let mut cache = self.summaries.borrow_mut();
+        if cache.contains_key(&n) {
+            Arc::make_mut(&mut cache).remove(&n);
+        }
+    }
+
+    pub fn slot_summary(&self, n: u8) -> SlotStatus {
+        self.slot_summary_with(n, |_| Some(()))
+    }
+
+    /// Use a distinct details type per title validator. Return None for an
+    /// invalid save. Refresh after external changes to slots or title data.
+    pub fn slot_summary_with<T: Clone + Send + Sync + 'static>(
+        &self,
+        n: u8,
+        validate: impl FnOnce(&mut Progress) -> Option<T>,
+    ) -> SlotStatus<T> {
+        if let Some(status) = self
+            .summaries
+            .borrow()
+            .get(&n)
+            .and_then(|entry| entry.downcast_ref::<SlotStatus<T>>())
+        {
+            return status.clone();
+        }
+        let status = match self.load(n) {
+            Ok(None) => SlotStatus::Empty,
+            Ok(Some(mut save)) => match validate(&mut save.progress) {
+                Some(details) => SlotStatus::Occupied(SlotSummary {
+                    note: save.note,
+                    saved_at: save.saved_at,
+                    route: save.progress.route,
+                    details,
+                }),
+                None => SlotStatus::Corrupt,
+            },
+            Err(_) => SlotStatus::Corrupt,
+        };
+        Arc::make_mut(&mut self.summaries.borrow_mut()).insert(n, Arc::new(status.clone()));
+        status
+    }
+
     pub fn load(&self, n: u8) -> Result<Option<Save>> {
         if self.staged
             && let Some(slot) = self.overlay.borrow().staged_slots.get(&n)
@@ -398,6 +487,8 @@ impl Profile {
             return Ok(slot.clone());
         }
         let path = self.slot(n)?;
+        #[cfg(test)]
+        SLOT_READS.set(SLOT_READS.get() + 1);
         let s: Option<Save> = read(&path)?;
         if let Some(save) = &s
             && (save.version != SAVE_VERSION || !save.progress.valid_for_save())
@@ -430,12 +521,15 @@ impl Profile {
             let mut overlay = self.overlay.borrow_mut();
             overlay.staged_slots.insert(n, Some(save.clone()));
             overlay.pending_ops.push(DiskOp::Save(n, Box::new(save)));
+            self.invalidate_slot(n);
             return Ok(());
         }
         atomic(
             &self.slot(n)?,
             &serde_json::to_vec(&save).map_err(io::Error::other)?,
-        )
+        )?;
+        self.invalidate_slot(n);
+        Ok(())
     }
     pub fn delete(&self, n: u8) -> Result<()> {
         let path = self.slot(n)?;
@@ -443,9 +537,11 @@ impl Profile {
             let mut overlay = self.overlay.borrow_mut();
             overlay.staged_slots.insert(n, None);
             overlay.pending_ops.push(DiskOp::Delete(n));
-            return Ok(());
+        } else {
+            publish(&path, None)?;
         }
-        Ok(publish(&path, None)?)
+        self.invalidate_slot(n);
+        Ok(())
     }
     pub fn autosave(&mut self, p: &Progress) -> Result<()> {
         let n = self.global.next_auto % 10;
@@ -519,6 +615,75 @@ fn title_state_survives_reopen_and_autosave_rotation() {
 }
 
 #[test]
+fn warmed_page_survives_staging_without_slot_reads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut profile = Profile::open(dir.path())?;
+    let p = Progress {
+        checkpoint: Some("hub".into()),
+        ..Default::default()
+    };
+    profile.save(0, "memo".into(), &p)?;
+    fs::write(profile.slot(2)?, b"{")?;
+    let page = |profile: &Profile| {
+        for n in 0..10 {
+            profile.slot_summary(n);
+        }
+    };
+    let staged = profile.staged();
+    let start = SLOT_READS.get();
+    page(&staged);
+    assert_eq!(SLOT_READS.get() - start, 10);
+    profile.commit(staged)?;
+    page(&profile);
+    page(&profile.staged());
+    assert_eq!(SLOT_READS.get() - start, 10);
+    profile.save(1, "added".into(), &p)?;
+    let start = SLOT_READS.get();
+    page(&profile);
+    page(&profile);
+    assert_eq!(SLOT_READS.get() - start, 1);
+    Ok(())
+}
+
+#[test]
+fn slot_summaries_follow_committed_changes_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut profile = Profile::open(dir.path())?;
+    let p = Progress {
+        route: "test".into(),
+        checkpoint: Some("hub".into()),
+        ..Default::default()
+    };
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Empty));
+    profile.save_with_timestamp(0, "original".into(), &p, Some(42))?;
+    let SlotStatus::Occupied(original) = profile.slot_summary(0) else {
+        panic!()
+    };
+    assert_eq!(original.note, "original");
+    assert_eq!(original.route, "test");
+    assert_eq!(original.saved_at, Some(42));
+    let staged = profile.staged();
+    staged.delete(0)?;
+    staged.save(1, "discard".into(), &p)?;
+    assert!(matches!(staged.slot_summary(0), SlotStatus::Empty));
+    assert!(matches!(staged.slot_summary(1), SlotStatus::Occupied(_)));
+    drop(staged);
+    fs::write(profile.slot(0)?, b"{")?;
+    assert!(matches!(profile.load(0), Err(ProfileError::Corrupt(_))));
+    let staged = profile.staged();
+    assert!(matches!(staged.slot_summary(1), SlotStatus::Empty));
+    staged.save(1, "new".into(), &p)?;
+    profile.commit(staged)?;
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Occupied(s) if s.note=="original"));
+    assert!(matches!(profile.slot_summary(1), SlotStatus::Occupied(s) if s.note=="new"));
+    profile.refresh_slot_summaries();
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Corrupt));
+    profile.delete(0)?;
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Empty));
+    Ok(())
+}
+
+#[test]
 fn recovery() {
     let d = tempfile::tempdir().unwrap();
     let mut p = Profile::open(d.path()).unwrap();
@@ -579,6 +744,8 @@ fn locked_last_file_rolls_back_published_files() -> Result<()> {
     };
     profile.save(0, "old".into(), &p)?;
     profile.save(1, "old".into(), &p)?;
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Occupied(_)));
+    assert!(matches!(profile.slot_summary(1), SlotStatus::Occupied(_)));
     let _lock = fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
@@ -588,6 +755,11 @@ fn locked_last_file_rolls_back_published_files() -> Result<()> {
     staged.delete(0)?;
     staged.save(1, "new".into(), &p)?;
     assert!(profile.commit(staged).is_err());
+    let start = SLOT_READS.get();
+    for n in 0..2 {
+        assert!(matches!(profile.slot_summary(n),SlotStatus::Occupied(s) if s.note=="old"));
+    }
+    assert_eq!(SLOT_READS.get(), start);
     assert_eq!(profile.global.next_auto, 0);
     assert_eq!(profile.load(0)?.unwrap().note, "old");
     assert_eq!(profile.load(1)?.unwrap().note, "old");

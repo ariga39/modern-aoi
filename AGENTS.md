@@ -41,7 +41,7 @@ Put game rules in the title modules that own them and keep them testable without
 Parse external action strings and repeated JSON fields once at the boundary into typed Rust values.
 Keep registration in `aoi-core` and `aoi-gdext` independent of concrete title state types.
 
-Reuse valid views and avoid redundant reloads during ordinary ticks and redraws.
+Reuse valid views and cached slot summaries for save lists during ordinary ticks and redraws.
 Validate full saves on restore, stage save changes, and roll them back on failed actions.
 
 Inspect the actual game binaries and engine DLLs directly instead of guessing from runtime logs.

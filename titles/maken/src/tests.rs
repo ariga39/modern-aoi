@@ -159,6 +159,49 @@ fn send(s: &mut GameSession, target: &str, value: u32, screen: &str) -> TitlePro
 }
 
 #[test]
+fn cached_load_page_revalidates_on_restore() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mount = fixture(tmp.path())?;
+    let profile = Profile::open(tmp.path())?;
+    let p = Progress {
+        checkpoint: Some("hub".into()),
+        ..Default::default()
+    };
+    profile.save_with_timestamp(0, "memo".into(), &p, Some(1234567890))?;
+    fs::write(tmp.path().join("slot_02.json"), b"{")?;
+    let mut session = GameSession::new(
+        Box::new(Data::load(&mount)?),
+        profile,
+        Default::default(),
+        Default::default(),
+    )?;
+    send(&mut session, "logo:skip", 0, "Prologue");
+    send(&mut session, "advance", 0, "Title");
+    let before = send(&mut session, "title:load", 0, "Load");
+    assert_eq!(before.values["note0"], "00  memo");
+    assert_eq!(before.values["note1"], "01  ");
+    assert_eq!(before.values["note2"], "02  Invalid save");
+    let hidden = session.set_streamer(true);
+    assert!(!serde_json::to_string(&hidden)?.contains("memo"));
+    assert_eq!(
+        serde_json::to_value(session.set_streamer(false).projection)?,
+        serde_json::to_value(&before)?
+    );
+    for i in 0..10 {
+        fs::write(tmp.path().join(format!("slot_{i:02}.json")), b"{")?;
+    }
+    let after = send(&mut session, "page:0", 0, "Load");
+    assert_eq!(serde_json::to_value(after)?, serde_json::to_value(before)?);
+    let restored = session.dispatch(SemanticAction {
+        target: "slot:0".into(),
+        ..Default::default()
+    });
+    assert!(!restored.diag.accepted);
+    assert!(restored.diag.reason.contains("Corrupt"));
+    Ok(())
+}
+
+#[test]
 fn boot_and_replay() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let m = fixture(tmp.path())?;
