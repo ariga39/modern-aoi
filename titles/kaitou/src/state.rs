@@ -222,6 +222,26 @@ fn cutin_waits_for_tlplay_with_or_without_a_mode() {
     }
 }
 
+#[test]
+fn audio_regression_flags_do_not_interrupt_the_track() {
+    let script = aoi_assets::spact::script(
+        b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 1\nTL 0 1 1\n\
+          FREE VOICE 9 3 0\nFREE WAVE bad.wav invalid\nFREE VOICE 8 99\n\
+          FREE WAVE tone.wav 2 extra\nSP 0 LOAD final.agf 0",
+    )
+    .unwrap();
+    let mut player = SpActPlayer::default();
+    let audio = player.advance_selected(Some(&script), None, 0).unwrap();
+    assert_eq!(
+        audio
+            .iter()
+            .map(|cmd| (cmd.channel.as_str(), cmd.cue.as_str()))
+            .collect::<Vec<_>>(),
+        [("voice:5", "9"), ("se:13", "tone.wav")]
+    );
+    assert_eq!(player.frame.as_deref(), Some("final"));
+}
+
 impl SpActPlayer {
     pub fn advance(
         &mut self,
@@ -274,14 +294,14 @@ impl SpActPlayer {
                 | SpActEvent::Wave {
                     file: cue, flags, ..
                 } => {
-                    let group = if flags.is_empty() {
-                        if voice { 3 } else { 2 }
-                    } else {
-                        flags.parse::<u32>()?
-                    };
-                    let channel = match group {
-                        2 => "se:13",
-                        3 => "voice:5",
+                    let default_group = if voice { "3" } else { "2" };
+                    let group = flags
+                        .split_ascii_whitespace()
+                        .next()
+                        .unwrap_or(default_group);
+                    let channel = match group.parse::<u32>() {
+                        Ok(2) => "se:13",
+                        Ok(3) => "voice:5",
                         _ => continue,
                     };
                     let source = if voice { "voice" } else { "unit" };

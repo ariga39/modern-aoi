@@ -1160,7 +1160,6 @@ fn action_voice_draws_before_asset_lookup() {
     for file in ["first.aog", "last.aog"] {
         data.assets.insert(("voice".into(), file.into()));
     }
-    assert_eq!(data.audio_token("*"), None);
     let mut rng = aoi_core::vm::prng::Random::default();
     let draws = (0..64)
         .map(|_| {
@@ -1177,4 +1176,17 @@ fn action_voice_draws_before_asset_lookup() {
         draws,
         [Some("first.aog".into()), None, Some("last.aog".into())].into()
     );
+}
+
+#[test]
+fn audio_regression_leading_silence_is_one_alternative() {
+    use aoi_core::adapter::TitleAdapter;
+    let mut data = Data::default();
+    data.voices.insert(9, vec!["*|!valid".into()]);
+    data.assets.insert(("voice".into(), "valid.aog".into()));
+    let draws = (0..16)
+        .map(|_| data.voice("9"))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(draws, [None, Some("valid.aog".into())].into());
+    assert_eq!(data.audio_token("*"), None);
 }

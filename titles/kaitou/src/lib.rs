@@ -83,9 +83,6 @@ impl Data {
 
     // Select once, before file lookup. Missing alternatives retain their weight.
     fn audio_token<'a>(&self, cell: &'a str) -> Option<&'a str> {
-        if cell.starts_with('*') {
-            return None;
-        }
         let mut tokens = cell.split('|').filter(|s| !s.is_empty());
         let index = self.audio_index(tokens.clone().count())?;
         tokens.nth(index).filter(|s| *s != "*")
