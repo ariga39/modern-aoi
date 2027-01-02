@@ -1491,7 +1491,8 @@ impl Data {
     pub(super) fn wait_turn(&self, p: &mut Progress) -> Result<bool> {
         p.transient = json!(null);
         combat_log(p, "Wait".into());
-        if self.elapse(p, 1)? {
+        // An explicit wait spends an action before the next clock tick.
+        if self.poison_leader(p)? || self.elapse(p, 1)? {
             return self.resume_room(p);
         }
         Ok(false)

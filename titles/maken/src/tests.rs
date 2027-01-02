@@ -2179,6 +2179,91 @@ fn combat_ai_scores_poison_and_resumes_windup() -> Result<()> {
     Ok(())
 }
 
+fn resume_encounter(
+    root: &Path,
+    dir: &Path,
+    encounter: Encounter,
+    p: &Progress,
+) -> Result<GameSession> {
+    Profile::open(dir)?.save(0, String::new(), p)?;
+    let mut game = dungeon_session(root, dir, encounter)?;
+    send(&mut game, "logo:skip", 0, "Title");
+    send(&mut game, "title:load", 0, "Load");
+    send(&mut game, "slot:0", 0, "Dungeon");
+    Ok(game)
+}
+
+#[test]
+fn combat_wait_ticks_existing_poison_until_expiry() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let dir = profile.path();
+    let mut game = start_encounter(root.path(), dir, Encounter::Tactics)?;
+    for _ in 0..3 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let mut p = checkpoint(&mut game, dir)?;
+    assert_eq!(flow::number(&p, 100), 36);
+    assert_eq!(p.title_state["battle"]["effects"]["0"], 2);
+    drop(game);
+
+    // Keep the attacker in recovery so only poison can damage the leader.
+    p.title_state["actors"]["1"]["busy"] = json!(1000);
+    let mut game = resume_encounter(root.path(), dir, Encounter::Tactics, &p)?;
+    for (hp, remaining) in [(32, json!(1)), (28, json!(null)), (28, json!(null))] {
+        send(&mut game, "board:wait", 0, "Dungeon");
+        let after = checkpoint(&mut game, dir)?;
+        assert_eq!(flow::number(&after, 100), hp);
+        assert_eq!(after.title_state["battle"]["effects"]["0"], remaining);
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_wait_poison_can_defeat_leader() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let dir = profile.path();
+    let mut game = combat_start(root.path(), dir)?;
+    let mut p = checkpoint(&mut game, dir)?;
+    drop(game);
+    p.vm.vars.set((2, 100), 4);
+    p.vm.vars.set((2, 102), 10);
+    p.title_state["battle"]["effects"] = json!({"0":1});
+    let mut game = resume_encounter(root.path(), dir, Encounter::Single, &p)?;
+    send(&mut game, "board:wait", 0, "Office");
+    let end = checkpoint(&mut game, dir)?;
+    for (key, value) in [(100, 0), (102, 0), (240, 2), (714, 18), (715, 19)] {
+        assert_eq!(flow::number(&end, key), value, "C{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_counter_kill_during_windup_does_not_spend_poison() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let dir = profile.path();
+    let mut game = start_encounter(root.path(), dir, Encounter::Counter)?;
+    for _ in 0..2 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let mut p = checkpoint(&mut game, dir)?;
+    drop(game);
+    p.title_state["actors"]["1"]["hp"] = json!(6);
+    p.title_state["battle"]["effects"] = json!({"0":2});
+    let mut game = resume_encounter(root.path(), dir, Encounter::Counter, &p)?;
+    select(&mut game, 113);
+    send(&mut game, "board:attack", 0, "Dungeon");
+    let after = checkpoint(&mut game, dir)?;
+    assert_eq!(flow::number(&after, 270), 0);
+    assert_eq!(flow::number(&after, 279), 1);
+    assert_eq!(flow::number(&after, 100), 38);
+    assert_eq!(after.title_state["battle"]["effects"]["0"], 2);
+    assert!(after.title_state["battle"]["last"]["attack_9"].is_null());
+    Ok(())
+}
+
 #[test]
 fn combat_counter_charges_and_does_not_recurse() -> Result<()> {
     let root = tempfile::tempdir()?;
