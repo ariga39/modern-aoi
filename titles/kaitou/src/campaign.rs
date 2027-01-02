@@ -226,6 +226,7 @@ impl CampaignState {
                 id: b.id,
                 info: 0,
                 info_max: b.info_max,
+                placed_count: None,
                 visited: 0,
                 open_week: if !preseason && b.start == 0 && b.flag == 0 {
                     0
@@ -365,11 +366,19 @@ impl CampaignState {
         self.enter_next_week(t, vars, rng);
     }
     pub(crate) fn rank_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
-        let unlock_23 = vars.get((4, 90)) != 0;
         if t.weeks.get(self.week).is_some_and(|w| w.actionable) {
             self.update_ranking(t, rng);
             self.publish_ranking(vars);
-            run_rival_action_week(&mut self.buildings, self.week as i32, unlock_23, rng);
+            run_rival_action_week(self, t, vars, rng);
+        }
+        if vars.get((2, 30)) == vars.get((2, 37)) {
+            for b in self.buildings.iter_mut().filter(|b| b.id != 0) {
+                if b.is_open() {
+                    b.clear_rival();
+                    b.add_vigilance(-100);
+                }
+                b.info = 0;
+            }
         }
     }
     fn publish_ranking(&self, vars: &mut Vars) {
@@ -447,27 +456,26 @@ impl CampaignState {
                 .zip(initial.sorted_pts)
                 .collect();
             self.publish_ranking(vars);
-            for b in &mut self.buildings {
-                b.rival_id = 0;
-            }
             let has_tr: Vec<bool> = self
                 .buildings
-                .iter()
+                .iter_mut()
                 .map(|b| {
-                    self.trea_slots
-                        .iter()
-                        .any(|s| s.state == 1 && s.build_id == b.id)
+                    b.recount(&self.trea_slots);
+                    self.trea_slots.iter().any(|s| s.rival_target(t, b.id))
                 })
                 .collect();
             let _ = run_rival_season_start(
                 &mut self.buildings,
                 &has_tr,
                 self.week as i32,
-                0,
-                0,
+                vars.get((2, 93)),
+                super::rules::rival_difficulty(vars),
                 vars.get((4, 90)) != 0,
                 rng,
             );
+        }
+        for b in &mut self.buildings {
+            b.add_vigilance(-1);
         }
     }
 

@@ -108,8 +108,8 @@ fn globals(data: &Data, bytes: &[u8], profile: &mut Profile) -> Result<()> {
                 .or_insert(1);
         }
     }
-    // The first counters are save rotation, UI and elapsed-time bookkeeping.
-    for i in 20..100 {
+    // Include the three global difficulty inputs, skipping UI and save bookkeeping.
+    for i in (10..=12).chain(20..100) {
         let value = number(bytes, 88 + 4 * i);
         if value > 0 {
             let old = g.vars.entry((66 << 16) | i as u32).or_default();
@@ -301,7 +301,7 @@ fn slot(data: &Data, bytes: &[u8], profile: &Profile) -> Result<(String, Progres
             gx: number(r, 16),
             gy: number(r, 20),
         };
-        if !(1..=2).contains(&item.state) || !t.treasures.iter().any(|tr| tr.id == tid) {
+        if !(0..=2).contains(&item.state) || !t.treasures.iter().any(|tr| tr.id == tid) {
             return Err("invalid_treasure".into());
         }
         if item.is_held() {
@@ -323,9 +323,11 @@ fn slot(data: &Data, bytes: &[u8], profile: &Profile) -> Result<(String, Progres
             .find(|b| b.id == id)
             .ok_or("unknown_building")?;
         b.info = number(r, 4);
-        b.info_max = number(r, 8);
-        // The weekly rival pools distinguish locations with a positive intel capacity.
-        b.visited = i32::from(b.info_max > 0);
+        let placed = number(r, 8);
+        if !(0..=200).contains(&placed) {
+            return Err("invalid_building".into());
+        }
+        b.placed_count = Some(placed);
         b.force_open = number(r, 28);
         b.vigilance = number(r, 32);
         b.open_week = number(r, 24);
@@ -663,6 +665,65 @@ mod tests {
             check(&c);
             c.rebuild_deck(&data.tables);
             check(&c);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn weekly_unvisited_pool_matches_import() -> Result<()> {
+        use crate::{campaign::CampaignState, rules::run_rival_action_week, tables::BuildingDef};
+        let mut data = sample();
+        let mut raw = unpack(&office(), SLOT).unwrap();
+        data.tables.treasures.push(crate::tables::TreasureDef {
+            id: 1,
+            ..Default::default()
+        });
+        put(&mut raw, TREASURES, 1);
+        put(&mut raw, TREASURES + 4, 1);
+        put(&mut raw, TREASURES + 8, 2);
+        for (i, placed) in [0, 1, 0].into_iter().enumerate() {
+            let id = i as i32 + 1;
+            data.tables.buildings.push(BuildingDef {
+                id,
+                name: format!("Site {id}"),
+                short_name: String::new(),
+                sprite_id: 1,
+                rank: 1,
+                flag: 0,
+                start: 0,
+                end: -1,
+                floors: 1,
+                info_max: 3,
+            });
+            put(&mut raw, BUILDINGS + 48 * i, id as u32);
+            put(&mut raw, BUILDINGS + 48 * i + 8, placed);
+        }
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::open(dir.path())?;
+        let (_, p) = slot(&data, &raw, &profile)?;
+        let imported = KaitouState::from_progress(&p)?.campaign;
+        let mut fresh = CampaignState::new(&data.tables);
+        fresh.trea_slots.push(crate::rules::TreaSlot {
+            tid: 1,
+            state: 1,
+            build_id: 2,
+            ..Default::default()
+        });
+        assert_eq!(imported.buildings[1].placed_count, Some(1));
+        assert_eq!(imported.buildings[1].info_max, 3);
+        let mut old = serde_json::to_value(&fresh)?;
+        for b in old["buildings"].as_array_mut().unwrap() {
+            b.as_object_mut().unwrap().remove("placed_count");
+        }
+        for mut c in [fresh, imported, serde_json::from_value(old)?] {
+            assert_eq!(c.buildings[1].visited, 0);
+            c.buildings[0].rival_id = -1;
+            c.buildings[2].visited = 1;
+            let mut rng = aoi_core::vm::prng::Random::new(2);
+            c.week = 1;
+            run_rival_action_week(&mut c, &data.tables, &mut Default::default(), &mut rng);
+            assert_eq!(c.buildings[1].rival_id, -1);
+            assert_eq!(serde_json::to_value(&rng)?["index"], 1);
         }
         Ok(())
     }

@@ -113,6 +113,7 @@ fn run_setup_script(
     p: &mut Progress,
     profile: &mut Profile,
 ) -> Result<()> {
+    p.vm.vars.set((2, 90), 100);
     for flag in [0, 1, 30] {
         p.vm.vars.set((4, flag), 1);
     }
@@ -268,6 +269,7 @@ fn finish_weekly_event(
         }
         10..=12 => {
             if slot == 12 {
+                super::raid::rival_vs_player(c, t, &mut p.vm.vars, &mut p.vm.rng);
                 for index in [454, 460] {
                     p.vm.vars.set((2, index), 0);
                 }

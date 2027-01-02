@@ -2586,6 +2586,8 @@ mod tests {
     #[test]
     fn calendar_from_effect_and_week_actions() {
         let mut r = Run::new();
+        // This fixture enters the office directly, after calendar initialization.
+        r.p.vm.vars.set((2, 37), 2);
         let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
         st.reset_nav(Screen::MessageWnd);
         st.script_owner = crate::state::ScriptOwner::CampaignWeek;
