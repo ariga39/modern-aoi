@@ -947,6 +947,127 @@ fn strategic_commands() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn event_counts_preserve_spare_slots_and_rank_hidden_rows() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut data = campaign_fixture(tmp.path())?;
+    let schema = tables::CAMPAIGN
+        .iter()
+        .find(|(n, _)| *n == "evntlist.obj")
+        .unwrap()
+        .1;
+    data.tables.insert(
+        "evntlist.obj".into(),
+        records(
+            schema,
+            &[
+                &[(0, "A"), (1, "101"), (8, "41"), (19, "1")],
+                &[(0, "A"), (1, "102"), (13, "41")],
+                &[(0, "B"), (1, "201"), (18, "41")],
+                &[(0, "B"), (1, "202"), (6, "past"), (7, "3")],
+                &[(0, "B"), (1, "203"), (8, "41"), (19, "2")],
+                &[(0, "B"), (1, "204"), (2, "-1"), (8, "41"), (19, "2")],
+                &[(0, "B"), (1, "205"), (8, "41"), (19, "1")],
+                &[(0, "B"), (1, "206"), (2, "-1"), (18, "41")],
+                &[(0, "G"), (1, "701"), (13, "41"), (18, "41")],
+                &[(0, "H"), (1, "801"), (8, "41"), (18, "41")],
+            ],
+        ),
+    );
+    let mut p = Progress::default();
+    p.vm.vars.set((4, 5), 1);
+    p.vm.vars.set((4, 41), 1);
+    p.title_state["global_events"] = json!({"past.box/3":{"complete":true}});
+    for k in 750..790 {
+        p.vm.vars.set((2, k), 99);
+    }
+    data.event_counts(&mut p);
+    for (base, expected) in [
+        (750, [2, 1, 0, 101, 99]),
+        (755, [4, 2, 1, 204, 99]),
+        (760, [0, 0, 0, 0, 99]),
+        (780, [1, 0, 1, 0, 99]),
+        (785, [1, 1, 0, 801, 99]),
+    ] {
+        assert_eq!(
+            std::array::from_fn(|k| p.vm.vars.get((2, base + k as u16))),
+            expected,
+            "C{base}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn carryover_apply_restores_globals_independently_of_minimap() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut data = campaign_fixture(tmp.path())?;
+    data.tables.insert(
+        "succeed.obj".into(),
+        records("S", &[&[(0, "CG7")], &[(0, "FG8")], &[(0, "F88")]]),
+    );
+    let mut code = vec![
+        command(0x88, vec![]),
+        op(Opcode::Text, vec![Value::Text("Resume".into())]),
+        op(Opcode::Cr, vec![]),
+        op(Opcode::Exit, vec![]),
+    ];
+    for (pc, i) in code.iter_mut().enumerate() {
+        i.pc = pc;
+        i.end_pc = pc + 1;
+    }
+    data.program.get_mut("init.box").unwrap()[0].code = code;
+    let mut vm = Vm::default();
+    vm.vars.set((0x42, 7), 37);
+    vm.vars.set((0x44, 8), 1);
+    vm.vars.set((4, 88), 1);
+    let mut saved = json!({});
+    data.save_carryover(&mut vm, &mut saved)?;
+    let policy = StreamerPolicy::default();
+    for minimap in [0, 1] {
+        let dir = tempfile::tempdir()?;
+        let mut profile = Profile::open(dir.path())?;
+        profile.global.title_global["carryover"] = saved["saved_carryover"].clone();
+        profile.global.vars = vm.vars.global.clone();
+        let mut p = Progress::default();
+        let action = |target: &str, item: Option<&str>| SemanticAction {
+            target: target.into(),
+            item_id: item.map(str::to_owned),
+            ..Default::default()
+        };
+        data.act(&mut p, &mut profile, &policy, &action("title:start", None))?;
+        assert!(matches!(&p.boundary, Boundary::Custom(s) if s=="Carryover"));
+        if minimap == 0 {
+            data.act(
+                &mut p,
+                &mut profile,
+                &policy,
+                &action("manage", Some("option:6")),
+            )?;
+        }
+        profile.global.vars.insert((0x42 << 16) | 7, 2);
+        profile.global.vars.remove(&((0x44 << 16) | 8));
+        profile.global.vars.insert((0x42 << 16) | 9, 73);
+        data.act(
+            &mut p,
+            &mut profile,
+            &policy,
+            &action("manage", Some("apply")),
+        )?;
+        assert!(matches!(p.boundary, Boundary::Line(_)));
+        assert_eq!(p.vm.vars.get((4, 6)), minimap);
+        assert_eq!(p.vm.vars.get((4, 88)), 1);
+        let cold = Profile::open(dir.path())?;
+        for (tag, id, expected) in [(0x42, 7, 37), (0x44, 8, 1), (0x42, 9, 73)] {
+            let key = (u32::from(tag) << 16) | u32::from(id);
+            assert_eq!(p.vm.vars.get((tag, id)), expected);
+            assert_eq!(profile.global.vars.get(&key), Some(&expected));
+            assert_eq!(cold.global.vars.get(&key), Some(&expected));
+        }
+    }
+    Ok(())
+}
+
 fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
     use Value::{Integer as N, Omitted as O, Text as T, Variable as V};
     let mut d = campaign_fixture(root)?;

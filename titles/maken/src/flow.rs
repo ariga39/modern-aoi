@@ -614,7 +614,7 @@ impl Data {
             }
             "manage" => {
                 let id = action.item_id.as_deref().ok_or("missing selection")?;
-                run = self.manage(p, id)?;
+                run = self.manage(p, profile, id)?;
             }
             t if t.starts_with("enter:") => {
                 let row = self.location(p, t[6..].parse()?).ok_or("locked location")?;
@@ -1049,7 +1049,7 @@ impl Data {
                     "Items",
                     "Funds",
                     "Materials",
-                    "Flags",
+                    "Minimap",
                 ]
                 .iter()
                 .enumerate()
@@ -1202,7 +1202,7 @@ impl Data {
         }
         rows
     }
-    fn manage(&self, p: &mut Progress, id: &str) -> Result<bool> {
+    fn manage(&self, p: &mut Progress, profile: &mut Profile, id: &str) -> Result<bool> {
         let current = screen(p).to_owned();
         if !self
             .management(p, &current)
@@ -1217,7 +1217,15 @@ impl Data {
             }
             if id == "apply" {
                 let selection = serde_json::from_value(p.title_state["selection"].clone())?;
+                // Script resumption reloads the global bank from the live profile.
+                let live = p.route != "Replay";
+                if live {
+                    p.vm.vars.global.clone_from(&profile.global.vars);
+                }
                 self.restore_carryover(&mut p.vm, &mut p.title_state, 100, selection)?;
+                if live {
+                    profile.global.vars.clone_from(&p.vm.vars.global);
+                }
                 return Ok(true);
             }
             let j = id[7..].parse::<usize>()?;
@@ -1626,10 +1634,11 @@ impl Data {
 }
 
 impl Data {
-    fn event_counts(&self, p: &mut Progress) {
+    pub(super) fn event_counts(&self, p: &mut Progress) {
         let Some(events) = self.tables.get("evntlist.obj") else {
             return;
         };
+        // Event IDs group by hundreds. Refresh only the first four counters of each five-slot block.
         let mut groups = [[0; 4]; 8];
         let mut priorities = [0; 8];
         for row in events.rows() {
@@ -1671,8 +1680,10 @@ impl Data {
             }
             if int(row, 2) != -1 {
                 counts[0] += 1;
-                if matches!(status, 0 | 1) {
-                    counts[status as usize + 1] += 1;
+                match status {
+                    0 => counts[1] += 1,
+                    2 => counts[2] += 1,
+                    _ => {}
                 }
             }
         }

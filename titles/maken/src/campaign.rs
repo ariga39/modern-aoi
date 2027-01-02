@@ -631,7 +631,8 @@ impl Data {
     ) -> std::result::Result<(), VmError> {
         let v = &mut vm.vars;
         v.set((4, 5), 1);
-        v.set((4, 6), i32::from(options[6] != 0));
+        let inherit_minimap = options[6] != 0;
+        v.set((4, 6), i32::from(inherit_minimap));
         v.set((2, 19), percent);
         if state["carryover"].is_null() {
             return Ok(());
