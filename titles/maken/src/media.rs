@@ -91,6 +91,10 @@ impl Catalog {
         }
         Ok(catalog)
     }
+    pub fn motion(&self, id: &MediaId) -> serde_json::Value {
+        json!({"archive":id.archive,"entry":id.entry,"frames":self.frames.get(&id.entry).map(|list|list.frames())})
+    }
+
     pub fn sprite(&self, name: &str) -> Option<MediaId> {
         let entry = host::image(name);
         self.files

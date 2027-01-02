@@ -11,6 +11,7 @@ var origin: Vector2
 var generation: int = -1
 var elapsed: float = 0.0
 var frame: int = 0
+var defeats: Dictionary = {}
 
 func _process(delta: float) -> void:
 	if state.is_empty() or state["player"] == null:
@@ -43,8 +44,10 @@ func bind(source: BlueprintLoader, data: Dictionary) -> void:
 	loader = source
 	size = source.size
 	if state.get("id") != data["id"] or generation != source.generation:
+		state = {}
 		images.clear()
 		starts.clear()
+		defeats.clear()
 		generation = source.generation
 		var raster: Dictionary = _image(BlueprintData.dict(data["raster"]))
 		if not raster.has("texture"):
@@ -62,6 +65,12 @@ func bind(source: BlueprintLoader, data: Dictionary) -> void:
 		var serial: int = int(BlueprintData.number(sprite["serial"]))
 		var previous: Vector2i = starts.get(slot, Vector2i(-1, 0))
 		active[slot] = previous if previous.x == serial else Vector2i(serial, frame)
+	if state.get("id") == data["id"] and data["kills"] > state.get("kills", 0):
+		for sprite: Dictionary in BlueprintData.array(state["sprites"]):
+			if sprite.has("defeat") and not active.has(str(sprite["slot"])):
+				defeats[str(sprite["slot"])] = {"sprite":sprite,"start":frame}
+	for slot: String in active:
+		var _removed: bool = defeats.erase(slot)
 	starts = active
 	state = data
 	queue_redraw()
@@ -114,6 +123,11 @@ func _paint(media: Variant, point: Vector2, anchored: bool = true, step: int = 0
 	var region: Rect2 = Rect2(Vector2(index % grid.x, floori(float(index) / grid.x)) * cell * scale_factor, cell * scale_factor)
 	draw_texture_rect_region(texture, dest, region, Color(1, 1, 1, alpha))
 
+static func _duration(layers: Array) -> int:
+	if layers.is_empty() or layers[0]["frames"] == null:
+		return 0
+	return BlueprintData.array(layers[0]["frames"]).size()
+
 func _draw() -> void:
 	if state.is_empty():
 		return
@@ -134,11 +148,26 @@ func _draw() -> void:
 			var timing: Vector2i = starts[str(sprite["slot"])]
 			var motion: Array = BlueprintData.array(sprite["motion"])
 			var age: int = frame - timing.y
-			if not motion.is_empty() and motion[0]["frames"] != null and age < BlueprintData.array(motion[0]["frames"]).size():
+			var duration: int = _duration(motion)
+			if sprite["phase"] == "defeat" and age >= duration:
+				continue
+			if sprite["phase"] == "windup":
+				step = 0
+			elif age < duration:
 				layers = motion
 				step = age
+			else:
+				step = age - duration
 		for layer: Dictionary in layers:
 			_paint(layer, offset + _point(sprite["pos"]), true, step)
+	for slot: String in defeats.keys():
+		var retired: Dictionary = defeats[slot]
+		var sprite: Dictionary = retired["sprite"]
+		var age: int = frame - BlueprintData.integer(retired["start"])
+		if age >= _duration([sprite["defeat"]]):
+			var _removed: bool = defeats.erase(slot)
+		else:
+			_paint(sprite["defeat"], offset + _point(sprite["pos"]), true, age)
 	_draw_minimap()
 	for key: String in images.keys():
 		if not visible_images.has(key):

@@ -1103,7 +1103,19 @@ enum Encounter {
     Reinforcement,
     Push,
     Weaken,
+    Shove,
+    Rise,
+    Drop,
+    Bomb,
     Counter,
+    Parry,
+    Jump,
+    Tempo,
+    Cliff,
+    Uphill,
+    HighArea,
+    Kite,
+    Allies,
     Deferred,
 }
 
@@ -1164,7 +1176,21 @@ fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<
     let mut text = String::from("VER 100\nPIC 8 9\nPLA 0 -1 -1 -1 -1 -1 -1 -1 -1\n");
     for i in 0..225 {
         let ally = i32::from(i == 112);
-        let height = if i == 97 { 3 } else { 0 };
+        let height = if i == 114 && encounter == Encounter::Rise {
+            1
+        } else if i == 114 && encounter == Encounter::Drop {
+            -2
+        } else if i == 97 {
+            3
+        } else if matches!(
+            encounter,
+            Encounter::Cliff | Encounter::Uphill | Encounter::HighArea
+        ) && i == 127
+        {
+            2
+        } else {
+            0
+        };
         let gate = if i == 111 { 99 } else { 0 };
         let prop = if i == 113 { 5 } else { 0 };
         let event = i32::from(i == 127);
@@ -1649,6 +1675,7 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
         "unit.obj",
         &[
             &[(0, "1"), (1, "Leader"), (24, "40")],
+            &[(0, "8"), (1, "Ally"), (6, "0"), (24, "10")],
             &[
                 (0, "7"),
                 (1, "Scout"),
@@ -1659,7 +1686,10 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
                 (20, "1"),
                 (
                     14,
-                    if matches!(encounter, Encounter::Tactics | Encounter::Reinforcement) {
+                    if matches!(
+                        encounter,
+                        Encounter::Tactics | Encounter::Reinforcement | Encounter::Allies
+                    ) {
                         "90"
                     } else {
                         "0"
@@ -1667,7 +1697,10 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
                 ),
                 (
                     66,
-                    if matches!(encounter, Encounter::Tactics | Encounter::Reinforcement) {
+                    if matches!(
+                        encounter,
+                        Encounter::Tactics | Encounter::Reinforcement | Encounter::Allies
+                    ) {
                         "Venom"
                     } else {
                         "*"
@@ -1680,7 +1713,14 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
                 (26, "4"),
                 (
                     27,
-                    if encounter == Encounter::Push {
+                    if matches!(
+                        encounter,
+                        Encounter::Push
+                            | Encounter::Jump
+                            | Encounter::Shove
+                            | Encounter::Rise
+                            | Encounter::Drop
+                    ) {
                         "500"
                     } else {
                         "200"
@@ -1732,7 +1772,7 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
             (31, "1"),
         ]],
     );
-    let basic = [
+    let mut basic = [
         (0, "9"),
         (1, "Strike"),
         (5, "近接"),
@@ -1757,6 +1797,12 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
         (32, "6"),
         (34, "5"),
     ];
+    if encounter == Encounter::Kite {
+        basic[9] = (58, "2");
+        basic[10] = (59, "3");
+        basic[11] = (60, "2");
+        basic[12] = (61, "3");
+    }
     let mut skill = basic;
     skill[0] = (0, "5");
     skill[1] = (1, "Swing");
@@ -1771,6 +1817,13 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
     venom[1] = (1, "Venom");
     venom[4] = (37, "毒");
     venom.extend([(4, "攻撃"), (42, "100"), (43, "2")]);
+    if encounter == Encounter::Allies {
+        venom[4] = (37, "攻撃");
+        venom[5] = (38, "75");
+        venom[6] = (39, "75");
+        venom[13] = (69, "範囲");
+        venom.extend([(71, "0"), (72, "1"), (73, "0"), (74, "1")]);
+    }
     let mut sweep = skill.to_vec();
     sweep.push((19, "100"));
     if matches!(encounter, Encounter::Push | Encounter::Weaken) {
@@ -1795,6 +1848,41 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
             ),
         ]);
     }
+    if matches!(encounter, Encounter::Uphill | Encounter::HighArea) {
+        sweep[4] = (37, "ノックバック");
+        sweep.extend([(4, "攻撃"), (42, "100"), (43, "1")]);
+        if encounter == Encounter::Uphill {
+            sweep[2] = (5, "遠隔");
+            sweep.extend([(63, "-2"), (64, "2"), (65, "-2"), (66, "2")]);
+        } else {
+            sweep.retain(|(i, _)| !(58..=61).contains(i) && *i != 69);
+            sweep.extend([
+                (69, "範囲"),
+                (70, "全"),
+                (71, "1"),
+                (72, "1"),
+                (73, "1"),
+                (74, "1"),
+            ]);
+        }
+    }
+    if matches!(
+        encounter,
+        Encounter::Shove | Encounter::Rise | Encounter::Drop
+    ) {
+        sweep[4] = (37, "ノックバック攻撃減少");
+        sweep.extend([(4, "攻撃"), (42, "100"), (43, "1"), (44, "100"), (45, "60")]);
+    }
+    if encounter == Encounter::Parry {
+        sweep[4] = (37, "パリィ");
+        sweep[5] = (38, "1");
+        sweep[7] = (40, "4");
+    }
+    if encounter == Encounter::Jump {
+        sweep[4] = (37, "飛び込み攻撃");
+        sweep[10] = (59, "4");
+        sweep[12] = (61, "4");
+    }
     if encounter == Encounter::Counter {
         sweep[4] = (37, "反撃");
         sweep.push((43, "100"));
@@ -1812,10 +1900,43 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
             &[
                 (0, "8"),
                 (1, "Heal"),
-                (4, "回復"),
-                (5, "本人"),
+                (
+                    4,
+                    if encounter == Encounter::Bomb {
+                        "攻撃"
+                    } else {
+                        "回復"
+                    },
+                ),
+                (
+                    5,
+                    if encounter == Encounter::Bomb {
+                        "遠隔"
+                    } else {
+                        "本人"
+                    },
+                ),
                 (12, "2"),
-                (37, "異常回復"),
+                (40, "100"),
+                (55, "打撃"),
+                (58, "1"),
+                (59, "3"),
+                (63, "-1"),
+                (64, "1"),
+                (69, "単体"),
+                (
+                    37,
+                    if encounter == Encounter::Bomb {
+                        "加算攻撃"
+                    } else if encounter == Encounter::Tempo {
+                        "テンポアップ"
+                    } else {
+                        "異常回復"
+                    },
+                ),
+                (56, "自"),
+                (42, "100"),
+                (43, "10"),
                 (38, "3"),
                 (39, "3"),
             ],
@@ -2339,7 +2460,8 @@ fn combat_motion_and_cold_reload() -> Result<()> {
             .as_array()
             .unwrap()
             .iter()
-            .any(|s| s["motion"][0]["entry"] == "u001a0f.agf"
+            .any(|s| s["phase"] == "attack"
+                && s["motion"][0]["entry"] == "u001a0f.agf"
                 && s["motion"][0]["frames"] == json!([2, 1, 1]))
     );
     checkpoint(&mut game, profile.path())?;
@@ -2390,5 +2512,234 @@ fn combat_kill_script_deploys_reinforcement_before_recovery() -> Result<()> {
     assert_eq!(actor["tile"], 114);
     assert_eq!(actor["hp"], 12);
     assert_eq!(p.title_state["battle"]["effects"]["0"], 1);
+    Ok(())
+}
+
+#[test]
+fn combat_parry_after_cold_windup() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Parry)?;
+    for _ in 0..2 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(p.title_state["actors"]["1"]["pending"], 63);
+    drop(game);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Parry, &p)?;
+    send(&mut game, "board:wait", 0, "Dungeon");
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(flow::number(&p, 100), 40);
+    assert_eq!(p.title_state["battle"]["phase"], "parry");
+    assert_eq!(
+        p.title_state["battle"]["last"]["skill_5"],
+        flow::number(&p, 220)
+    );
+    Ok(())
+}
+
+#[test]
+fn combat_jump_lands_before_occupied_target() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Jump)?;
+    let mut p = checkpoint(&mut game, dir.path())?;
+    p.title_state["actors"]["1"]["tile"] = json!(115);
+    drop(game);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Jump, &p)?;
+    select(&mut game, 115);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(flow::number(&p, 211), 9);
+    assert_eq!(p.title_state["actors"]["1"]["hp"], 6);
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_tempo_item_consumes_one_use() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Tempo)?;
+    send(&mut game, "board:item", 0, "Dungeon");
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(p.title_state["battle"]["effects"]["19"], 10);
+    assert_eq!(p.title_state["battle"]["used"]["6"], 1);
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_cliff_blocks_attack_and_step_up() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Cliff)?;
+    let mut p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(p.title_state["actors"]["1"]["tile"], 113);
+    p.title_state["actors"]["1"]["tile"] = json!(127);
+    drop(game);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Cliff, &p)?;
+    let step = game.dispatch(SemanticAction {
+        target: "board:select".into(),
+        value: json!(battle_map::project(127, 2)),
+        ..Default::default()
+    });
+    assert!(step.diag.accepted);
+    let view = step.view.projection;
+    assert_eq!(view.values["board"]["selected"], 127);
+    assert!(!view.available_actions.contains("board:attack"));
+    let mut p = checkpoint(&mut game, dir.path())?;
+    p.title_state["actors"]["1"]["tile"] = json!(115);
+    drop(game);
+    let game = resume_encounter(root.path(), dir.path(), Encounter::Cliff, &p)?;
+    let view = game.observe().projection;
+    let tiles = view.values["board"]["tiles"].as_array().unwrap();
+    assert!(tiles.iter().find(|t| t["index"] == 127).unwrap()["cost"].is_null());
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_kite_then_windup() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Kite)?;
+    for _ in 0..3 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let p = checkpoint(&mut game, dir.path())?;
+    let actor = &p.title_state["actors"]["1"];
+    assert_ne!(actor["tile"], 113);
+    assert_eq!(actor["pending"], 63);
+    assert_eq!(actor["phase"], "windup");
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_area_prioritizes_two_targets_across_reload() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Allies)?;
+    let mut p = checkpoint(&mut game, dir.path())?;
+    p.title_state["actors"]["2"] = json!({"unit":8,"tile":127,"facing":1,"hp":10});
+    p.title_state["campaign"]["units"]["2"] = json!(8);
+    drop(game);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Allies, &p)?;
+    for _ in 0..2 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(p.title_state["actors"]["1"]["pending"], 66);
+    drop(game);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Allies, &p)?;
+    send(&mut game, "board:wait", 0, "Dungeon");
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(flow::number(&p, 100), 37);
+    assert_eq!(p.title_state["actors"]["2"]["hp"], 7);
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_separate_shove_and_debuff_parameters() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Shove)?;
+    select(&mut game, 113);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let p = checkpoint(&mut game, dir.path())?;
+    let actor = &p.title_state["actors"]["1"];
+    assert_eq!(actor["tile"], 114);
+    assert_eq!(actor["effects"]["1"], 59);
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_additive_item_requires_a_target() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Bomb)?;
+    assert!(
+        !game
+            .observe()
+            .projection
+            .available_actions
+            .contains("board:item")
+    );
+    select(&mut game, 113);
+    send(&mut game, "board:item", 0, "Dungeon");
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(p.title_state["battle"]["used"]["6"], 1);
+    assert_eq!(p.title_state["actors"]["1"]["hp"], 3);
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_ranged_limit_and_area_height_flag() -> Result<()> {
+    for encounter in [Encounter::Uphill, Encounter::HighArea] {
+        let root = tempfile::tempdir()?;
+        let dir = tempfile::tempdir()?;
+        let mut game = start_encounter(root.path(), dir.path(), encounter)?;
+        let mut p = checkpoint(&mut game, dir.path())?;
+        p.title_state["actors"]["1"]["tile"] = json!(127);
+        drop(game);
+        let mut game = resume_encounter(root.path(), dir.path(), encounter, &p)?;
+        let step = game.dispatch(SemanticAction {
+            target: "board:select".into(),
+            value: json!(battle_map::project(127, 2)),
+            ..Default::default()
+        });
+        assert!(step.diag.accepted);
+        assert_eq!(step.view.projection.values["board"]["selected"], 127);
+        assert_eq!(
+            step.view
+                .projection
+                .available_actions
+                .contains("board:skill"),
+            encounter == Encounter::Uphill
+        );
+        if encounter == Encounter::Uphill {
+            send(&mut game, "board:skill", 0, "Dungeon");
+            let p = checkpoint(&mut game, dir.path())?;
+            assert_eq!(p.title_state["actors"]["1"]["hp"], 6);
+            assert_eq!(p.title_state["actors"]["1"]["tile"], 127);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_shove_cannot_climb_but_can_drop_two_levels() -> Result<()> {
+    for (encounter, expected) in [(Encounter::Rise, 113), (Encounter::Drop, 114)] {
+        let root = tempfile::tempdir()?;
+        let dir = tempfile::tempdir()?;
+        let mut game = start_encounter(root.path(), dir.path(), encounter)?;
+        select(&mut game, 113);
+        send(&mut game, "board:skill", 0, "Dungeon");
+        let p = checkpoint(&mut game, dir.path())?;
+        assert_eq!(p.title_state["actors"]["1"]["tile"], expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_tactical_secondary_target_survives_cold_windup() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Allies)?;
+    let mut p = checkpoint(&mut game, dir.path())?;
+    p.title_state["actors"]["1"]["tile"] = json!(115);
+    p.title_state["actors"]["2"] = json!({"unit":8,"tile":114,"facing":1,"hp":10});
+    p.title_state["campaign"]["units"]["2"] = json!(8);
+    drop(game);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Allies, &p)?;
+    for _ in 0..2 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(p.title_state["actors"]["1"]["aim"], 2);
+    assert_eq!(p.title_state["actors"]["1"]["pending"], 63);
+    drop(game);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Allies, &p)?;
+    send(&mut game, "board:wait", 0, "Dungeon");
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(flow::number(&p, 100), 40);
+    assert_eq!(p.title_state["actors"]["2"]["hp"], 6);
     Ok(())
 }

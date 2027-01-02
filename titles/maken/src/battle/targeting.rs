@@ -1,7 +1,9 @@
 use super::*;
 use tables::Shape;
 
-pub(super) struct Area {
+pub(super) struct Area<'a> {
+    board: &'a Board,
+    heights: Option<std::ops::RangeInclusive<i32>>,
     center: usize,
     pub facing: i32,
     shape: Shape,
@@ -9,8 +11,13 @@ pub(super) struct Area {
     max: i32,
 }
 
-impl Area {
+impl Area<'_> {
     pub fn contains(&self, tile: usize) -> bool {
+        if let Some(range) = &self.heights
+            && !range.contains(&height_delta(self.board, self.center, tile))
+        {
+            return false;
+        }
         let dx = (tile % SIDE) as i32 - (self.center % SIDE) as i32;
         let dy = (tile / SIDE) as i32 - (self.center / SIDE) as i32;
         let (along, side) = match self.facing {
@@ -136,7 +143,7 @@ impl Data {
             let [min, max, _, radius] = self.ranges(s, level);
             let ready = actor.energy >= self.curve(s, 76, 82, level, 1, int(s, 12))?
                 && actor.cooldowns.get(&int(s, 0)).is_none_or(|&cd| cd <= 0);
-            let weight = if ready && int(u, 14) >= threshold {
+            let weight = if ready || int(u, 14) < threshold {
                 16
             } else {
                 1
@@ -147,13 +154,28 @@ impl Data {
         Ok(scores)
     }
 
-    pub(super) fn area(
-        &self,
+    pub(super) fn area<'a>(
+        &'a self,
+        p: &Progress,
         s: &[Cell],
         level: i32,
         source: usize,
         target: usize,
-    ) -> Option<Area> {
+    ) -> Option<Area<'a>> {
+        if source >= COUNT || target >= COUNT {
+            return None;
+        }
+        let (_, board) = self.board(p)?;
+        let limit = |i| {
+            self.curve_between(
+                [int(s, i), int(s, i + 2)],
+                name(s, 67),
+                level,
+                1,
+                int(s, 12),
+            )
+        };
+        let heights = limit(63)..=limit(64);
         let shape = tables::shape(s)?;
 
         let [min, max, inner, outer] = self.ranges(s, level);
@@ -164,7 +186,12 @@ impl Data {
         } else {
             return None;
         };
+        if !heights.contains(&height_delta(board, source, center)) {
+            return None;
+        }
         let area = Area {
+            board,
+            heights: tables::area_height(s).then_some(heights),
             shape,
             center,
             facing: facing(source, target),
@@ -175,9 +202,69 @@ impl Data {
     }
 }
 
+impl Area<'_> {
+    pub(super) fn landing(&self, p: &Progress, source: usize) -> usize {
+        let end = if matches!(self.shape, Shape::Line(_)) {
+            (0..COUNT)
+                .filter(|&t| {
+                    self.contains(t) && (t % SIDE == source % SIDE || t / SIDE == source / SIDE)
+                })
+                .max_by_key(|&t| distance(source, t))
+                .unwrap_or(source)
+        } else {
+            self.center
+        };
+        trace_landing(source, end, |tile| {
+            let point = &self.board.map.points[tile];
+            passable(p, point)
+                && point.goal == 0
+                && position(p) != Some(tile)
+                && !p.title_state["actors"]
+                    .as_object()
+                    .is_some_and(|a| a.values().any(|v| v["hp"] != 0 && v["tile"] == tile))
+        })
+    }
+}
+
+// Trace from the intended endpoint back toward the attacker, keeping ties
+// on the major axis. Intermediate obstacles do not block a jump.
+fn trace_landing(source: usize, end: usize, free: impl Fn(usize) -> bool) -> usize {
+    let xy = |t: usize| [(t % SIDE) as i32, (t / SIDE) as i32];
+    let mut pos = xy(end);
+    let start = xy(source);
+    let delta = [start[0] - pos[0], start[1] - pos[1]];
+    let major = usize::from(delta[1].abs() > delta[0].abs());
+    let minor = 1 - major;
+    let mut error = 0;
+    while pos != start {
+        let tile = pos[1] as usize * SIDE + pos[0] as usize;
+        if free(tile) {
+            return tile;
+        }
+        pos[major] += delta[major].signum();
+        error += 2 * delta[minor].abs();
+        if error > delta[major].abs() {
+            pos[minor] += delta[minor].signum();
+            error -= 2 * delta[major].abs();
+        }
+    }
+    source
+}
+pub(super) fn height_delta(board: &Board, from: usize, to: usize) -> i32 {
+    i32::from(board.map.points[to].height) - i32::from(board.map.points[from].height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn jump_traces_both_axes_and_stays_if_blocked() {
+        assert_eq!(trace_landing(112, 145, |i| i != 145), 129);
+        assert_eq!(trace_landing(112, 159, |i| i != 159), 143);
+        assert_eq!(trace_landing(112, 115, |_| false), 112);
+        assert_eq!(trace_landing(112, 115, |i| i == 115), 115);
+    }
+
     #[test]
     fn range_peaks_prefer_ready_attacks_and_distinguish_diagonals() {
         let mut scores = RangeScores::default();
