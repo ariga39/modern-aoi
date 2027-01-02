@@ -230,11 +230,7 @@ impl Data {
                             let label = if policy.active {
                                 "[Hidden]".into()
                             } else {
-                                format!(
-                                    "{} {}",
-                                    tr.label(&m.path, &m.speaker),
-                                    tr.dialogue(&m.path, m.end, &m.text)
-                                )
+                                format!("{} {}", tr.label(&m.path, &m.speaker), m.render(tr))
                             };
                             let mut item = ListItem::new(i.to_string(), "history", label);
                             item.enabled = !policy.active && self.voice(&m.voice).is_some();

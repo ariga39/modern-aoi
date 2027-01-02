@@ -1483,3 +1483,38 @@ fn office_day_cold_reload() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn counter_in_dialogue_and_history() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut data = Data::load(&fixture(tmp.path())?)?;
+    let mut code = vec![
+        op(Opcode::Calc, vec![Value::Text("C725=17".into())]),
+        op(Opcode::Text, vec![Value::Text("Score &C725&".into())]),
+        op(Opcode::Cr, vec![]),
+    ];
+    for (pc, i) in code.iter_mut().enumerate() {
+        i.pc = pc;
+        i.end_pc = pc + 1;
+    }
+    data.program.get_mut("init.box").unwrap()[0].code = code;
+    let mut s = GameSession::new(
+        Box::new(data),
+        Profile::open(tmp.path())?,
+        Default::default(),
+        Default::default(),
+    )?;
+    send(&mut s, "logo:skip", 0, "Prologue");
+    send(&mut s, "advance", 0, "Title");
+    assert_eq!(
+        send(&mut s, "title:start", 0, "Start").values["message"],
+        "Score 17"
+    );
+    assert_eq!(
+        send(&mut s, "open:log", 0, "BackLogWnd").lists["items"][0]
+            .label
+            .trim(),
+        "Score 17"
+    );
+    Ok(())
+}
