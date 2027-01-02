@@ -342,7 +342,10 @@ impl Data {
                         let (x, y) = (v.number(&a[1])?, v.number(&a[2])?);
                         let slot =
                             if v.get((2, 5)) == 2 && (0..16).contains(&x) && (0..16).contains(&y) {
-                                (1..500).find(|s| !c.units.contains_key(s))
+                                (1..500).find(|s| {
+                                    !c.units.contains_key(s)
+                                        && state["actors"][s.to_string()].is_null()
+                                })
                             } else {
                                 None
                             };

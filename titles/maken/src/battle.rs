@@ -9,10 +9,21 @@ use aoi_assets::obj::Cell;
 use aoi_core::adapter::serde::{Deserialize, Serialize};
 use aoi_core::blueprint::MediaId;
 use campaign::Slot;
+mod passives;
+mod reactions;
 mod tactics;
 mod targeting;
 use std::collections::VecDeque;
 use tactics::Effects;
+
+fn unit_health(p: &Progress, row: &[Cell]) -> i32 {
+    let hp = int(row, 24);
+    if int(row, 6) != 1 {
+        return hp.max(1);
+    }
+    let scale = 100i64 + i64::from(number(p, 500));
+    (i64::from(hp) * scale / 100).clamp(1, 999999) as i32
+}
 
 fn position(p: &Progress) -> Option<usize> {
     match (flow::number(p, 211), flow::number(p, 212)) {
@@ -36,6 +47,7 @@ fn step_down(unit: &[Cell]) -> i32 {
 }
 
 fn reachable(
+    data: &Data,
     board: &Board,
     p: &Progress,
     start: usize,
@@ -49,7 +61,12 @@ fn reachable(
         .into_iter()
         .flat_map(|v| v.values())
     {
-        if actor["hp"] == 0 {
+        if actor["hp"] == 0
+            || actor["unit"]
+                .as_i64()
+                .and_then(|id| data.by_id("unit.obj", id as i32))
+                .is_some_and(|r| matches!(int(r, 6), 4 | 5))
+        {
             continue;
         }
         if let Some(tile) = actor["tile"].as_u64().filter(|&i| i < COUNT as u64) {
@@ -159,7 +176,7 @@ impl Data {
             return [None; COUNT];
         };
         let speed = int(unit, 29).saturating_add(campaign::sample(speed, flow::number(p, 115)));
-        reachable(board, p, start, speed, step_down(unit))
+        reachable(self, board, p, start, speed, step_down(unit))
     }
 
     pub(super) fn select_tile(&self, p: &mut Progress, pos: [i32; 2]) -> Result<bool> {
@@ -183,7 +200,7 @@ impl Data {
             if self.by_id("numdata.obj", 260).is_some() {
                 let delay = self
                     .stat(p, 260, 115)?
-                    .saturating_add(int(self.by_id("unit.obj", 1).ok_or("missing leader")?, 27));
+                    .saturating_add(int(&self.leader_stats(p)?.unit, 27));
                 if self.wait_for_charge(p, "move", delay)? {
                     return self.resume_room(p);
                 }
@@ -192,8 +209,10 @@ impl Data {
                 combat_log(p, "Path blocked".into());
                 return Ok(false);
             };
+            let now = number(p, 220);
+            reactions::consume_charge(p, "move", now);
+            self.trigger_charge(p, tables::ChargeTrigger::Move, now)?;
             animate(p, Phase::Move, 'b');
-            p.title_state["battle"]["last"]["move"] = json!(number(p, 220));
             p.vm.vars.set((2, 211), (i % SIDE) as i32);
             p.vm.vars.set((2, 212), (i / SIDE) as i32);
             p.vm.vars.set((2, 213), step.facing);
@@ -331,13 +350,14 @@ impl Data {
                       serial: u64,
                       slot: &str,
                       phase: Phase| {
-            let project = |images: &[MediaId]| {
+            let project = |images: &[MediaId], reaction: bool| {
                 images
                     .iter()
-                    .map(|id| self.media.motion(id))
+                    .map(|id| self.media.motion(id, reaction))
                     .collect::<Vec<_>>()
             };
-            json!({"phase":phase,"pos":pos,"layers":project(layers),"motion":project(&motion),"serial":serial,"slot":slot,"animated":true})
+            let reaction = matches!(phase, Phase::Parry | Phase::Counter);
+            json!({"phase":phase,"pos":pos,"layers":project(layers,false),"motion":project(&motion,reaction),"serial":serial,"slot":slot,"animated":true})
         };
         let unit_offset = |unit_id| {
             if self
@@ -367,8 +387,16 @@ impl Data {
                     slot,
                     actor.phase,
                 );
+                unit_sprite["instance"] = json!(format!("{slot}/{}", actor.spawn_kills));
+                if actor.summon_level.is_some() {
+                    unit_sprite["summoned"] = json!(true);
+                    unit_sprite["instance"] = json!(format!(
+                        "{slot}/s{}",
+                        actor.summon_serial.unwrap_or_default()
+                    ));
+                }
                 if let Some(defeat) = self.actor_sprite(&actor, 'd') {
-                    unit_sprite["defeat"] = self.media.motion(&defeat);
+                    unit_sprite["defeat"] = self.media.motion(&defeat, false);
                 }
                 sprites.push((depth + unit_offset(actor.unit), unit_sprite));
             }
@@ -435,9 +463,16 @@ impl Data {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(crate = "aoi_core::adapter::serde")]
 struct Actor {
+    #[serde(default)]
+    summon_level: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summon_serial: Option<u64>,
+    // A kill script can reuse the same slot before the next projection.
+    #[serde(default)]
+    spawn_kills: i32,
     pub unit: i32,
     pub tile: usize,
     pub facing: i32,
@@ -477,10 +512,18 @@ enum Phase {
     Skill,
     Hit,
     Parry,
+    Counter,
     Defeat,
 }
 
 impl Actor {
+    fn charge(&mut self, rate: i32) {
+        self.energy = self.energy.saturating_add(rate);
+        for cd in self.cooldowns.values_mut() {
+            *cd = cd.saturating_sub(rate).max(0)
+        }
+        self.busy = self.busy.saturating_sub(rate).max(0);
+    }
     fn animate(&mut self, phase: Phase, pose: char) {
         self.phase = phase;
         self.pose = Some(pose);
@@ -499,10 +542,17 @@ fn animate(p: &mut Progress, phase: Phase, pose: char) {
     );
 }
 
-fn enemy_level(p: &Progress, u: &[Cell], col: usize, s: &[Cell]) -> i32 {
-    int(u, col + 1)
-        .saturating_add(number(p, 501))
-        .clamp(1, int(s, 12).max(1))
+impl Actor {
+    fn skill_level(&self, p: &Progress, u: &[Cell], col: usize, s: &[Cell]) -> i32 {
+        let bonus = match self.summon_level {
+            Some(bonus) => bonus,
+            None if int(u, 6) == 1 => number(p, 501),
+            None => 0,
+        };
+        int(u, col + 1)
+            .saturating_add(bonus)
+            .clamp(1, int(s, 12).max(1))
+    }
 }
 
 fn skill_pose(s: &[Cell]) -> char {
@@ -667,11 +717,7 @@ impl Data {
                 .map(|(i, _)| i as u32)
                 .collect();
             p.vm.rng.aoi_card_shuffle(&mut tiles, 2);
-            let mut hp = int(row, 24);
-            if int(row, 6) == 1 {
-                let scale = 100i64 + i64::from(number(p, 500));
-                hp = (i64::from(hp) * scale / 100).clamp(1, 999999) as i32;
-            }
+            let hp = unit_health(p, row);
             let deferred = &p.title_state["deferred_units"][&key];
             let expand = !deferred.is_null();
             let count = if expand {
@@ -692,7 +738,9 @@ impl Data {
                     continue;
                 }
                 let slot = if expand {
-                    let Some(new) = (1..500).find(|s| !campaign.units.contains_key(s)) else {
+                    let Some(new) = (1..500)
+                        .find(|s| !campaign.units.contains_key(s) && !actors.contains_key(s))
+                    else {
                         break;
                     };
                     campaign.units.insert(new, unit);
@@ -706,21 +754,12 @@ impl Data {
                 actors.insert(
                     slot,
                     Actor {
+                        spawn_kills: number(p, 273),
                         unit,
                         tile,
                         facing: p.vm.rng.aoi_random_signed(0, 3),
                         hp: hp.max(1),
-                        redrops: 0,
-                        alert: false,
-                        energy: 0,
-                        cooldowns: BTreeMap::new(),
-                        busy: 0,
-                        pending: None,
-                        aim: 0,
-                        effects: Effects::default(),
-                        pose: None,
-                        phase: Phase::Idle,
-                        serial: 0,
+                        ..Default::default()
                     },
                 );
             }
@@ -745,7 +784,8 @@ impl Data {
                 .by_id("unit.obj", actor.unit)
                 .ok_or("missing room unit")?;
             match int(row, 6) {
-                1 => counts[0] += 1,
+                // Friendly summons cannot keep the room in combat.
+                1 if actor.summon_level.is_none() => counts[0] += 1,
                 2 | 4 => counts[1] += 1,
                 3 | 5 => counts[2] += 1,
                 _ => (),
@@ -773,7 +813,9 @@ impl Data {
             }
         }
         p.title_state["battle"] = json!({});
-        let leader = self.by_id("unit.obj", 1).ok_or("missing party leader")?;
+        let stats = self.leader_stats(p)?;
+        self.resource_limits(p, &stats);
+        let leader = &stats.unit;
         let curve = self
             .by_id("numdata.obj", 230)
             .ok_or("missing health curve")?;
@@ -812,14 +854,15 @@ impl Data {
         Ok(campaign::sample(row, number(p, key)))
     }
 
-    pub(super) fn clear_recovery(&self, p: &mut Progress) {
+    pub(super) fn clear_recovery(&self, p: &mut Progress) -> Result<()> {
         if number(p, 240) != 0 || number(p, 279) != 0 || number(p, 270) != 0 || number(p, 273) <= 0
         {
-            return;
+            return Ok(());
         }
+        let bonus = self.leader_stats(p)?.recovery;
         p.vm.vars.set((2, 279), 1);
         let recovery = |index: usize, max: i32| {
-            percent(max, self.parameter(300, index))
+            percent(max, self.parameter(300, index).saturating_add(bonus[index]))
                 .saturating_add(self.parameter(300, index + 3))
                 .max(0)
         };
@@ -834,8 +877,10 @@ impl Data {
             if amount > 0 {
                 p.vm.vars
                     .set((2, key), number(p, key).saturating_sub(amount).max(0));
+                passives::refresh_ratio(p, key);
             }
         }
+        Ok(())
     }
 
     pub(super) fn clock_seconds(&self, id: i32) -> i32 {
@@ -919,11 +964,16 @@ impl Data {
         unit: &[Cell],
         actor: &mut Actor,
     ) -> Result<bool> {
+        let [money, drop_rate, redrop, experience] = self.leader_stats(p)?.drops;
         let rate = 100i32
+            .saturating_add(drop_rate)
             .saturating_add(number(p, 504))
             .saturating_add(self.stat(p, 284, 117)?);
-        let repeat =
-            (percent(int(unit, 83), self.stat(p, 285, 117)?) / actor.redrops.max(1)).clamp(0, 90);
+        let repeat = (percent(
+            int(unit, 83),
+            self.stat(p, 285, 117)?.saturating_add(redrop),
+        ) / actor.redrops.max(1))
+        .clamp(0, 90);
         let mut count = 0;
         let mut material = None;
         for j in [81, 79, 77] {
@@ -973,8 +1023,18 @@ impl Data {
                 return Ok(false);
             }
         }
-        let exp = percent(int(unit, 75), 100i32.saturating_add(number(p, 502))).max(0);
-        let funds = percent(int(unit, 76), 100i32.saturating_add(number(p, 503))).max(0);
+        let exp = percent(
+            int(unit, 75),
+            100i32
+                .saturating_add(number(p, 502))
+                .saturating_add(experience),
+        )
+        .max(0);
+        let funds = percent(
+            int(unit, 76),
+            100i32.saturating_add(number(p, 503)).saturating_add(money),
+        )
+        .max(0);
         self.gain_exp(p, exp);
         p.vm.vars.set(
             (2, 50),
@@ -993,14 +1053,12 @@ fn distance(a: usize, b: usize) -> usize {
 }
 
 fn facing(from: usize, to: usize) -> i32 {
-    if from % SIDE < to % SIDE {
+    if (from / SIDE).abs_diff(to / SIDE) >= (from % SIDE).abs_diff(to % SIDE) {
+        if from < to { 2 } else { 0 }
+    } else if from % SIDE < to % SIDE {
         1
-    } else if from % SIDE > to % SIDE {
-        3
-    } else if from < to {
-        2
     } else {
-        0
+        3
     }
 }
 
@@ -1082,6 +1140,18 @@ impl Data {
             critical += self.stat(p, 240, 113)?
                 + self.stat(p, 280, 117)?
                 + self.curve(w, 102, 104, lv, 1, int(w, 19))?;
+        }
+        if let Some((w, _)) = weapon {
+            let mut rate = if int(w, 2) == 0 {
+                self.stat(p, 112, 105)?
+            } else {
+                100
+            };
+            if !Effects::leader(p)?.active(17) {
+                rate = percent(rate, self.stat(p, 120, 108)?);
+            }
+            low = percent(low, rate);
+            high = percent(high, rate);
         }
         let power = |base: i32, rate: i32| {
             if tables::additive(s) {
@@ -1183,10 +1253,15 @@ impl Data {
                 defense = percent(defense, self.parameter(111, 3))
             }
         }
+        let rate = if player && !effects.active(17) {
+            self.stat(p, 121, 108)?
+        } else {
+            100
+        };
         let raw = damage_roll(
             p,
-            percent(attack.low, 100 - resist),
-            percent(attack.high, 100 - resist),
+            percent(percent(attack.low, 100 - resist), rate),
+            percent(percent(attack.high, 100 - resist), rate),
         );
         Ok(raw
             .saturating_sub(defense)
@@ -1248,11 +1323,12 @@ impl Data {
             p.title_state["actors"].as_object().is_some_and(|units| {
                 units.values().any(|v| {
                     v["tile"] == i
+                        && v["summon_level"].is_null()
                         && v["hp"].as_i64().unwrap_or(0) > 0
                         && v["unit"]
                             .as_i64()
                             .and_then(|id| self.by_id("unit.obj", id as i32))
-                            .is_some_and(|u| int(u, 6) == 1)
+                            .is_some_and(|u| matches!(int(u, 6), 1 | 3))
                 })
             })
         });
@@ -1261,7 +1337,7 @@ impl Data {
                        s: &[Cell],
                        level: i32,
                        item: Option<(&[Cell], i32)>|
-         -> Result<bool> {
+         -> Result<()> {
             let (charge, windup, recovery, uses) = if let Some((r, lv)) = item {
                 let cap = self.curve(r, 26, 28, lv, 1, int(r, 18))?;
                 let used = p.title_state["battle"]["used"][int(r, 0).to_string()]
@@ -1282,13 +1358,13 @@ impl Data {
                 )
             };
             if uses.is_some_and(|n| n <= 0) {
-                return Ok(false);
+                return Ok(());
             }
             let label = uses.map_or_else(|| label.to_string(), |n| format!("{label} ({n})"));
             actions.push(Command {
                 target,
                 label,
-                tile: enemy,
+                tile: if tables::summon(s) { tile } else { enemy },
                 skill: int(s, 0),
                 level,
                 charge,
@@ -1296,7 +1372,7 @@ impl Data {
                 recovery,
                 item: item.map(|(r, _)| int(r, 0)),
             });
-            Ok(true)
+            Ok(())
         };
         if let Some(id) = c.equipped
             && let Some(g) = c.weapons.get(&id).filter(|g| g.owned)
@@ -1345,6 +1421,7 @@ impl Data {
             {
                 if !tables::manual_self_heal(s)
                     && tables::item_buff(s).is_none()
+                    && !tables::summon(s)
                     && !tables::additive(s)
                 {
                     continue;
@@ -1355,19 +1432,15 @@ impl Data {
                 {
                     continue;
                 }
-                if add("item", "Item", s, level, Some((r, g.level)))? {
-                    break;
+                if tables::summon(s) && self.summon_tiles(p, s, level, tile).is_empty() {
+                    continue;
                 }
+                add("item", name(r, 1), s, level, Some((r, g.level)))?;
             }
         }
-        let first = actions
-            .iter()
-            .take_while(|cmd| cmd.target == "attack")
-            .count();
-        let count = actions.iter().filter(|cmd| cmd.target == "skill").count();
-        if count > 1 {
-            let offset = p.transient["skill_index"].as_u64().unwrap_or_default() as usize % count;
-            actions[first..first + count].rotate_left(offset);
+        let offset = p.transient["skill_index"].as_u64().unwrap_or_default() as usize;
+        for group in actions.chunk_by_mut(|a, b| a.target == b.target) {
+            group.rotate_left(offset % group.len());
         }
         Ok(actions)
     }
@@ -1387,11 +1460,13 @@ impl Data {
             },
             skill_pose(s),
         );
-        p.title_state["battle"]["last"][&key] = json!(number(p, 220));
+        reactions::consume_charge(p, &key, number(p, 220));
         let c = CampaignState::read(&p.title_state)?;
         p.transient = json!(null);
         if let Some(item) = cmd.item {
-            if let Some(index) = tables::item_buff(s) {
+            if tables::summon(s) {
+                self.summon(p, s, cmd.level, cmd.tile)?;
+            } else if let Some(index) = tables::item_buff(s) {
                 let mut effects = Effects::leader(p)?;
                 self.apply_buff(p, s, cmd.level, index, &mut effects)?;
                 p.title_state["battle"]["effects"] = json!(effects);
@@ -1417,15 +1492,7 @@ impl Data {
                 .unwrap_or_default();
             p.title_state["battle"]["used"][&key] = json!(used + 1);
         } else {
-            for (col, counter, limit) in [(32, 103, 6), (34, 106, 5)] {
-                let cost = self.curve(s, col, 36, cmd.level, 1, int(s, 12))?;
-                if cost != 0 {
-                    let value = number(p, counter)
-                        .saturating_add(cost)
-                        .clamp(0, self.player_limit(limit));
-                    p.vm.vars.set((2, counter), value);
-                }
-            }
+            self.spend_resources(p, s, cmd.level)?;
             if let Some(index) = tables::buff(s) {
                 let mut effects = Effects::leader(p)?;
                 self.apply_buff(p, s, cmd.level, index, &mut effects)?;
@@ -1449,7 +1516,8 @@ impl Data {
                 }
                 return Ok(false);
             };
-            let leader = self.by_id("unit.obj", 1).ok_or("missing leader")?;
+            let leader = self.leader_stats(p)?;
+            let leader = leader.unit.as_slice();
             let id = c.equipped.ok_or("no weapon")?;
             let w = self.by_id("weapon.obj", id).ok_or("missing weapon")?;
             let level = c.weapons.get(&id).ok_or("missing gear")?.level;
@@ -1466,9 +1534,13 @@ impl Data {
             let mut hits = Vec::new();
             for (slot, actor) in &mut actors {
                 let unit = self.by_id("unit.obj", actor.unit).ok_or("missing target")?;
-                if actor.hp > 0 && int(unit, 6) == 1 && area.contains(actor.tile) {
+                if actor.hp > 0
+                    && actor.summon_level.is_none()
+                    && matches!(int(unit, 6), 1 | 3)
+                    && area.contains(actor.tile)
+                {
                     let amount = self.damage(p, strike, unit, Some(actor), s)?;
-                    let effect = self.inflict(p, s, cmd.level, unit, amount)?;
+                    let effect = self.inflict(p, s, cmd.level, unit, Some(actor), amount)?;
                     let amount = amount.saturating_add(self.elemental_damage(p, unit, &effect));
                     hits.push(Hit {
                         slot: *slot,
@@ -1524,11 +1596,23 @@ impl Data {
                 continue;
             }
             let unit = self.by_id("unit.obj", actor.unit).ok_or("missing target")?;
+            let mut collision = None;
             let push = actor.effects.receive(effect);
             if push > 0 {
                 let (_, board) = self.board(p).ok_or("missing board")?;
                 let source = position(p).ok_or("missing leader")?;
-                actor.tile = displace(board, p, source, actor.tile, push, unit);
+                let start = actor.tile;
+                actor.tile = displace(board, p, source, start, push, unit);
+                if distance(start, actor.tile) < push as usize
+                    && board.map.points[source].height >= board.map.points[start].height
+                {
+                    let delta =
+                        [-(SIDE as i32), 1, SIDE as i32, -1][facing(source, start) as usize];
+                    let next = (actor.tile as i32 + delta) as usize;
+                    if next < COUNT && distance(actor.tile, next) == 1 {
+                        collision = Some(next);
+                    }
+                }
                 p.title_state["actors"][slot.to_string()]["tile"] = json!(actor.tile);
             }
             actor.alert = true;
@@ -1541,14 +1625,22 @@ impl Data {
                 let incoming = self
                     .by_id("skill.obj", skill)
                     .ok_or("missing attack skill")?;
-                self.enemy_counter(p, actor, unit, incoming)?;
+                if !tables::impact(incoming) {
+                    self.actor_counter(p, actor, unit, incoming, None)?;
+                }
                 if number(p, 100) <= 0 {
                     p.title_state["actors"] = json!(actors);
                     p.title_state["room_phase"] = json!("defeat");
                     return Ok(true);
                 }
             }
-            if actor.hp <= 0 && self.loot(p, &mut c, unit, actor)? {
+            let defeated = actor.hp <= 0 && self.loot(p, &mut c, unit, actor)?;
+            if let Some(next) = collision
+                && let Some(hit) = self.impact_hit(p, &mut actors, unit, slot, next)?
+            {
+                hits.push_front(hit);
+            }
+            if defeated {
                 actors.remove(&slot);
                 self.remove_actor(p, &mut c, actors, slot)?;
                 p.title_state["battle"]["hits"] = json!(hits);
@@ -1585,16 +1677,14 @@ impl Data {
     }
 
     fn wait_for_charge(&self, p: &mut Progress, key: &str, cost: i32) -> Result<bool> {
-        let last = p.title_state["battle"]["last"][key].as_i64().unwrap_or(0) as i32;
-        let elapsed = number(p, 220).saturating_sub(last);
         self.elapse(
             p,
-            cost.saturating_sub(elapsed.saturating_mul(self.charge_rate(p)?)),
+            cost.saturating_sub(self.charged(p, key, number(p, 220))?),
         )
     }
 
     fn charge_rate(&self, p: &Progress) -> Result<i32> {
-        let u = self.by_id("unit.obj", 1).ok_or("missing leader")?;
+        let u = &self.leader_stats(p)?.unit;
         let rate =
             Effects::leader(p)?.speed(self, int(u, 28).saturating_add(self.stat(p, 261, 115)?));
         if rate <= 0 {
@@ -1619,32 +1709,58 @@ impl Data {
         }
         let rate = self.charge_rate(p)?;
         let ticks = 1 + (cost - 1) / rate;
-        let (_, board) = self.board(p).ok_or("missing board")?;
-
         let mut actors: BTreeMap<u16, Actor> =
             serde_json::from_value(p.title_state["actors"].clone())?;
         let mut allies: BTreeMap<_, _> = actors
             .extract_if(.., |_, actor| {
-                self.by_id("unit.obj", actor.unit)
-                    .is_some_and(|u| int(u, 6) == 0)
+                actor.summon_level.is_some()
+                    || self
+                        .by_id("unit.obj", actor.unit)
+                        .is_some_and(|u| int(u, 6) == 0)
             })
             .collect();
+        let slots = actors.keys().copied().collect::<Vec<_>>();
         for _ in 0..ticks {
-            for (&slot, actor) in &mut actors {
-                let unit = self.by_id("unit.obj", actor.unit).ok_or("missing unit")?;
-                if int(unit, 6) != 1 || actor.hp <= 0 {
+            for (&slot, actor) in &mut allies {
+                let Some(bonus) = actor.summon_level else {
+                    continue;
+                };
+                if actor.hp <= 0 {
                     continue;
                 }
+                let unit = self.by_id("unit.obj", actor.unit).ok_or("missing summon")?;
+                let stats = self.summon_stats(unit, bonus);
+                match int(unit, 6) {
+                    5 => self.contact(p, actor, &stats, &mut actors)?,
+                    3 => actor.charge(actor.effects.speed(self, int(unit, 28))),
+                    _ => {
+                        self.actor_tick(p, None, &stats, actor, &mut actors, &mut BTreeMap::new())?
+                    }
+                }
+                if actor.hp == 0 {
+                    p.title_state["actors"][slot.to_string()]["hp"] = json!(0);
+                }
+                p.title_state["actors"][slot.to_string()]["tile"] = json!(actor.tile);
+            }
+            for &slot in &slots {
+                let unit = self
+                    .by_id("unit.obj", actors[&slot].unit)
+                    .ok_or("missing unit")?;
+                if int(unit, 6) != 1 {
+                    continue;
+                }
+                let mut actor = actors.remove(&slot).ok_or("missing actor")?;
                 let previous = actor.tile;
                 let player = position(p).ok_or("missing leader position")?;
-                self.enemy_tick(p, board, player, unit, actor, &mut allies)?;
+                if actor.hp > 0 {
+                    self.actor_tick(p, Some(player), unit, &mut actor, &mut allies, &mut actors)?;
+                }
                 if actor.tile != previous {
                     p.title_state["actors"][slot.to_string()]["tile"] = json!(actor.tile);
                 }
                 if actor.hp <= 0 {
                     let mut c = CampaignState::read(&p.title_state)?;
-                    if self.loot(p, &mut c, unit, actor)? {
-                        actors.remove(&slot);
+                    if self.loot(p, &mut c, unit, &mut actor)? {
                         actors.append(&mut allies);
                         self.remove_actor(p, &mut c, actors, slot)?;
                         p.title_state["battle"]["recovery"] = json!(0);
@@ -1652,6 +1768,7 @@ impl Data {
                         return Ok(true);
                     }
                 }
+                actors.insert(slot, actor);
                 if number(p, 100) == 0 {
                     actors.append(&mut allies);
                     p.title_state["actors"] = json!(actors);
@@ -1660,8 +1777,17 @@ impl Data {
                 }
             }
             for actor in actors.values_mut().chain(allies.values_mut()) {
-                actor.effects.tick();
+                actor.tick_effects();
             }
+            allies.retain(|slot, a| {
+                if a.summon_level.is_some() && a.hp <= 0 {
+                    if let Some(map) = p.title_state["actors"].as_object_mut() {
+                        map.remove(&slot.to_string());
+                    }
+                    return false;
+                }
+                true
+            });
             let mut effects = Effects::leader(p)?;
             effects.tick();
             p.title_state["battle"]["effects"] = json!(effects);
@@ -1672,23 +1798,39 @@ impl Data {
         Ok(false)
     }
 
-    fn enemy_tick(
+    fn actor_tick(
         &self,
         p: &mut Progress,
-        board: &Board,
-        player: usize,
+        player: Option<usize>,
         u: &[Cell],
         actor: &mut Actor,
         allies: &mut BTreeMap<u16, Actor>,
+        team: &mut BTreeMap<u16, Actor>,
     ) -> Result<()> {
+        let (_, board) = self.board(p).ok_or("missing board")?;
+        let side = if player.is_some() { "Enemy" } else { "Summon" };
         let rate = actor.effects.speed(self, int(u, 28));
         if rate <= 0 {
             return Ok(());
         }
-        let nearest = std::iter::once(player)
-            .chain(allies.values().filter(|a| a.hp > 0).map(|a| a.tile))
+        let Some(nearest) = player
+            .into_iter()
+            .chain(
+                allies
+                    .values()
+                    .filter(|a| {
+                        a.hp > 0
+                            && (player.is_some()
+                                || self
+                                    .by_id("unit.obj", a.unit)
+                                    .is_some_and(|u| int(u, 6) == 1))
+                    })
+                    .map(|a| a.tile),
+            )
             .min_by_key(|&i| distance(actor.tile, i))
-            .unwrap();
+        else {
+            return Ok(());
+        };
         let gap = distance(actor.tile, nearest);
         if !actor.alert && gap <= int(u, 11).max(0) as usize {
             let (x, y) = (actor.tile % SIDE, actor.tile / SIDE);
@@ -1701,26 +1843,31 @@ impl Data {
                     _ => false,
                 };
         }
-        actor.energy = actor.energy.saturating_add(rate);
-        for cd in actor.cooldowns.values_mut() {
-            *cd = cd.saturating_sub(rate).max(0)
-        }
-        actor.busy = actor.busy.saturating_sub(rate).max(0);
+        actor.charge(rate);
         if actor.busy > 0 || !actor.alert {
             return Ok(());
         }
         if let Some(col) = actor.pending.take() {
             let aim = std::mem::take(&mut actor.aim);
             let target = if aim == 0 {
-                Some(player)
+                player
             } else {
-                allies.get(&aim).filter(|a| a.hp > 0).map(|a| a.tile)
+                allies
+                    .get(&aim)
+                    .filter(|a| {
+                        a.hp > 0
+                            && (player.is_some()
+                                || self
+                                    .by_id("unit.obj", a.unit)
+                                    .is_some_and(|u| int(u, 6) == 1))
+                    })
+                    .map(|a| a.tile)
             };
             let col = col as usize;
             let s = self
                 .named_skill(name(u, col))
                 .ok_or("missing enemy skill")?;
-            let level = enemy_level(p, u, col, s);
+            let level = actor.skill_level(p, u, col, s);
             actor.animate(
                 if col == 63 {
                     Phase::Attack
@@ -1733,7 +1880,34 @@ impl Data {
             actor
                 .cooldowns
                 .insert(int(s, 0), self.curve(s, 76, 82, level, 1, int(s, 12))?);
-            if let Some(index) = tables::buff(s) {
+            if let Some(support) = tables::support(s) {
+                let source = actor.tile;
+                let recipient = if aim == 0 {
+                    Some(&mut *actor)
+                } else {
+                    team.get_mut(&aim)
+                };
+                if let Some(friend) = recipient
+                    .filter(|a| a.hp > 0 && self.area(p, s, level, source, a.tile).is_some())
+                {
+                    match support {
+                        tables::Support::Buff(index) => {
+                            self.apply_buff(p, s, level, index, &mut friend.effects)?
+                        }
+                        tables::Support::Heal => {
+                            let row = self
+                                .by_id("unit.obj", friend.unit)
+                                .ok_or("missing support target")?;
+                            let heal = damage_roll(
+                                p,
+                                self.skill_value(s, level, 38)?,
+                                self.skill_value(s, level, 39)?,
+                            );
+                            friend.hp = friend.hp.saturating_add(heal).min(unit_health(p, row));
+                        }
+                    }
+                }
+            } else if let Some(index) = tables::buff(s) {
                 self.apply_buff(p, s, level, index, &mut actor.effects)?;
                 combat_log(p, "Enemy buff".into());
             } else if let Some(area) =
@@ -1742,7 +1916,8 @@ impl Data {
                 if tables::jump(s) {
                     actor.tile = area.landing(p, actor.tile);
                 }
-                let leader = self.by_id("unit.obj", 1).ok_or("missing leader")?;
+                let leader = self.leader_stats(p)?;
+                let leader = leader.unit.as_slice();
                 let attack = self.strike(p, u, None, s, level)?;
                 let strike = actor.effects.attack(self, attack);
                 for (&slot, ally) in allies
@@ -1750,8 +1925,16 @@ impl Data {
                     .filter(|(_, a)| a.hp > 0 && area.contains(a.tile))
                 {
                     let unit = self.by_id("unit.obj", ally.unit).ok_or("missing ally")?;
+                    if player.is_none() && int(unit, 6) != 1 {
+                        continue;
+                    }
+                    ally.alert = true;
+                    let stats = ally
+                        .summon_level
+                        .map(|bonus| self.summon_stats(unit, bonus));
+                    let unit = stats.as_deref().unwrap_or(unit);
                     let amount = self.damage(p, strike, unit, Some(ally), s)?;
-                    let effect = self.inflict(p, s, level, unit, amount)?;
+                    let effect = self.inflict(p, s, level, unit, Some(ally), amount)?;
                     let amount = amount.saturating_add(self.elemental_damage(p, unit, &effect));
                     let push = ally.effects.receive(effect);
                     if push > 0 {
@@ -1764,14 +1947,17 @@ impl Data {
                         p.title_state["actors"][slot.to_string()]["hp"] = json!(0);
                     } else if amount > 0 {
                         ally.animate(Phase::Hit, 'c');
+                        if actor.hp > 0 {
+                            self.actor_counter(p, ally, unit, s, Some((actor, u)))?;
+                        }
                     }
                 }
-                if area.contains(player) {
+                if let Some(player) = player.filter(|&tile| area.contains(tile)) {
                     let amount = self.damage(p, strike, leader, None, s)?;
                     if amount > 0 {
                         animate(p, Phase::Hit, 'c');
                     }
-                    let effect = self.inflict(p, s, level, leader, amount)?;
+                    let effect = self.inflict(p, s, level, leader, None, amount)?;
                     let amount = amount.saturating_add(self.elemental_damage(p, leader, &effect));
                     set_hp(p, number(p, 100) - amount);
                     let mut effects = Effects::leader(p)?;
@@ -1783,7 +1969,11 @@ impl Data {
                     }
                     p.title_state["battle"]["effects"] = json!(effects);
                     combat_log(p, format!("Enemy attack   HP -{amount}"));
-                    self.counter(p, actor, u, s, player)?;
+                    self.auto_cure(p, number(p, 220) + 1)?;
+                    if number(p, 100) > 0 {
+                        self.trigger_charge(p, tables::ChargeTrigger::Guard, number(p, 220) + 1)?;
+                        self.counter(p, actor, u, s, player)?;
+                    }
                 }
             }
             if actor.hp > 0 {
@@ -1791,39 +1981,29 @@ impl Data {
             }
             return Ok(());
         }
-        if let Some((col, windup, aim)) = self.choose_attack(p, u, actor, player, allies)? {
+        if let Some((col, windup, aim)) = self.choose_attack(p, u, actor, player, allies, team)? {
             actor.aim = aim;
             actor.animate(Phase::Windup, 'a');
             actor.pending = Some(col);
             actor.busy = windup;
-            actor.facing = facing(actor.tile, allies.get(&aim).map_or(player, |a| a.tile));
-            combat_log(p, "Enemy preparing attack".into());
+            actor.facing = facing(
+                actor.tile,
+                allies
+                    .get(&aim)
+                    .or_else(|| team.get(&aim))
+                    .map_or(player.unwrap_or(actor.tile), |a| a.tile),
+            );
+            combat_log(p, format!("{side} preparing attack"));
         } else if actor.energy >= int(u, 27) && actor.cooldowns.get(&0).is_none_or(|&cd| cd == 0) {
-            let steps = reachable(board, p, actor.tile, int(u, 29), step_down(u));
+            let steps = reachable(self, board, p, actor.tile, int(u, 29), step_down(u));
             let scores = self.movement_scores(p, u, actor)?;
-            if let Some((i, step)) = steps
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, s)| Some((i, s?)))
-                .filter(|(i, _)| {
-                    scores.at(*i, nearest) > scores.at(actor.tile, nearest)
-                        || (scores.at(*i, nearest) == 0
-                            && scores.at(actor.tile, nearest) == 0
-                            && distance(*i, nearest) < gap)
-                })
-                .max_by_key(|(i, step)| {
-                    (
-                        scores.at(*i, nearest),
-                        std::cmp::Reverse((distance(*i, nearest), step.cost, *i)),
-                    )
-                })
-            {
+            if let Some((i, step)) = tactics::choose_move(p, &steps, &scores, actor.tile, nearest) {
                 actor.facing = step.facing;
                 actor.animate(Phase::Move, 'b');
                 actor.hp -= actor.effects.poison(self, u, int(u, 24));
                 actor.tile = i;
                 actor.cooldowns.insert(0, int(u, 27));
-                combat_log(p, format!("Enemy moved to {i}"));
+                combat_log(p, format!("{side} moved to {i}"));
             }
         }
         Ok(())

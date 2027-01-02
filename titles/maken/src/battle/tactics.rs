@@ -42,6 +42,10 @@ impl Effects {
         result
     }
 
+    pub fn active(&self, index: usize) -> bool {
+        self.0.contains_key(&index)
+    }
+
     pub fn tick(&mut self) {
         self.0.retain(|&index, left| {
             if !matches!(index, 0 | 14) && *left != i32::MAX {
@@ -103,6 +107,7 @@ impl Data {
         s: &[Cell],
         level: i32,
         target: &[Cell],
+        actor: Option<&Actor>,
         amount: i32,
     ) -> Result<Effects> {
         let mut result = Effects::default();
@@ -110,6 +115,15 @@ impl Data {
             for &index in tables::statuses(s) {
                 let resist = self.status_resistance(p, target, index);
                 let col = tables::status_column(s, index);
+                if index == 7
+                    && let Some(actor) = actor
+                    && let Some(push) = self.fixed_push(p, actor, target)
+                {
+                    if p.vm.rng.aoi_random_percent(100, 100) {
+                        result.apply(Some((7, push)));
+                    }
+                    continue;
+                }
                 let chance = self.skill_value(s, level, col)? - resist;
                 if chance > 0 && p.vm.rng.aoi_random_percent(chance, 100) {
                     let base = self.skill_value(s, level, col + 1)?;
@@ -219,19 +233,29 @@ impl Data {
 
     pub(super) fn choose_attack(
         &self,
-        p: &Progress,
+        p: &mut Progress,
         u: &[Cell],
         actor: &Actor,
-        player: usize,
+        player: Option<usize>,
         allies: &BTreeMap<u16, Actor>,
+        team: &BTreeMap<u16, Actor>,
     ) -> Result<Option<(i32, i32, u16)>> {
         let ai = self.ai_rules()?;
         let thinks = |col| int(u, 14) >= int(ai, col);
-        let leader = self.by_id("unit.obj", 1).ok_or("missing leader")?;
+        let leader = self.leader_stats(p)?;
+        let leader = leader.unit.as_slice();
         let effects = Effects::leader(p)?;
-        let mut targets = vec![(0, player, leader, &effects)];
+        let mut targets = Vec::new();
+        if let Some(tile) = player {
+            targets.push((0, tile, leader, &effects));
+        }
         for (&slot, ally) in allies {
-            if ally.hp > 0 {
+            if ally.hp > 0
+                && (player.is_some()
+                    || self
+                        .by_id("unit.obj", ally.unit)
+                        .is_some_and(|r| int(r, 6) == 1))
+            {
                 targets.push((
                     slot,
                     ally.tile,
@@ -240,25 +264,27 @@ impl Data {
                 ));
             }
         }
+        // Native targeting scans rows first, regardless of deployment order.
+        targets.sort_by_key(|&(_, tile, _, _)| tile);
         let mut best = None;
-        let mut highest = 0;
+        let mut ranking = AttackRanking::default();
         for col in [63, 66, 69, 72] {
             let Some(s) = self.named_skill(name(u, col)) else {
                 continue;
             };
-            let level = enemy_level(p, u, col, s);
+            let level = actor.skill_level(p, u, col, s);
             let buff = tables::buff(s);
+            let support = tables::support(s);
             if buff.is_some_and(|i| actor.effects.0.contains_key(&i))
-                || (buff.is_none() && tables::attack_hits(s).is_none())
+                || (buff.is_none() && support.is_none() && tables::attack_hits(s).is_none())
                 || actor.cooldowns.get(&int(s, 0)).is_some_and(|&cd| cd > 0)
                 || actor.energy < self.curve(s, 76, 82, level, 1, int(s, 12))?
             {
                 continue;
             }
-            let mut consider = |score: i32, slot| -> Result<()> {
+            let mut consider = |p: &mut Progress, score: i32, slot| -> Result<()> {
                 let score = if !thinks(0) && score > 0 { 10 } else { score };
-                if score > highest {
-                    highest = score;
+                if ranking.accept(p, score) {
                     best = Some((
                         col as i32,
                         self.curve(s, 78, 82, level, 1, int(s, 12))?,
@@ -267,8 +293,37 @@ impl Data {
                 }
                 Ok(())
             };
+            if let Some(kind) = support {
+                let mut friends = team
+                    .iter()
+                    .map(|(&slot, a)| (slot, a))
+                    .chain([(0, actor)])
+                    .collect::<Vec<_>>();
+                friends.sort_by_key(|(_, a)| a.tile);
+                for (slot, a) in friends {
+                    let row = self.by_id("unit.obj", a.unit).ok_or("missing teammate")?;
+                    if a.hp <= 0
+                        || int(row, 6) != int(u, 6)
+                        || self.area(p, s, level, actor.tile, a.tile).is_none()
+                    {
+                        continue;
+                    }
+                    let score = match kind {
+                        tables::Support::Heal => (unit_health(p, row) - a.hp).min(
+                            (self.skill_value(s, level, 38)? + self.skill_value(s, level, 39)?) / 2,
+                        ),
+                        tables::Support::Buff(i) if a.effects.active(i) => 0,
+                        tables::Support::Buff(_) => {
+                            percent(10000, self.skill_value(s, level, 42)?.clamp(0, 100))
+                        }
+                    };
+                    consider(p, score, slot)?;
+                }
+                continue;
+            }
             if buff.is_some() {
                 consider(
+                    p,
                     if thinks(1) {
                         percent(10000, self.skill_value(s, level, 42)?.clamp(0, 100))
                     } else {
@@ -293,7 +348,7 @@ impl Data {
                         score = score.saturating_add(value.unwrap());
                     }
                 }
-                consider(score, slot)?;
+                consider(p, score, slot)?;
             }
         }
         Ok(best)
@@ -329,12 +384,14 @@ impl Effects {
 impl Data {
     pub(crate) fn poison_leader(&self, p: &mut Progress) -> Result<bool> {
         let mut effects = Effects::leader(p)?;
-        let leader = self.by_id("unit.obj", 1).ok_or("missing leader")?;
+        let leader = self.leader_stats(p)?;
+        let leader = leader.unit.as_slice();
         let damage = effects.poison(self, leader, number(p, 101));
         p.title_state["battle"]["effects"] = json!(effects);
         if damage > 0 {
             set_hp(p, number(p, 100) - damage);
             combat_log(p, format!("Poison   HP -{damage}"));
+            self.auto_cure(p, number(p, 220))?;
             if number(p, 100) == 0 {
                 p.title_state["room_phase"] = json!("defeat");
                 return Ok(true);
@@ -370,7 +427,7 @@ impl Data {
                 else {
                     continue;
                 };
-                let level = enemy_level(p, target, col, s);
+                let level = actor.skill_level(p, target, col, s);
                 let id = int(s, 0);
                 let charge = self.curve(s, 76, 82, level, 1, int(s, 12))?;
                 if actor.energy >= charge
@@ -379,7 +436,7 @@ impl Data {
                     && p.vm.rng.aoi_random_percent(rate, 100)
                 {
                     actor.cooldowns.insert(id, charge);
-                    actor.animate(Phase::Parry, skill_pose(s));
+                    actor.animate(Phase::Parry, 'f');
                     blocked = true;
                 }
             }
@@ -397,17 +454,14 @@ impl Data {
                     continue;
                 };
                 let key = format!("skill_{id}");
-                let last = p.title_state["battle"]["last"][&key]
-                    .as_i64()
-                    .unwrap_or_default() as i32;
                 let now = number(p, 220) + 1;
                 let charge = self.curve(s, 76, 82, g.level, 1, int(s, 12))?;
-                if (now - last).saturating_mul(self.charge_rate(p)?) >= charge
+                if self.charged(p, &key, now)? >= charge
                     && let Some(rate) = chance(s, g.level, tables::weapon_rate(s, w))?
                     && p.vm.rng.aoi_random_percent(rate, 100)
                 {
-                    p.title_state["battle"]["last"][key] = json!(now);
-                    animate(p, Phase::Parry, skill_pose(s));
+                    reactions::consume_charge(p, &key, now);
+                    animate(p, Phase::Parry, 'f');
                     blocked = true;
                 }
             }
@@ -415,14 +469,19 @@ impl Data {
         Ok(blocked)
     }
 
-    pub(super) fn enemy_counter(
+    pub(super) fn actor_counter(
         &self,
         p: &mut Progress,
         actor: &mut Actor,
         u: &[Cell],
         incoming: &[Cell],
+        opponent: Option<(&mut Actor, &[Cell])>,
     ) -> Result<()> {
-        let player = position(p).ok_or("missing leader")?;
+        let target = opponent
+            .as_ref()
+            .map(|(a, _)| a.tile)
+            .or_else(|| position(p))
+            .ok_or("missing attacker")?;
         for col in [63, 66, 69, 72] {
             let Some(s) = self.named_skill(name(u, col)) else {
                 continue;
@@ -430,9 +489,9 @@ impl Data {
             if !tables::is_counter(s) {
                 continue;
             }
-            let level = enemy_level(p, u, col, s);
+            let level = actor.skill_level(p, u, col, s);
             if tables::counter_rate(s, incoming, None, self.skill_value(s, level, 42)?).is_none()
-                || self.area(p, s, level, actor.tile, player).is_none()
+                || self.area(p, s, level, actor.tile, target).is_none()
             {
                 continue;
             }
@@ -446,13 +505,23 @@ impl Data {
             {
                 continue;
             }
-            let leader = self.by_id("unit.obj", 1).ok_or("missing leader")?;
-            let strike = self.strike(p, u, None, s, level)?;
-            let amount = self.damage(p, actor.effects.attack(self, strike), leader, None, s)?;
-            set_hp(p, number(p, 100) - amount);
+            let strike = actor
+                .effects
+                .attack(self, self.strike(p, u, None, s, level)?);
+            let amount = if let Some((other, row)) = opponent {
+                let amount = self.damage(p, strike, row, Some(other), s)?;
+                other.hp = other.hp.saturating_sub(amount).max(0);
+                amount
+            } else {
+                let leader = self.leader_stats(p)?;
+                let amount = self.damage(p, strike, &leader.unit, None, s)?;
+                set_hp(p, number(p, 100) - amount);
+                self.auto_cure(p, number(p, 220))?;
+                amount
+            };
             actor.cooldowns.insert(int(s, 0), charge);
-            actor.animate(Phase::Skill, skill_pose(s));
-            combat_log(p, format!("Enemy counter   HP -{amount}"));
+            actor.animate(Phase::Counter, 'f');
+            combat_log(p, format!("Counter   HP -{amount}"));
             break;
         }
         Ok(())
@@ -488,11 +557,8 @@ impl Data {
                 continue;
             };
             let key = format!("skill_{id}");
-            let last = p.title_state["battle"]["last"][&key]
-                .as_i64()
-                .unwrap_or_default() as i32;
             let charge = self.curve(s, 76, 82, g.level, 1, int(s, 12))?;
-            if (number(p, 220) + 1 - last).saturating_mul(self.charge_rate(p)?) < charge
+            if self.charged(p, &key, number(p, 220) + 1)? < charge
                 || self.area(p, s, g.level, player, actor.tile).is_none()
             {
                 continue;
@@ -504,7 +570,8 @@ impl Data {
             {
                 continue;
             }
-            let leader = self.by_id("unit.obj", 1).ok_or("missing leader")?;
+            let leader = self.leader_stats(p)?;
+            let leader = leader.unit.as_slice();
             let lv = c
                 .weapons
                 .get(&int(weapon, 0))
@@ -515,8 +582,8 @@ impl Data {
             let amount = self.damage(p, effects.attack(self, strike), u, Some(actor), s)?;
             p.title_state["battle"]["effects"] = json!(effects);
             actor.hp = actor.hp.saturating_sub(amount);
-            p.title_state["battle"]["last"][key] = json!(number(p, 220) + 1);
-            animate(p, Phase::Skill, skill_pose(s));
+            reactions::consume_charge(p, &key, number(p, 220) + 1);
+            animate(p, Phase::Counter, 'f');
             combat_log(p, format!("Counter   Enemy HP -{amount}"));
             break;
         }
@@ -542,9 +609,102 @@ impl Data {
     }
 }
 
+#[derive(Default)]
+struct AttackRanking {
+    highest: i32,
+    ties: i32,
+}
+
+impl AttackRanking {
+    fn accept(&mut self, p: &mut Progress, score: i32) -> bool {
+        if score > self.highest {
+            self.highest = score;
+            self.ties = 1;
+            true
+        } else if score == self.highest && score > 0 {
+            self.ties += 1;
+            p.vm.rng.aoi_random_percent(1, self.ties)
+        } else {
+            false
+        }
+    }
+}
+
+pub(super) fn choose_move(
+    p: &mut Progress,
+    steps: &[Option<Step>; COUNT],
+    scores: &targeting::RangeScores,
+    source: usize,
+    target: usize,
+) -> Option<(usize, Step)> {
+    // The deck includes all reachable destinations before scoring.
+    let mut tiles: Vec<_> = steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| step.map(|_| i as u32))
+        .collect();
+    p.vm.rng.aoi_card_shuffle(&mut tiles, 2);
+    let current = scores.at(source, target);
+    tiles
+        .into_iter()
+        .map(|i| i as usize)
+        .filter(|&i| {
+            scores.at(i, target) > current
+                || (current == 0 && distance(i, target) < distance(source, target))
+        })
+        .min_by_key(|&i| {
+            (
+                std::cmp::Reverse(scores.at(i, target)),
+                distance(i, target),
+                steps[i].unwrap().cost,
+            )
+        })
+        .map(|i| (i, steps[i].unwrap()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_moves_use_the_first_card_after_two_shuffles() {
+        let mut steps = [None; COUNT];
+        let mut p = Progress::default();
+        for tile in [97, 111, 113, 127] {
+            steps[tile] = Some(Step { cost: 1, facing: 0 });
+        }
+        let mut expected = p.vm.rng.clone();
+        let scores = targeting::RangeScores::default();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..16 {
+            let mut deck = [97, 111, 113, 127];
+            expected.aoi_card_shuffle(&mut deck, 2);
+            let first = deck.into_iter().find(|i| matches!(i, 97 | 111)).unwrap();
+            let (tile, _) = choose_move(&mut p, &steps, &scores, 112, 96).unwrap();
+            assert_eq!(tile, first as usize);
+            seen.insert(tile);
+        }
+        assert_eq!(seen.len(), 2);
+        assert_eq!(expected.mt_next(), p.vm.rng.mt_next());
+    }
+
+    #[test]
+    fn equal_attacks_sample_each_best_target_once() {
+        let mut p = Progress::default();
+        let mut expected = p.vm.rng.clone();
+        let mut ranking = AttackRanking::default();
+        for score in [10, 40] {
+            assert!(ranking.accept(&mut p, score));
+            for total in 2..=12 {
+                assert!(!ranking.accept(&mut p, score - 1));
+                assert_eq!(
+                    ranking.accept(&mut p, score),
+                    expected.aoi_random_percent(1, total)
+                );
+            }
+        }
+        assert_eq!(expected.mt_next(), p.vm.rng.mt_next());
+    }
 
     #[test]
     fn cure_keeps_buffs_and_refresh_does_not_shorten_them() {
