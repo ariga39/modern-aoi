@@ -287,24 +287,7 @@ impl Data {
         let Some(area) = self.area(p, s, level, source, target) else {
             return vec![];
         };
-        let Some((_, board)) = self.board(p) else {
-            return vec![];
-        };
-        let free = |i: usize| {
-            let point = &board.map.points[i];
-            passable(p, point)
-                && point.goal == 0
-                && i != source
-                && !p.title_state["actors"]
-                    .as_object()
-                    .is_some_and(|actors| actors.values().any(|a| a["hp"] != 0 && a["tile"] == i))
-        };
-        if !free(target) {
-            return vec![];
-        }
-        (0..COUNT)
-            .filter(|&i| area.contains(i) && free(i))
-            .collect()
+        area.summon_tiles()
     }
 
     pub(super) fn summon(
@@ -324,7 +307,10 @@ impl Data {
         let mut actors: BTreeMap<u16, Actor> =
             serde_json::from_value(p.title_state["actors"].clone())?;
         let source = position(p).ok_or("missing summoner")?;
-        let dir = facing(source, tile.ok_or("missing summon target")?);
+        let dir = facing(
+            Tile::new(source).ok_or("invalid summoner")?,
+            tile.and_then(Tile::new).ok_or("invalid summon target")?,
+        );
         for tile in tiles {
             let Some(slot) =
                 (1..500).find(|k| !actors.contains_key(k) && !campaign.units.contains_key(k))

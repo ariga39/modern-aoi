@@ -406,6 +406,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aoi-maken-domain"
+version = "0.1.0"
+
+[[package]]
 name = "aoi-runtime-crux"
 version = "0.1.0"
 dependencies = [
@@ -437,6 +441,7 @@ version = "0.1.0"
 dependencies = [
  "aoi-assets",
  "aoi-core",
+ "aoi-maken-domain",
  "aoi-runtime-crux",
  "proptest",
  "tempfile",

@@ -1,9 +1,20 @@
 use super::{media::Catalog, *};
 use aoi_assets::battle_map::{COUNT, Map, SIDE};
 use aoi_core::blueprint::MediaId;
+use aoi_maken_domain::{Snapshot, Terrain, Tile};
+use campaign::int;
+
+const _: () = assert!(SIDE == aoi_maken_domain::SIDE && COUNT == aoi_maken_domain::COUNT);
+
+pub(super) struct RenderTile {
+    pub height: i16,
+    pub prop: i32,
+    pub prop_height: i16,
+    pub active: bool,
+}
 
 pub(super) struct Board {
-    pub map: Map,
+    map: Map,
     pub background: Option<MediaId>,
     pub raster: MediaId,
     pub order: Vec<usize>,
@@ -64,6 +75,67 @@ impl Board {
             background,
             raster,
             order,
+        })
+    }
+
+    pub fn snapshot(&self, data: &Data, p: &Progress) -> Snapshot {
+        let mut flags = BTreeMap::new();
+        let terrain = std::array::from_fn(|i| {
+            let pt = self.map.points[i];
+            let flag = pt.triggers.map_or(0, |t| t.movement_flag);
+            Terrain {
+                used: pt.used,
+                permitted: *flags.entry(flag).or_insert_with(|| flow::enabled(p, flag)),
+                height: pt.height,
+                goal: pt.goal,
+                movement_event: pt.triggers.is_some_and(|t| t.movement_event != 0),
+                ally: pt.ally,
+                enemy: pt.enemy,
+            }
+        });
+        let mut snapshot = Snapshot::new(terrain, battle::position(p).and_then(Tile::new));
+        for actor in p.title_state["actors"]
+            .as_object()
+            .into_iter()
+            .flat_map(|v| v.values())
+        {
+            if actor["hp"].as_i64().is_none_or(|hp| hp <= 0) {
+                continue;
+            }
+            let Some(tile) = actor["tile"]
+                .as_u64()
+                .and_then(|v| usize::try_from(v).ok())
+                .and_then(Tile::new)
+            else {
+                continue;
+            };
+            let kind = actor["unit"]
+                .as_i64()
+                .and_then(|id| data.by_id("unit.obj", i32::try_from(id).ok()?))
+                .map_or(0, |row| int(row, 6));
+            snapshot.add_actor(tile, kind);
+        }
+        snapshot
+    }
+
+    pub fn move_events(&self, i: usize) -> (i32, i32) {
+        let pt = self.map.points[i];
+        (pt.goal, pt.triggers.map_or(0, |t| t.movement_event))
+    }
+
+    pub fn screen_position(&self, i: usize) -> Option<[i32; 2]> {
+        Some(project(i, self.map.points.get(i)?.height))
+    }
+
+    pub fn render_tile(&self, i: usize, p: &Progress) -> Option<RenderTile> {
+        let pt = self.map.points.get(i)?;
+        (pt.used || pt.prop > 0).then(|| RenderTile {
+            height: pt.height,
+            prop: pt.prop,
+            prop_height: pt.prop_height,
+            active: pt
+                .triggers
+                .is_some_and(|t| t.prop_flag > 0 && flow::enabled(p, t.prop_flag)),
         })
     }
 

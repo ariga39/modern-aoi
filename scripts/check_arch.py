@@ -10,7 +10,9 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = Path("aoi-gdext/src/registry.rs")
+DOMAIN = "aoi-maken-domain"
 TREES = {
+    DOMAIN: ["--edges", "normal", "--target", "all", "--all-features"],
     "aoi-runtime-crux": [],
     "aoi-core": [],
     "aoi-cli": ["--no-default-features"],
@@ -39,6 +41,8 @@ REGISTRATION = re.compile(
 def check_tree(package, output):
     if not output.startswith(package + " v"):
         raise ValueError(f"{package}: missing or unexpected cargo tree root")
+    if package == DOMAIN and len(output.splitlines()) != 1:
+        raise ValueError(f"{package}: normal dependencies are forbidden\n{output}")
     for line in output.splitlines():
         if "aoi-title-" in line:
             raise ValueError(f"{package}: title dependency in {line.strip()}")
@@ -129,6 +133,10 @@ def self_test():
         reject(check_tree, package, "")
         reject(check_tree, package, root + "├── helper v1.0.0\n│   └── aoi-title-sample v0.1.0")
         reject(check_tree, package, root + "└── aoi-title-sample v0.1.0")
+
+    root = f"{DOMAIN} v0.1.0\n"
+    reject(check_tree, DOMAIN, root + "└── aoi-assets v0.1.0")
+    reject(check_tree, DOMAIN, root + "├── helper v1.0.0\n│   └── aoi-core v0.1.0")
 
     valid = '[package]\nname = "aoi-title-sample"\npublish = false\nlicense.workspace = true'
     check_manifest(valid)

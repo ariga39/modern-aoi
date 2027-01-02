@@ -340,7 +340,7 @@ impl Data {
                 };
                 let mut score = 0i32;
                 for (value, &(_, pos, target, status)) in values.iter_mut().zip(&targets) {
-                    if area.contains(pos) {
+                    if Tile::new(pos).is_some_and(|tile| area.contains(tile)) {
                         if value.is_none() {
                             *value =
                                 Some(self.target_score(p, u, actor, s, level, (target, status))?);
@@ -634,8 +634,8 @@ pub(super) fn choose_move(
     p: &mut Progress,
     steps: &[Option<Step>; COUNT],
     scores: &targeting::RangeScores,
-    source: usize,
-    target: usize,
+    source: Tile,
+    target: Tile,
 ) -> Option<(usize, Step)> {
     // The deck includes all reachable destinations before scoring.
     let mut tiles: Vec<_> = steps
@@ -644,22 +644,7 @@ pub(super) fn choose_move(
         .filter_map(|(i, step)| step.map(|_| i as u32))
         .collect();
     p.vm.rng.aoi_card_shuffle(&mut tiles, 2);
-    let current = scores.at(source, target);
-    tiles
-        .into_iter()
-        .map(|i| i as usize)
-        .filter(|&i| {
-            scores.at(i, target) > current
-                || (current == 0 && distance(i, target) < distance(source, target))
-        })
-        .min_by_key(|&i| {
-            (
-                std::cmp::Reverse(scores.at(i, target)),
-                distance(i, target),
-                steps[i].unwrap().cost,
-            )
-        })
-        .map(|i| (i, steps[i].unwrap()))
+    scores.choose_move(steps, &tiles, source, target)
 }
 
 #[cfg(test)]
@@ -680,7 +665,14 @@ mod tests {
             let mut deck = [97, 111, 113, 127];
             expected.aoi_card_shuffle(&mut deck, 2);
             let first = deck.into_iter().find(|i| matches!(i, 97 | 111)).unwrap();
-            let (tile, _) = choose_move(&mut p, &steps, &scores, 112, 96).unwrap();
+            let (tile, _) = choose_move(
+                &mut p,
+                &steps,
+                &scores,
+                Tile::new(112).unwrap(),
+                Tile::new(96).unwrap(),
+            )
+            .unwrap();
             assert_eq!(tile, first as usize);
             seen.insert(tile);
         }

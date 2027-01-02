@@ -118,18 +118,7 @@ pub(super) fn attribute(tag: &str) -> Option<usize> {
     ATTRIBUTES.iter().position(|&attr| attr == base)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Shape {
-    Single,
-    Diamond,
-    Square,
-    Cross,
-    Diagonal,
-    Eight,
-    Fan,
-    Five,
-    Line(i32),
-}
+pub(super) use aoi_maken_domain::Shape;
 
 pub(super) fn shape(s: &[Cell]) -> Option<Shape> {
     use Shape::*;

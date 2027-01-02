@@ -46,9 +46,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: python3 scripts/check_crux_boundaries.py
-      - run: cargo clippy --locked -p aoi-core -p aoi-runtime-crux -p aoi-title-kaitou -p aoi-title-maken -p aoi-cli -p aoi-gdext --all-targets -- -D warnings
+      - run: python3 scripts/check_maken_boundaries.py
+      - run: cargo clippy --locked -p aoi-core -p aoi-runtime-crux -p aoi-maken-domain -p aoi-title-kaitou -p aoi-title-maken -p aoi-cli -p aoi-gdext --all-targets -- -D warnings
       - run: cargo clippy --locked -p aoi-gdext --no-default-features --all-targets -- -D warnings
-      - run: cargo test --locked -p aoi-core -p aoi-runtime-crux -p aoi-title-kaitou -p aoi-title-maken -p aoi-cli
+      - run: cargo test --locked -p aoi-core -p aoi-runtime-crux -p aoi-maken-domain -p aoi-title-kaitou -p aoi-title-maken -p aoi-cli
       - run: cargo test --locked -p aoi-assets
 
   windows-checks:

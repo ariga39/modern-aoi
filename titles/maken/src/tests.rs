@@ -1157,6 +1157,7 @@ enum Encounter {
     Parry,
     Jump,
     LineJump,
+    WideJump,
     Support,
     Medic,
     Passive,
@@ -1816,6 +1817,11 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
                     66,
                     if matches!(
                         encounter,
+                        Encounter::Jump | Encounter::LineJump | Encounter::WideJump
+                    ) {
+                        "Swing"
+                    } else if matches!(
+                        encounter,
                         Encounter::Tactics
                             | Encounter::Reinforcement
                             | Encounter::Allies
@@ -1839,6 +1845,7 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
                         Encounter::Push
                             | Encounter::Jump
                             | Encounter::LineJump
+                            | Encounter::WideJump
                             | Encounter::Shove
                             | Encounter::Rise
                             | Encounter::Drop
@@ -2031,12 +2038,22 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
         sweep[5] = (38, "1");
         sweep[7] = (40, "4");
     }
-    if matches!(encounter, Encounter::Jump | Encounter::LineJump) {
+    if matches!(
+        encounter,
+        Encounter::Jump | Encounter::LineJump | Encounter::WideJump
+    ) {
         sweep[4] = (37, "飛び込み攻撃");
         sweep[10] = (59, "4");
         sweep[12] = (61, "4");
-        if encounter == Encounter::LineJump {
-            sweep[13] = (69, "直線");
+        if encounter != Encounter::Jump {
+            sweep[13] = (
+                69,
+                if encounter == Encounter::WideJump {
+                    "直３"
+                } else {
+                    "直線"
+                },
+            );
             sweep.extend([(72, "2"), (74, "2")]);
         }
     }
@@ -2912,6 +2929,126 @@ fn combat_parry_after_cold_windup() -> Result<()> {
         p.title_state["battle"]["last"]["skill_5"],
         flow::number(&p, 220)
     );
+    Ok(())
+}
+
+#[test]
+fn combat_same_board_refreshes_flags_and_actors_between_queries() -> Result<()> {
+    use aoi_maken_domain::{Shape, Skill, Tile};
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Jump)?;
+    let mut p = checkpoint(&mut game, dir.path())?;
+    drop(game);
+    let mut data = campaign_fixture(root.path())?;
+    let mount = (CONFIG.mount)(root.path())?;
+    data.media = media::Catalog::load(&mount)?;
+    data.maps = battle_map::load(&mount, &data.media)?;
+    let (_, board) = data.board(&p).unwrap();
+    let landing = |p: &Progress| {
+        let skill = Skill {
+            shape: Shape::Single,
+            cast: 1..=4,
+            radius: 0..=0,
+            heights: 0..=0,
+            area_height: false,
+        };
+        board
+            .snapshot(&data, p)
+            .area(Tile::new(112).unwrap(), Tile::new(110).unwrap(), skill)
+            .unwrap()
+            .landing()
+    };
+    p.title_state["actors"]["1"]["tile"] = json!(110);
+    assert_eq!(landing(&p), 112);
+    p.vm.vars.set((4, 99), 1);
+    assert_eq!(landing(&p), 111);
+    p.title_state["actors"]["1"]["tile"] = json!(111);
+    assert_eq!(landing(&p), 110);
+    p.title_state["actors"]["2"] = json!({"tile":110,"hp":1,"unit":8,"summon_level":0});
+    assert_eq!(landing(&p), 112);
+    p.title_state["actors"]["2"]["hp"] = json!(0);
+    assert_eq!(landing(&p), 110);
+    Ok(())
+}
+
+#[test]
+fn combat_jump_both_sides_follow_current_occupancy() -> Result<()> {
+    for encounter in [Encounter::Jump, Encounter::LineJump, Encounter::WideJump] {
+        let root = tempfile::tempdir()?;
+        let dir = tempfile::tempdir()?;
+        let mut game = start_encounter(root.path(), dir.path(), encounter)?;
+        let mut p = checkpoint(&mut game, dir.path())?;
+        drop(game);
+        let (target, end, short) = if encounter == Encounter::Jump {
+            (115, 114, 113)
+        } else {
+            (128, 158, 143)
+        };
+        p.title_state["actors"]["2"] = json!({"unit":8,"tile":end,"hp":12,"busy":1000,"facing":0});
+        for (turn, expected) in [(0, short), (1, end), (2, short), (3, end), (4, short)] {
+            match turn {
+                1 => p.title_state["actors"]["2"]["tile"] = json!(150),
+                2 => p.title_state["actors"]["2"]["tile"] = json!(end),
+                3 => p.title_state["actors"]["2"]["hp"] = json!(0),
+                4 => {
+                    p.title_state["actors"]["3"] =
+                        json!({"unit":8,"tile":end,"hp":10,"busy":1000,"facing":0,"summon_level":0})
+                }
+                _ => (),
+            }
+            for enemy in [false, true] {
+                let mut state = p.clone();
+                let (player, actor) = if enemy { (target, 112) } else { (112, target) };
+                state.vm.vars.set((2, 211), player % 15);
+                state.vm.vars.set((2, 212), player / 15);
+                let scout = &mut state.title_state["actors"]["1"];
+                scout["tile"] = json!(actor);
+                scout["busy"] = json!(if enemy { 0 } else { 1000 });
+                if enemy {
+                    scout["pending"] = json!(66);
+                    scout["alert"] = json!(true);
+                }
+                let mut game = resume_encounter(root.path(), dir.path(), encounter, &state)?;
+                let board = if enemy {
+                    send(&mut game, "board:wait", 0, "Dungeon")
+                } else {
+                    select(&mut game, target as usize);
+                    send(&mut game, "board:skill", 0, "Dungeon")
+                };
+                let board = &board.values["board"];
+                let landed = if enemy {
+                    &board["actors"]["1"]["tile"]
+                } else {
+                    &board["player"]
+                };
+                assert_eq!(
+                    landed, expected,
+                    "enemy={enemy} turn={turn} target={target}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_jump_skips_intermediate_gate_but_rejects_gate_and_goal_landings() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Jump)?;
+    let mut p = checkpoint(&mut game, dir.path())?;
+    drop(game);
+    // Tile 111 is closed by flag 99. Tile 98 is a room exit.
+    for (source, target, expected) in [(112, 109, 110), (112, 110, 112), (96, 99, 97)] {
+        p.vm.vars.set((2, 211), source % 15);
+        p.vm.vars.set((2, 212), source / 15);
+        p.title_state["actors"]["1"]["tile"] = json!(target);
+        let mut game = resume_encounter(root.path(), dir.path(), Encounter::Jump, &p)?;
+        select(&mut game, target);
+        let v = send(&mut game, "board:skill", 0, "Dungeon");
+        assert_eq!(v.values["board"]["player"], expected);
+    }
     Ok(())
 }
 

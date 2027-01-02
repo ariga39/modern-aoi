@@ -4,10 +4,10 @@ use super::{
     flow::{enabled, number},
     *,
 };
-use aoi_assets::battle_map::{COUNT, Point, SIDE};
 use aoi_assets::obj::Cell;
 use aoi_core::adapter::serde::{Deserialize, Serialize};
 use aoi_core::blueprint::MediaId;
+use aoi_maken_domain::{COUNT, SIDE, Step, Tile, distance, facing};
 use campaign::Slot;
 mod passives;
 mod reactions;
@@ -25,148 +25,37 @@ fn unit_health(p: &Progress, row: &[Cell]) -> i32 {
     (i64::from(hp) * scale / 100).clamp(1, 999999) as i32
 }
 
-fn position(p: &Progress) -> Option<usize> {
+pub(super) fn position(p: &Progress) -> Option<usize> {
     match (flow::number(p, 211), flow::number(p, 212)) {
         (x @ 0..=14, y @ 0..=14) => Some((y * 15 + x) as usize),
         _ => None,
     }
 }
 
-#[derive(Clone, Copy)]
-struct Step {
-    cost: i32,
-    facing: i32,
-}
-
 fn step_down(unit: &[Cell]) -> i32 {
-    if int(unit, 8).max(int(unit, 9)) >= 2 {
-        1
-    } else {
-        2
-    }
-}
-
-fn reachable(
-    data: &Data,
-    board: &Board,
-    p: &Progress,
-    start: usize,
-    speed: i32,
-    descent: i32,
-) -> [Option<Step>; COUNT] {
-    let mut steps = [None; COUNT];
-    let mut occupied = [false; COUNT];
-    for actor in p.title_state["actors"]
-        .as_object()
-        .into_iter()
-        .flat_map(|v| v.values())
-    {
-        if actor["hp"] == 0
-            || actor["unit"]
-                .as_i64()
-                .and_then(|id| data.by_id("unit.obj", id as i32))
-                .is_some_and(|r| matches!(int(r, 6), 4 | 5))
-        {
-            continue;
-        }
-        if let Some(tile) = actor["tile"].as_u64().filter(|&i| i < COUNT as u64) {
-            occupied[tile as usize] = true;
-        }
-    }
-    if let Some(player) = position(p) {
-        occupied[player] = true;
-    }
-    let mut queue = VecDeque::from([(start, 0)]);
-    while let Some((i, cost)) = queue.pop_front() {
-        if cost >= speed {
-            continue;
-        }
-        let (x, y) = (i % SIDE, i / SIDE);
-        for (direction, valid, next) in [
-            (0, y > 0, i.wrapping_sub(SIDE)),
-            (2, y + 1 < SIDE, i + SIDE),
-            (1, x + 1 < SIDE, i + 1),
-            (3, x > 0, i.wrapping_sub(1)),
-        ] {
-            if !valid || next == start || occupied[next] || steps[next].is_some() {
-                continue;
-            }
-            let pt = &board.map.points[next];
-            if !passable(p, pt)
-                || !(-descent..=1).contains(&targeting::height_delta(board, i, next))
-            {
-                continue;
-            }
-            steps[next] = Some(Step {
-                cost: cost + 1,
-                facing: direction,
-            });
-            if pt.goal == 0 && pt.triggers.is_none_or(|t| t.movement_event == 0) {
-                queue.push_back((next, cost + 1));
-            }
-        }
-    }
-    steps
-}
-
-fn displace(
-    board: &Board,
-    p: &Progress,
-    source: usize,
-    mut tile: usize,
-    steps: i32,
-    unit: &[Cell],
-) -> usize {
-    let dx = (tile % SIDE) as i32 - (source % SIDE) as i32;
-    let dy = (tile / SIDE) as i32 - (source / SIDE) as i32;
-    if board.map.points[source].height < board.map.points[tile].height {
-        return tile;
-    }
-    let delta = if dx.abs() > dy.abs() {
-        dx.signum()
-    } else {
-        dy.signum() * SIDE as i32
-    };
-    for _ in 0..steps {
-        let next = (tile as i32 + delta) as usize;
-        if next >= COUNT
-            || distance(tile, next) != 1
-            || !passable(p, &board.map.points[next])
-            || !(-step_down(unit)..=0).contains(&targeting::height_delta(board, tile, next))
-            || position(p) == Some(next)
-            || p.title_state["actors"]
-                .as_object()
-                .is_some_and(|a| a.values().any(|v| v["hp"] != 0 && v["tile"] == next))
-            || board.map.points[next].goal != 0
-        {
-            break;
-        }
-        tile = next;
-    }
-    tile
-}
-
-fn passable(p: &Progress, point: &Point) -> bool {
-    point.used && flow::enabled(p, point.triggers.map_or(0, |t| t.movement_flag))
-}
-
-fn entrance(board: &Board, p: &Progress) -> Option<usize> {
-    let direction = flow::number(p, 205);
-    let marker = if direction >= 4 {
-        1
-    } else {
-        direction.checked_add(1)?
-    };
-    board
-        .map
-        .points
-        .iter()
-        .position(|pt| pt.ally == marker && passable(p, pt))
+    aoi_maken_domain::step_down(int(unit, 8), int(unit, 9))
 }
 
 impl Data {
+    fn push(
+        &self,
+        board: &Board,
+        p: &Progress,
+        source: usize,
+        tile: usize,
+        steps: i32,
+        unit: &[Cell],
+    ) -> Result<aoi_maken_domain::Displacement> {
+        Ok(board.snapshot(self, p).displace(
+            Tile::new(source).ok_or("invalid source")?,
+            Tile::new(tile).ok_or("invalid target")?,
+            steps,
+            step_down(unit),
+        ))
+    }
+
     fn movement(&self, board: &Board, p: &Progress) -> [Option<Step>; COUNT] {
-        let Some(start) = position(p) else {
+        let Some(start) = position(p).and_then(Tile::new) else {
             return [None; COUNT];
         };
         let Some(unit) = self.by_id("unit.obj", 1) else {
@@ -176,7 +65,9 @@ impl Data {
             return [None; COUNT];
         };
         let speed = int(unit, 29).saturating_add(campaign::sample(speed, flow::number(p, 115)));
-        reachable(self, board, p, start, speed, step_down(unit))
+        board
+            .snapshot(self, p)
+            .reachable(start, speed, step_down(unit))
     }
 
     pub(super) fn select_tile(&self, p: &mut Progress, pos: [i32; 2]) -> Result<bool> {
@@ -196,7 +87,7 @@ impl Data {
             && self.movement(board, p)[i].is_some()
         {
             p.transient = json!(null);
-            let pt = board.map.points[i];
+            let (goal, event) = board.move_events(i);
             if self.by_id("numdata.obj", 260).is_some() {
                 let delay = self
                     .stat(p, 260, 115)?
@@ -219,7 +110,7 @@ impl Data {
             if self.poison_leader(p)? {
                 return self.resume_room(p);
             }
-            return self.finish_move(p, pt.goal, pt.triggers.map_or(0, |t| t.movement_event));
+            return self.finish_move(p, goal, event);
         } else {
             p.transient["tile"] = json!(hit);
             p.transient["skill_index"] = json!(0);
@@ -271,15 +162,11 @@ impl Data {
 
     pub(super) fn enter_board(&self, p: &mut Progress) -> Result<()> {
         let (_, board) = self.board(p).ok_or("missing dungeon battle map")?;
-        let marker = entrance(board, p);
+        let snapshot = board.snapshot(self, p);
+        let marker = snapshot.entrance(number(p, 205));
         let layout = number(p, 201).to_string();
         let cell = format!("{},{}", number(p, 203), number(p, 204));
-        let mut walls = 15;
-        for pt in &board.map.points {
-            if pt.used && (1..=4).contains(&pt.goal) {
-                walls &= !(1 << (pt.goal - 1));
-            }
-        }
+        let walls = snapshot.walls();
         p.title_state["explored"][layout][&cell] = json!(walls);
         p.title_state["visited_rooms"][cell] = json!(true);
         for (key, default) in [
@@ -309,18 +196,15 @@ impl Data {
         Ok(())
     }
 
-    fn prop_layers(&self, p: &Progress, point: &Point, suffix: &str) -> Vec<MediaId> {
+    fn prop_layers(&self, point: &battle_map::RenderTile, suffix: &str) -> Vec<MediaId> {
         let mut layers = Vec::new();
         if point.prop <= 0 {
             return layers;
         }
-        let active = point
-            .triggers
-            .is_some_and(|t| t.prop_flag > 0 && flow::enabled(p, t.prop_flag));
         let stem = format!("b_obj{:03}", point.prop);
         {
             let sprite = |variant: &str| self.media.sprite(&format!("{stem}{variant}{suffix}"));
-            let (back, front) = if active { ("d", "c") } else { ("b", "a") };
+            let (back, front) = if point.active { ("d", "c") } else { ("b", "a") };
             layers.extend(sprite(back));
             layers.extend(sprite(front).or_else(|| {
                 if suffix.is_empty() {
@@ -372,11 +256,11 @@ impl Data {
         for (slot, data) in p.title_state["actors"].as_object().into_iter().flatten() {
             let actor: Actor = serde_json::from_value(data.clone()).ok()?;
             let i = actor.tile;
-            let pt = board.map.points.get(i)?;
+            let pos = board.screen_position(i)?;
             let depth = ((i % SIDE + i / SIDE) * SIDE + i % SIDE) * 10;
             if let Some(image) = self.actor_sprite(&actor, 'a') {
                 let mut unit_sprite = sprite(
-                    project(i, pt.height),
+                    pos,
                     &[image],
                     actor
                         .pose
@@ -405,13 +289,10 @@ impl Data {
             .order
             .iter()
             .filter_map(|&i| {
-                let pt = &board.map.points[i];
-                if !pt.used && pt.prop <= 0 {
-                    return None;
-                }
+                let pt=board.render_tile(i,p)?;
                 let depth = ((i % SIDE + i / SIDE) * SIDE + i % SIDE) * 10;
                 for (suffix, delta) in [("", 1001), ("a", 6)] {
-                    let layers = self.prop_layers(p, pt, suffix);
+                    let layers = self.prop_layers(&pt,suffix);
                     if !layers.is_empty() {
                         sprites.push((depth + delta, json!({"pos":project(i,pt.prop_height),"layers":layers,"animated":false})));
                     }
@@ -680,6 +561,7 @@ impl Data {
         let mut campaign = CampaignState::read(&p.title_state)?;
         let mut slots: Vec<_> = campaign.units.iter().map(|(&k, &v)| (k, v)).collect();
         slots.sort_by_key(|(slot, _)| !p.title_state["deferred_units"][slot.to_string()].is_null());
+        let mut snapshot = board.snapshot(self, p);
         for (slot, unit) in slots {
             let key = slot.to_string();
             let pos = &p.title_state["unit_positions"][&key];
@@ -706,16 +588,7 @@ impl Data {
             if inactive {
                 continue;
             }
-            let mut tiles: Vec<_> = board
-                .map
-                .points
-                .iter()
-                .enumerate()
-                .filter(|(_, pt)| {
-                    passable(p, pt) && pt.enemy > 0 && (marker <= 0 || pt.enemy == marker)
-                })
-                .map(|(i, _)| i as u32)
-                .collect();
+            let mut tiles = snapshot.spawns(marker);
             p.vm.rng.aoi_card_shuffle(&mut tiles, 2);
             let hp = unit_health(p, row);
             let deferred = &p.title_state["deferred_units"][&key];
@@ -733,8 +606,8 @@ impl Data {
                 if placed >= count {
                     break;
                 }
-                if Some(tile) == position(p) || actors.values().any(|a| a.hp > 0 && a.tile == tile)
-                {
+                let spawn = Tile::new(tile).ok_or("invalid spawn")?;
+                if !snapshot.spawn_available(spawn) {
                     continue;
                 }
                 let slot = if expand {
@@ -750,6 +623,7 @@ impl Data {
                 } else {
                     slot
                 };
+                snapshot.add_actor(spawn, int(row, 6));
                 placed += 1;
                 actors.insert(
                     slot,
@@ -1045,20 +919,6 @@ impl Data {
         p.title_state["battle"]["reward"] =
             json!(format!("EXP +{exp}   Funds +{funds}   Materials +{count}"));
         Ok(true)
-    }
-}
-
-fn distance(a: usize, b: usize) -> usize {
-    (a % SIDE).abs_diff(b % SIDE) + (a / SIDE).abs_diff(b / SIDE)
-}
-
-fn facing(from: usize, to: usize) -> i32 {
-    if (from / SIDE).abs_diff(to / SIDE) >= (from % SIDE).abs_diff(to % SIDE) {
-        if from < to { 2 } else { 0 }
-    } else if from % SIDE < to % SIDE {
-        1
-    } else {
-        3
     }
 }
 
@@ -1527,7 +1387,7 @@ impl Data {
             let strike = effects.attack(self, strike);
             p.title_state["battle"]["effects"] = json!(effects);
             if tables::jump(s) {
-                let dest = area.landing(p, player);
+                let dest = area.landing();
                 p.vm.vars.set((2, 211), (dest % SIDE) as i32);
                 p.vm.vars.set((2, 212), (dest / SIDE) as i32);
             }
@@ -1537,7 +1397,7 @@ impl Data {
                 if actor.hp > 0
                     && actor.summon_level.is_none()
                     && matches!(int(unit, 6), 1 | 3)
-                    && area.contains(actor.tile)
+                    && Tile::new(actor.tile).is_some_and(|tile| area.contains(tile))
                 {
                     let amount = self.damage(p, strike, unit, Some(actor), s)?;
                     let effect = self.inflict(p, s, cmd.level, unit, Some(actor), amount)?;
@@ -1601,18 +1461,9 @@ impl Data {
             if push > 0 {
                 let (_, board) = self.board(p).ok_or("missing board")?;
                 let source = position(p).ok_or("missing leader")?;
-                let start = actor.tile;
-                actor.tile = displace(board, p, source, start, push, unit);
-                if distance(start, actor.tile) < push as usize
-                    && board.map.points[source].height >= board.map.points[start].height
-                {
-                    let delta =
-                        [-(SIDE as i32), 1, SIDE as i32, -1][facing(source, start) as usize];
-                    let next = (actor.tile as i32 + delta) as usize;
-                    if next < COUNT && distance(actor.tile, next) == 1 {
-                        collision = Some(next);
-                    }
-                }
+                let result = self.push(board, p, source, actor.tile, push, unit)?;
+                actor.tile = result.tile;
+                collision = result.collision;
                 p.title_state["actors"][slot.to_string()]["tile"] = json!(actor.tile);
             }
             actor.alert = true;
@@ -1733,9 +1584,14 @@ impl Data {
                 match int(unit, 6) {
                     5 => self.contact(p, actor, &stats, &mut actors)?,
                     3 => actor.charge(actor.effects.speed(self, int(unit, 28))),
-                    _ => {
-                        self.actor_tick(p, None, &stats, actor, &mut actors, &mut BTreeMap::new())?
-                    }
+                    _ => self.actor_tick(
+                        p,
+                        None,
+                        &stats,
+                        (slot, actor),
+                        &mut actors,
+                        &mut BTreeMap::new(),
+                    )?,
                 }
                 if actor.hp == 0 {
                     p.title_state["actors"][slot.to_string()]["hp"] = json!(0);
@@ -1753,7 +1609,14 @@ impl Data {
                 let previous = actor.tile;
                 let player = position(p).ok_or("missing leader position")?;
                 if actor.hp > 0 {
-                    self.actor_tick(p, Some(player), unit, &mut actor, &mut allies, &mut actors)?;
+                    self.actor_tick(
+                        p,
+                        Some(player),
+                        unit,
+                        (slot, &mut actor),
+                        &mut allies,
+                        &mut actors,
+                    )?;
                 }
                 if actor.tile != previous {
                     p.title_state["actors"][slot.to_string()]["tile"] = json!(actor.tile);
@@ -1803,7 +1666,7 @@ impl Data {
         p: &mut Progress,
         player: Option<usize>,
         u: &[Cell],
-        actor: &mut Actor,
+        (acting_slot, actor): (u16, &mut Actor),
         allies: &mut BTreeMap<u16, Actor>,
         team: &mut BTreeMap<u16, Actor>,
     ) -> Result<()> {
@@ -1813,6 +1676,7 @@ impl Data {
         if rate <= 0 {
             return Ok(());
         }
+        let source = Tile::new(actor.tile).ok_or("invalid actor tile")?;
         let Some(nearest) = player
             .into_iter()
             .chain(
@@ -1827,22 +1691,12 @@ impl Data {
                     })
                     .map(|a| a.tile),
             )
-            .min_by_key(|&i| distance(actor.tile, i))
+            .filter_map(Tile::new)
+            .min_by_key(|&i| distance(source, i))
         else {
             return Ok(());
         };
-        let gap = distance(actor.tile, nearest);
-        if !actor.alert && gap <= int(u, 11).max(0) as usize {
-            let (x, y) = (actor.tile % SIDE, actor.tile / SIDE);
-            actor.alert = int(u, 11) >= 10
-                || match actor.facing {
-                    0 => nearest / SIDE <= y,
-                    1 => nearest % SIDE >= x,
-                    2 => nearest / SIDE >= y,
-                    3 => nearest % SIDE <= x,
-                    _ => false,
-                };
-        }
+        actor.alert |= aoi_maken_domain::alerts(source, nearest, actor.facing, int(u, 11));
         actor.charge(rate);
         if actor.busy > 0 || !actor.alert {
             return Ok(());
@@ -1914,16 +1768,16 @@ impl Data {
                 target.and_then(|tile| self.area(p, s, level, actor.tile, tile))
             {
                 if tables::jump(s) {
-                    actor.tile = area.landing(p, actor.tile);
+                    actor.tile = area.landing();
+                    p.title_state["actors"][acting_slot.to_string()]["tile"] = json!(actor.tile);
                 }
                 let leader = self.leader_stats(p)?;
                 let leader = leader.unit.as_slice();
                 let attack = self.strike(p, u, None, s, level)?;
                 let strike = actor.effects.attack(self, attack);
-                for (&slot, ally) in allies
-                    .iter_mut()
-                    .filter(|(_, a)| a.hp > 0 && area.contains(a.tile))
-                {
+                for (&slot, ally) in allies.iter_mut().filter(|(_, a)| {
+                    a.hp > 0 && Tile::new(a.tile).is_some_and(|tile| area.contains(tile))
+                }) {
                     let unit = self.by_id("unit.obj", ally.unit).ok_or("missing ally")?;
                     if player.is_none() && int(unit, 6) != 1 {
                         continue;
@@ -1938,7 +1792,7 @@ impl Data {
                     let amount = amount.saturating_add(self.elemental_damage(p, unit, &effect));
                     let push = ally.effects.receive(effect);
                     if push > 0 {
-                        ally.tile = displace(board, p, actor.tile, ally.tile, push, unit);
+                        ally.tile = self.push(board, p, actor.tile, ally.tile, push, unit)?.tile;
                         p.title_state["actors"][slot.to_string()]["tile"] = json!(ally.tile);
                     }
                     ally.hp = ally.hp.saturating_sub(amount).max(0);
@@ -1952,7 +1806,9 @@ impl Data {
                         }
                     }
                 }
-                if let Some(player) = player.filter(|&tile| area.contains(tile)) {
+                if let Some(player) =
+                    player.filter(|&tile| Tile::new(tile).is_some_and(|tile| area.contains(tile)))
+                {
                     let amount = self.damage(p, strike, leader, None, s)?;
                     if amount > 0 {
                         animate(p, Phase::Hit, 'c');
@@ -1963,7 +1819,7 @@ impl Data {
                     let mut effects = Effects::leader(p)?;
                     let push = effects.receive(effect);
                     if push > 0 {
-                        let dest = displace(board, p, actor.tile, player, push, leader);
+                        let dest = self.push(board, p, actor.tile, player, push, leader)?.tile;
                         p.vm.vars.set((2, 211), (dest % SIDE) as i32);
                         p.vm.vars.set((2, 212), (dest / SIDE) as i32);
                     }
@@ -1987,17 +1843,22 @@ impl Data {
             actor.pending = Some(col);
             actor.busy = windup;
             actor.facing = facing(
-                actor.tile,
-                allies
-                    .get(&aim)
-                    .or_else(|| team.get(&aim))
-                    .map_or(player.unwrap_or(actor.tile), |a| a.tile),
+                source,
+                Tile::new(
+                    allies
+                        .get(&aim)
+                        .or_else(|| team.get(&aim))
+                        .map_or(player.unwrap_or(actor.tile), |a| a.tile),
+                )
+                .ok_or("invalid aim")?,
             );
             combat_log(p, format!("{side} preparing attack"));
         } else if actor.energy >= int(u, 27) && actor.cooldowns.get(&0).is_none_or(|&cd| cd == 0) {
-            let steps = reachable(self, board, p, actor.tile, int(u, 29), step_down(u));
+            let steps = board
+                .snapshot(self, p)
+                .reachable(source, int(u, 29), step_down(u));
             let scores = self.movement_scores(p, u, actor)?;
-            if let Some((i, step)) = tactics::choose_move(p, &steps, &scores, actor.tile, nearest) {
+            if let Some((i, step)) = tactics::choose_move(p, &steps, &scores, source, nearest) {
                 actor.facing = step.facing;
                 actor.animate(Phase::Move, 'b');
                 actor.hp -= actor.effects.poison(self, u, int(u, 24));
