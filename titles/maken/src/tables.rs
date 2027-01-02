@@ -130,6 +130,9 @@ pub(super) fn shape(s: &[Cell]) -> Option<Shape> {
 }
 
 pub(super) fn attack_hits(s: &[Cell]) -> Option<usize> {
+    if jump(s) || additive(s) {
+        return Some(1);
+    }
     let effect = name(s, 37);
     ATTACKS
         .iter()
@@ -149,6 +152,8 @@ pub(super) fn statuses(s: &[Cell]) -> &'static [usize] {
         ("雷傷", &[6]),
         ("ノックバック", &[7]),
         ("各種減少", &[1, 2, 3]),
+        (SHOVE, &[1, 7]),
+        (ADDITIVE[1], &[1, 2, 3]),
     ];
     TAGS.iter()
         .find(|(tag, _)| *tag == name(s, 37))
@@ -194,6 +199,29 @@ pub(super) const CAMPAIGN: &[(&str, &str)] = &[
     ("evntlist.obj", "SIISSSSIISSSIISSSIIIS"),
 ];
 
+const SHOVE: &str = "ノックバック攻撃減少";
+const ADDITIVE: [&str; 2] = ["加算攻撃", "加算各種減少"];
+pub(super) fn additive(s: &[Cell]) -> bool {
+    ADDITIVE.contains(&name(s, 37))
+}
+pub(super) fn status_column(s: &[Cell], index: usize) -> usize {
+    if name(s, 37) == SHOVE && index == 1 {
+        44
+    } else {
+        42
+    }
+}
+
+const JUMP: &str = "飛び込み攻撃";
+const PARRY: &str = "パリィ";
+
+pub(super) fn jump(s: &[Cell]) -> bool {
+    name(s, 37) == JUMP
+}
+pub(super) fn parry(s: &[Cell]) -> bool {
+    name(s, 37) == PARRY
+}
+
 const COUNTER: &str = "反撃";
 pub(super) fn is_counter(s: &[Cell]) -> bool {
     name(s, 37) == COUNTER
@@ -211,23 +239,34 @@ pub(super) fn counter_rate(
     weapon: Option<&[Cell]>,
     mask: i32,
 ) -> Option<i32> {
-    const TYPES: [&str; 2] = ["近接", "遠隔"];
-    if name(s, 37) != COUNTER {
+    if !is_counter(s) {
         return None;
     }
+    reaction_rate(
+        incoming,
+        mask,
+        weapon.map(|w| weapon_rate(s, w)).unwrap_or(Some(100)),
+    )
+}
+
+pub(super) fn reaction_rate(incoming: &[Cell], mask: i32, rate: Option<i32>) -> Option<i32> {
+    const TYPES: [&str; 2] = ["近接", "遠隔"];
     let bit = TYPES.iter().position(|&t| t == name(incoming, 5))?;
     if mask != 0 && mask & (1 << bit) == 0 {
         return None;
     }
-    if let Some(w) = weapon {
-        weapon_rate(s, w)
-    } else {
-        Some(100)
-    }
+    rate
 }
 
 pub(super) fn buff(s: &[Cell]) -> Option<usize> {
-    const BUFFS: [&str; 4] = ["攻撃増加", "耐性増加", "速度増加", "次攻撃増加"];
+    const BUFFS: [&str; 6] = [
+        "攻撃増加",
+        "耐性増加",
+        "速度増加",
+        "次攻撃増加",
+        "闇の解放",
+        "闇の結界",
+    ];
     const OWN: &str = "自";
     if name(s, 56) != OWN {
         return None;
@@ -236,4 +275,20 @@ pub(super) fn buff(s: &[Cell]) -> Option<usize> {
         .iter()
         .position(|&tag| tag == name(s, 37))
         .map(|i| 11 + i)
+}
+
+pub(super) fn item_buff(s: &[Cell]) -> Option<usize> {
+    const ITEMS: [&str; 2] = ["攻撃増加道具", "テンポアップ"];
+    if name(s, 5) != SELF {
+        return None;
+    }
+    ITEMS
+        .iter()
+        .position(|&tag| tag == name(s, 37))
+        .map(|i| i + 18)
+}
+
+pub(super) fn area_height(s: &[Cell]) -> bool {
+    const FLAGS: [char; 2] = ['高', '全'];
+    name(s, 70).contains(FLAGS)
 }
