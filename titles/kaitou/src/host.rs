@@ -166,7 +166,10 @@ fn execute_typed(
             stop = Some(Boundary::Custom("WeekEffect".into()));
         }
         0x83 => {
-            // Adds carryover bonus to total and carryover points
+            for index in [20, 70] {
+                let value = vars.get((2, index)).saturating_add(c.ng_plus_carryover);
+                vars.set((2, index), value);
+            }
             c.total_points = c.total_points.saturating_add(c.ng_plus_carryover);
             c.carryover_points = c.carryover_points.saturating_add(c.ng_plus_carryover);
         }
@@ -175,7 +178,10 @@ fn execute_typed(
             match h.byte {
                 0x96 => output = Some(c.ranking_rank_of(id)),
                 0x97 if id <= 0 => output = Some(c.season_points),
-                0x98 if id <= 0 => c.season_points = vars.number(&args[1])?.max(0),
+                0x98 if id <= 0 => {
+                    c.season_points = vars.number(&args[1])?.max(0);
+                    vars.set((2, 45), c.season_points);
+                }
                 _ => {
                     let idx = c
                         .rivals
@@ -285,6 +291,7 @@ fn execute_typed(
                 b.sabotage = 0;
             }
             b.rival_id = rid;
+            vars.set((2, 175), rid);
             c.raid_rival_id = rid;
             c.raid_rival_active = rid != 0;
         }

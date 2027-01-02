@@ -263,11 +263,27 @@ impl CampaignState {
     }
 
     pub fn advance_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
-        let unlock_23 = vars.get((0, 90)) != 0;
+        self.rank_week(t, vars, rng);
+        self.enter_next_week(t, vars, rng);
+    }
+    pub(crate) fn rank_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
+        let unlock_23 = vars.get((4, 90)) != 0;
         if t.weeks.get(self.week).is_some_and(|w| w.actionable) {
             self.update_ranking(t, rng);
+            self.publish_ranking(vars);
             run_rival_action_week(&mut self.buildings, self.week as i32, unlock_23, rng);
         }
+    }
+    fn publish_ranking(&self, vars: &mut Vars) {
+        vars.set((2, 198), self.player_rank);
+        vars.set((2, 199), self.week as i32);
+        for (i, &(id, points)) in self.sorted_ranking.iter().take(50).enumerate() {
+            vars.set((2, 200 + i as u16), id);
+            vars.set((2, 250 + i as u16), points);
+        }
+    }
+
+    pub(crate) fn enter_next_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
         self.raid_diff_mod = 0;
         self.raid_rival_active = false;
         self.raid_rival_id = 0;
@@ -277,16 +293,55 @@ impl CampaignState {
     }
 
     pub(crate) fn begin_week(&mut self, t: &Tables, vars: &mut Vars, rng: &mut Random) {
+        self.sync_counters(t, vars);
+        for index in 160..180 {
+            vars.set((2, index), 0);
+        }
+        let Some(w) = t.weeks.get(self.week) else {
+            return;
+        };
+        vars.set((4, 35), i32::from(w.actionable));
+        if let Some(commands) = t.calendar_commands.get(self.week) {
+            for (bank, writes) in commands.banks.iter().enumerate() {
+                if vars.get((4, 30 + bank as u16)) != 0 {
+                    for &(key, value) in writes {
+                        vars.set(key, value);
+                    }
+                }
+            }
+        }
+        let first = t.weeks[..self.week]
+            .iter()
+            .rposition(|prev| prev.season != w.season)
+            .map_or(0, |i| i + 1);
+        let last = t.weeks[first..]
+            .iter()
+            .take_while(|next| next.season == w.season)
+            .enumerate()
+            .filter(|(_, next)| next.actionable)
+            .map(|(i, _)| first + i)
+            .last()
+            .unwrap_or(first);
+        vars.set((2, 36), first as i32);
+        vars.set((2, 37), last as i32);
         if self.week > 0 || t.weeks.first().is_some_and(|w| w.season > 0) {
             self.build_week_init(t, vars);
         }
-        if let Some(w) = t.weeks.get(self.week)
-            && w.season != self.season
-            && w.season > 0
-        {
+        if self.week == first && w.season > 0 {
+            self.season_points = 0;
+            self.player_rank = 50;
+            vars.set((2, 45), 0);
+            vars.set((2, 46), 0);
             self.season = w.season;
             place_season_treasures(t, &mut self.trea_slots, self.season, rng);
             self.schedule_rivals(t, rng);
+            let initial = super::rules::standings(&self.rivals, self.season_points);
+            self.sorted_ranking = initial
+                .sorted_ids
+                .into_iter()
+                .zip(initial.sorted_pts)
+                .collect();
+            self.publish_ranking(vars);
             for b in &mut self.buildings {
                 b.rival_id = 0;
             }
@@ -305,11 +360,10 @@ impl CampaignState {
                 self.week as i32,
                 0,
                 0,
-                vars.get((0, 90)) != 0,
+                vars.get((4, 90)) != 0,
                 rng,
             );
         }
-        self.sync_counters(t, vars);
     }
 
     fn schedule_rivals(&mut self, t: &Tables, rng: &mut Random) {

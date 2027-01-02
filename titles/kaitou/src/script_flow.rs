@@ -36,7 +36,14 @@ pub(crate) fn finish_campaign(
     profile: &mut Profile,
 ) -> Result<()> {
     let c = &st.campaign;
-    let points = c.carryover_points.saturating_add(c.total_points / 10);
+    // Endings publish the earned bonus in CG020. Preserve the older fallback
+    // for campaigns without a scripted award.
+    let points =
+        p.vm.vars
+            .global
+            .get(&((0x42 << 16) | 20))
+            .copied()
+            .unwrap_or_else(|| c.carryover_points.saturating_add(c.total_points / 10));
     let mut global: TitleGlobal = extension(&profile.global.title_global)?;
     for (src, dst) in [
         (&c.global_loot_counts, &mut global.loot_counts),
@@ -85,18 +92,19 @@ fn run_setup_script(
     p: &mut Progress,
     profile: &mut Profile,
 ) -> Result<()> {
+    for flag in [0, 1, 30] {
+        p.vm.vars.set((4, flag), 1);
+    }
     p.vm.start("init.box");
     step_owned(data, st, p, profile)?;
     if !matches!(p.boundary, Boundary::End) {
         return Err("unexpected presentation in init.box".into());
     }
-    st.campaign
-        .begin_week(&data.tables, &mut p.vm.vars, &mut p.vm.rng);
     Ok(())
 }
 
 fn start_week(p: &mut Progress) {
-    p.vm.vars.set((2, 950), 0);
+    p.vm.vars.set((2, 5), 1);
     let entry =
         p.vm.boxes
             .get(&1)
@@ -113,25 +121,7 @@ pub fn start_campaign(
 ) -> Result<Vec<AudioCmd>> {
     TitleGlobal::merge_into(&profile.global.title_global, &mut st.campaign)?;
     run_setup_script(data, st, p, profile)?;
-    start_week(p);
-    start_script(ScriptOwner::CampaignWeek, data, st, p, profile)
-}
-
-fn next_week(
-    data: &Data,
-    st: &mut KaitouState,
-    p: &mut Progress,
-    profile: &mut Profile,
-) -> Result<bool> {
-    if st.campaign.week + 1 >= data.tables.weeks.len() {
-        finish_campaign(st, p, profile)?;
-        p.boundary = Boundary::End;
-        return Ok(false);
-    }
-    st.campaign
-        .advance_week(&data.tables, &mut p.vm.vars, &mut p.vm.rng);
-    start_week(p);
-    Ok(true)
+    drive(data, st, p, profile, Some((19, ScriptOwner::PreOffice)))
 }
 
 pub fn advance_campaign_week(
@@ -140,20 +130,150 @@ pub fn advance_campaign_week(
     p: &mut Progress,
     profile: &mut Profile,
 ) -> Result<Vec<AudioCmd>> {
-    if !next_week(data, st, p, profile)? {
-        return Ok(Vec::new());
-    }
-    start_script(ScriptOwner::CampaignWeek, data, st, p, profile)
+    weekly_event(15, data, st, p, profile)
 }
 
-fn finish_event(
-    owner: ScriptOwner,
+pub(super) fn weekly_event(
+    slot: i32,
+    data: &Data,
     st: &mut KaitouState,
     p: &mut Progress,
     profile: &mut Profile,
+) -> Result<Vec<AudioCmd>> {
+    drive(
+        data,
+        st,
+        p,
+        profile,
+        Some((slot, ScriptOwner::WeeklyEvent(slot))),
+    )
+}
+
+pub(super) fn bind_target(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    bid: i32,
 ) -> Result<()> {
+    let b = st
+        .campaign
+        .buildings
+        .iter()
+        .find(|b| b.id == bid)
+        .ok_or("unknown building")?;
+    if !b.is_open() {
+        return Err("closed building".into());
+    }
+    let def = data
+        .tables
+        .buildings
+        .iter()
+        .find(|b| b.id == bid)
+        .ok_or("missing definition")?;
+    for (index, value) in (170..=175).zip([bid, b.info, def.info_max, 0, b.vigilance, b.rival_id]) {
+        p.vm.vars.set((2, index), value);
+    }
+    st.campaign.target_building = Some(bid);
+    Ok(())
+}
+
+fn finish_weekly_event(
+    slot: i32,
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    profile: &mut Profile,
+    audio: &mut Vec<AudioCmd>,
+) -> Result<Option<i32>> {
+    let c = &mut st.campaign;
+    let t = &data.tables;
+    let next = match slot {
+        7 => {
+            let bid = c.target_building.ok_or("missing gather target")?;
+            let level = c.levels.get(18).copied().unwrap_or(0) as i32;
+            let b = c
+                .buildings
+                .iter_mut()
+                .find(|b| b.id == bid)
+                .ok_or("unknown building")?;
+            let added = b.add_info(1 + level);
+            if added <= 0 {
+                return Err("building intel already max".into());
+            }
+            st.feedback = format!("gathered:{bid}:+{added}");
+            10
+        }
+        8 => 11,
+        9 => {
+            super::flow_raid::launch(data, st, p)?;
+            30
+        }
+        30 => {
+            let bid = c.raid.as_ref().ok_or("missing infiltration")?.build_id;
+            st.reset_nav(Screen::InfiltrationWnd);
+            st.ui.unit_motion = Default::default();
+            audio.extend(super::flow_raid::tick(data, st, 0)?);
+            st.feedback = format!("raid_started:{bid}");
+            return Ok(None);
+        }
+        35 => 36,
+        36 => 31,
+        31 => {
+            super::flow_raid::play_room(data, st, p)?;
+            32
+        }
+        32 => {
+            let raid = c.raid.as_ref().ok_or("missing room result")?;
+            if !raid.finished {
+                if st.screen != Screen::InfiltrationWnd {
+                    st.reset_nav(Screen::InfiltrationWnd);
+                }
+                audio.extend(super::flow_raid::tick(data, st, 0)?);
+                return Ok(None);
+            }
+            let outcome = if raid.arrested {
+                1
+            } else if raid.room_clears == 0 {
+                3
+            } else {
+                4
+            };
+            super::flow_raid::finish_raid(data, st, p, outcome)?;
+            33
+        }
+        33 => {
+            st.reset_nav(Screen::BuildResult);
+            return Ok(None);
+        }
+        10..=12 => {
+            if slot == 12 {
+                for index in [454, 460] {
+                    p.vm.vars.set((2, index), 0);
+                }
+            }
+            15
+        }
+        15 => {
+            c.rank_week(t, &mut p.vm.vars, &mut p.vm.rng);
+            16
+        }
+        16 => 17,
+        17 => 19,
+        19 => {
+            if c.week + 1 >= t.weeks.len() {
+                finish_campaign(st, p, profile)?;
+                return Ok(None);
+            }
+            c.enter_next_week(t, &mut p.vm.vars, &mut p.vm.rng);
+            0
+        }
+        _ => return Err("invalid weekly event".into()),
+    };
+    Ok(Some(next))
+}
+
+fn finish_event(owner: ScriptOwner, st: &mut KaitouState, p: &mut Progress) -> Result<()> {
     match owner {
-        ScriptOwner::PreOffice => enter_office_with_autosave(st, p, profile),
         ScriptOwner::OfficeEvent {
             return_screen,
             return_stack,
@@ -170,26 +290,13 @@ fn finish_event(
 
 pub fn run_event_slot(
     slot: i32,
-    allow_unregistered: bool,
     owner: ScriptOwner,
     data: &Data,
     st: &mut KaitouState,
     p: &mut Progress,
     profile: &mut Profile,
 ) -> Result<Vec<AudioCmd>> {
-    if script_rt::prepare_event_slot(
-        &data.scripts,
-        p,
-        slot,
-        SlotInvokeMode::Standalone,
-        allow_unregistered,
-        &format!("{owner:?}"),
-    )? == SlotStart::OptionalUnregistered
-    {
-        finish_event(owner, st, p, profile)?;
-        return Ok(Vec::new());
-    }
-    start_script(owner, data, st, p, profile)
+    drive(data, st, p, profile, Some((slot, owner)))
 }
 
 pub fn start_script(
@@ -209,9 +316,37 @@ pub(super) fn resume_script(
     p: &mut Progress,
     profile: &mut Profile,
 ) -> Result<Vec<AudioCmd>> {
+    drive(data, st, p, profile, None)
+}
+
+// A pending slot starts once. Resuming a saved owner continues the live VM cursor.
+fn drive(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    profile: &mut Profile,
+    mut pending: Option<(i32, ScriptOwner)>,
+) -> Result<Vec<AudioCmd>> {
     let mut audio = Vec::new();
     loop {
-        audio.extend(step_owned(data, st, p, profile)?);
+        let run = if let Some((slot, owner)) = pending.take() {
+            st.script_owner = owner;
+            script_rt::prepare_event_slot(
+                &data.scripts,
+                p,
+                slot,
+                SlotInvokeMode::Standalone,
+                true,
+                &format!("{:?}", st.script_owner),
+            )? == SlotStart::Started
+        } else {
+            true
+        };
+        if run {
+            audio.extend(step_owned(data, st, p, profile)?);
+        } else {
+            p.boundary = Boundary::End;
+        }
         if matches!(p.boundary, Boundary::Line(_)) {
             st.hide_box = false;
         }
@@ -245,34 +380,48 @@ pub(super) fn resume_script(
                     *st = KaitouState::from_value(&p.title_state)?;
                     st.screen = Screen::ExtraEvnt;
                 }
+                ScriptOwner::CampaignWeek
+                | ScriptOwner::PreOffice
+                | ScriptOwner::WeeklyEvent(_)
+                | ScriptOwner::OfficeEvent { .. }
+                    if matches!(p.boundary, Boundary::Title) =>
+                {
+                    finish_campaign(st, p, profile)?
+                }
+                ScriptOwner::PreOffice => {
+                    st.campaign
+                        .begin_week(&data.tables, &mut p.vm.vars, &mut p.vm.rng);
+                    pending = Some((0, ScriptOwner::WeeklyEvent(0)));
+                    continue;
+                }
+                ScriptOwner::WeeklyEvent(0) => {
+                    start_week(p);
+                    st.script_owner = ScriptOwner::CampaignWeek;
+                    continue;
+                }
                 ScriptOwner::CampaignWeek => {
-                    if matches!(p.boundary, Boundary::Title) {
-                        finish_campaign(st, p, profile)?;
-                    } else if data
+                    if data
                         .tables
                         .weeks
                         .get(st.campaign.week)
                         .is_some_and(|w| w.actionable)
                     {
-                        audio.extend(run_event_slot(
-                            19,
-                            true,
-                            ScriptOwner::PreOffice,
-                            data,
-                            st,
-                            p,
-                            profile,
-                        )?);
-                    } else if next_week(data, st, p, profile)? {
+                        enter_office_with_autosave(st, p, profile)?;
+                    } else {
+                        pending = Some((15, ScriptOwner::WeeklyEvent(15)));
                         continue;
                     }
                 }
-                ScriptOwner::PreOffice | ScriptOwner::OfficeEvent { .. } => {
-                    if matches!(p.boundary, Boundary::Title) {
-                        finish_campaign(st, p, profile)?;
-                    } else {
-                        finish_event(std::mem::take(&mut st.script_owner), st, p, profile)?;
+                ScriptOwner::WeeklyEvent(slot) => {
+                    st.script_owner = ScriptOwner::None;
+                    if let Some(next) = finish_weekly_event(slot, data, st, p, profile, &mut audio)?
+                    {
+                        pending = Some((next, ScriptOwner::WeeklyEvent(next)));
+                        continue;
                     }
+                }
+                ScriptOwner::OfficeEvent { .. } => {
+                    finish_event(std::mem::take(&mut st.script_owner), st, p)?
                 }
                 ScriptOwner::None | ScriptOwner::Prologue => {
                     st.script_owner = ScriptOwner::None;

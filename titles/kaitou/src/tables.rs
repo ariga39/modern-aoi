@@ -12,6 +12,7 @@ use std::io::{self, Result};
 
 #[derive(Default)]
 pub struct Tables {
+    pub calendar_commands: Vec<CalendarCommands>,
     pub weeks: Vec<WeekDef>,
     pub buildings: Vec<BuildingDef>,
     pub build_pos: Vec<(i32, i32)>,
@@ -34,6 +35,35 @@ pub struct Tables {
     pub ex_evnts_a: Vec<ExEvntDef>,
     pub ex_evnts_b: Vec<ExEvntDef>,
     pub hints: Vec<String>,
+}
+
+#[derive(Default, Clone)]
+pub struct CalendarCommands {
+    pub banks: [Vec<(aoi_core::vm::calc::Key, i32)>; 3],
+}
+
+impl CalendarCommands {
+    fn parse(header: &[[i32; 8]; 3], row: &Row<'_>) -> Result<Self> {
+        let mut commands = Self::default();
+        for (bank, columns) in header.iter().enumerate() {
+            let cells = row.ints::<8>(7 + 9 * bank)?;
+            for i in 0..8 {
+                let (tag, index, value, limit) = if i < 4 {
+                    (4, cells[i], i32::from(columns[i] != 0), 5000)
+                } else {
+                    (2, columns[i], cells[i], 1000)
+                };
+                if index == -1 {
+                    continue;
+                }
+                if !(0..limit).contains(&index) {
+                    return Err(invalid());
+                }
+                commands.banks[bank].push(((tag, index as u16), value));
+            }
+        }
+        Ok(commands)
+    }
 }
 
 pub struct WeekDef {
@@ -461,7 +491,7 @@ fn parse_table<T>(
     m: &Mount,
     arch: &str,
     file: &str,
-    decode: impl Fn(usize, Row<'_>) -> Result<T>,
+    mut decode: impl FnMut(usize, Row<'_>) -> Result<T>,
 ) -> Result<Vec<T>> {
     let raw = m.read(arch, file)?;
     let t = Table::parse(&raw)?;
@@ -671,7 +701,19 @@ impl Tables {
     }
 
     pub fn load(m: &Mount) -> Result<Self> {
-        let mut weeks = parse_table(m, "obj", "calend.obj", |_, r| {
+        let mut calendar_commands = Vec::new();
+        let mut header = [[0; 8]; 3];
+        let mut weeks = parse_table(m, "obj", "calend.obj", |i, r| {
+            if r.int(0)? != i as i32 - 1 {
+                return Err(invalid());
+            }
+            if i == 0 {
+                for (bank, cols) in header.iter_mut().enumerate() {
+                    *cols = r.ints(7 + 9 * bank)?;
+                }
+            } else {
+                calendar_commands.push(CalendarCommands::parse(&header, &r)?);
+            }
             let label = r.text(15)?;
             Ok(WeekDef {
                 calendar_week: r.int(1)?,
@@ -956,6 +998,7 @@ impl Tables {
 
         Ok(Self {
             weeks,
+            calendar_commands,
             buildings,
             build_pos,
             statuses,
@@ -979,4 +1022,31 @@ impl Tables {
             hints,
         })
     }
+}
+
+#[test]
+fn calendar_columns_select_destinations_and_values() {
+    let header = [[-1, 0, -1, 0, 900, 901, -1, 903]; 3];
+    let mut cells = [const { Cell::Int(-1) }; 34];
+    for bank in 0..3 {
+        for (i, value) in [120, 121, 123, -1, 4, -8, 17, 0].into_iter().enumerate() {
+            cells[7 + bank * 9 + i] = Cell::Int(value);
+        }
+    }
+    let parsed = CalendarCommands::parse(&header, &Row(&cells)).unwrap();
+    for bank in parsed.banks {
+        assert_eq!(
+            bank,
+            [
+                ((4, 120), 1),
+                ((4, 121), 0),
+                ((4, 123), 1),
+                ((2, 900), 4),
+                ((2, 901), -8),
+                ((2, 903), 0)
+            ]
+        );
+    }
+    cells[10] = Cell::Int(5000);
+    assert!(CalendarCommands::parse(&header, &Row(&cells)).is_err());
 }

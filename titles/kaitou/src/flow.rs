@@ -78,7 +78,7 @@ pub(crate) fn save_allowed(p: &Progress) -> bool {
         && p.route != "extra_replay"
         && matches!(
             extension::<ScriptOwner>(&p.title_state["script_owner"]),
-            Ok(ScriptOwner::None | ScriptOwner::CampaignWeek)
+            Ok(ScriptOwner::None | ScriptOwner::CampaignWeek | ScriptOwner::WeeklyEvent(_))
         )
         && match (&p.boundary, p.checkpoint.as_deref()) {
             (Boundary::Line(_), None) => true,
@@ -1983,6 +1983,422 @@ mod tests {
             );
         }
         r
+    }
+
+    fn register(r: &mut Run, slot: i32, code: Vec<Instruction>) {
+        let name = format!("test{slot}.box");
+        r.p.vm.boxes.insert(slot, name.clone());
+        r.data
+            .scripts
+            .insert(name.clone(), vec![Script { path: name, code }]);
+    }
+
+    fn calc(pc: usize, s: &str) -> Instruction {
+        op(pc, Opcode::Calc, vec![Arg::Text(s.into())])
+    }
+
+    fn branch(pc: usize, s: &str, skip: i32) -> Instruction {
+        op(
+            pc,
+            Opcode::If,
+            vec![Arg::Expression(s.into()), Arg::Integer(skip)],
+        )
+    }
+
+    fn cold_line(r: &mut Run, slot: i32) {
+        assert_eq!(
+            r.p.title_state["script_owner"],
+            json!(ScriptOwner::WeeklyEvent(slot))
+        );
+        for a in ["open:save", "slot:select:0", "slot:commit", "modal:confirm"] {
+            r.click(a);
+        }
+        r.profile = Profile::open(r._dir.path()).unwrap();
+        r.p = Run::new(Screen::Title).p;
+        for a in ["open:load", "slot:select:0", "slot:commit"] {
+            r.click(a);
+        }
+        assert_eq!(
+            r.p.title_state["script_owner"],
+            json!(ScriptOwner::WeeklyEvent(slot))
+        );
+        assert_eq!(r.p.vm.vars.get((2, 5)), 1);
+        for stale in [
+            "raid:finish",
+            "calendar:confirm",
+            "modal:confirm",
+            "office:next_week",
+            "raid:launch",
+        ] {
+            assert!(!r.view().available_actions.contains(stale));
+        }
+        r.click("advance");
+    }
+
+    fn pause(slot: i32) -> Vec<Instruction> {
+        vec![
+            calc(0, &format!("C{}+=1", 800 + slot)),
+            op(1, Opcode::Text, vec![Arg::Text("Pause".into())]),
+            op(2, Opcode::Cr, vec![]),
+            op(3, Opcode::Exit, vec![]),
+        ]
+    }
+
+    #[test]
+    fn max_intel_rejects_gather_before_target_binding_or_slot_7() {
+        let mut r = office_events();
+        r.click("route:new_game");
+        r.click("office:gather");
+        r.click("advance");
+        let mut event = pause(7);
+        event[0] = calc(0, "C700+=1");
+        register(&mut r, 7, event);
+        let building = &mut r.p.title_state["campaign"]["buildings"][0];
+        building["info"] = building["info_max"].clone();
+        let before = json!(r.p);
+        let err = r
+            .send("gather:pick", Value::Null, Some("bld_1"))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "building intel already max");
+        assert_eq!(r.p.vm.vars.get((2, 700)), 0);
+        assert_eq!(json!(r.p), before);
+    }
+
+    #[test]
+    fn weekly_actions_resume_at_each_slot_without_reapplying_effects() {
+        let mut r = office_events();
+        r.click("route:new_game");
+        for slot in [7, 8, 10, 11, 15, 16, 17, 19, 0] {
+            register(&mut r, slot, pause(slot));
+        }
+        r.click("office:gather");
+        r.click("advance");
+        r.send("gather:pick", Value::Null, Some("bld_1")).unwrap();
+        assert_eq!(
+            (170..176)
+                .map(|i| r.p.vm.vars.get((2, i)))
+                .collect::<Vec<_>>(),
+            [1, 0, 10, 0, 0, 0]
+        );
+        for slot in [7, 10, 15, 16, 17, 19, 0] {
+            cold_line(&mut r, slot);
+        }
+        assert_eq!(r.p.title_state["campaign"]["buildings"][0]["info"], 1);
+        assert_eq!(r.p.vm.vars.get((2, 30)), 1);
+        assert_eq!(r.p.vm.vars.get((2, 170)), 0);
+        r.click("office:prepara");
+        r.click("advance");
+        r.click("prepara:pick:0");
+        r.click("modal:confirm");
+        assert_eq!([161, 162].map(|i| r.p.vm.vars.get((2, i))), [1, 1]);
+        for slot in [8, 11, 15, 16, 17, 19, 0] {
+            cold_line(&mut r, slot);
+        }
+        assert_eq!(r.p.title_state["campaign"]["prepara_stock"][0], 1);
+        assert_eq!(r.p.vm.vars.get((2, 30)), 2);
+        for slot in [7, 8, 10, 11, 15, 16, 17, 19, 0] {
+            assert_eq!(
+                r.p.vm.vars.get((2, 800 + slot)),
+                if matches!(slot, 7 | 8 | 10 | 11) {
+                    1
+                } else {
+                    2
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn rival_filter_is_independent_from_player_access() {
+        use crate::{campaign::CampaignState, rules::TreaSlot, tables::TreasureDef};
+        let mut r = office_events();
+        let t = &mut r.data.tables;
+        t.buildings[0].id = 23;
+        t.buildings[0].flag = 150;
+        t.treasures.push(TreasureDef {
+            id: 1,
+            name: "Token".into(),
+            seasons: [1; 6],
+            redistribute: false,
+            points: 1,
+            growth_points: 0,
+            rank: 1,
+            category: String::new(),
+            placement_tags: String::new(),
+            placement_rank: 0,
+        });
+        for (tag, access, expected) in [(0, 1, 0), (4, 1, -1), (4, 0, 0)] {
+            let mut c = CampaignState::new(t);
+            c.trea_slots.push(TreaSlot {
+                tid: 1,
+                state: 1,
+                build_id: 23,
+                floor: 1,
+                gx: 1,
+                gy: 1,
+            });
+            let vars = &mut aoi_core::vm::calc::Vars::default();
+            vars.set((tag, 90), 1);
+            vars.set((4, 150), access);
+            c.begin_week(t, vars, &mut r.p.vm.rng);
+            assert_eq!(c.buildings[0].is_open(), access == 1);
+            assert_eq!(c.buildings[0].rival_id, expected);
+        }
+    }
+
+    #[test]
+    fn encounter_resumes_the_same_guard_and_single_card_play() {
+        use crate::{
+            campaign::{DeckCard, RaidState},
+            tables::{RoomDef, RoomTypeDef},
+        };
+        let mut r = office_events();
+        r.data.tables.rooms.push(RoomDef {
+            id: 1,
+            build_id: 1,
+            floor: 1,
+            guard_name: "Watch".into(),
+            enc_rate: 100,
+            ..Default::default()
+        });
+        for (id, name) in [(2, "Watch"), (3, "Rival")] {
+            r.data.tables.room_types.push(RoomTypeDef {
+                id,
+                name: name.into(),
+                points: id * 10,
+                ..Default::default()
+            });
+        }
+        r.click("route:new_game");
+        let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
+        st.screen = Screen::InfiltrationWnd;
+        st.campaign.raid = Some(RaidState {
+            build_id: 1,
+            floor: 1,
+            current_room_id: 1,
+            hand: vec![DeckCard {
+                instance_id: "one".into(),
+                card_id: 1,
+                power: 1000,
+                enabled: true,
+            }],
+            selected_cards: vec!["one".into()],
+            ..Default::default()
+        });
+        r.p.title_state = st.to_value().unwrap();
+        for slot in [35, 36, 31, 32] {
+            register(&mut r, slot, pause(slot));
+        }
+        r.data.scripts.get_mut("test35.box").unwrap()[0].code[0] = calc(0, "C364=3");
+        r.click("raid:execute");
+        assert_eq!(r.p.vm.vars.get((2, 350)), 2);
+        for slot in [35, 36, 31, 32] {
+            assert_eq!(r.p.vm.vars.get((2, 364)), 3);
+            assert_eq!(
+                r.p.title_state["campaign"]["raid"]["played_history"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                usize::from(slot == 32)
+            );
+            assert!(r.send("raid:execute", Value::Null, None).is_err());
+            cold_line(&mut r, slot);
+        }
+        assert_eq!(r.view().screen_id, "BuildResult");
+        assert_eq!(r.p.title_state["campaign"]["total_points"], 30);
+        assert_eq!(r.p.vm.vars.get((2, 360)), 1);
+    }
+
+    #[test]
+    fn raid_launch_and_result_resume_once_for_each_outcome() {
+        use crate::{campaign::DeckCard, tables::RoomDef};
+        for (bid, result) in [(23, 0), (23, 1), (23, 2), (1, 0)] {
+            let mut r = office_events();
+            r.data.tables.buildings[0].id = bid;
+            r.data.tables.rooms.push(RoomDef {
+                id: 1,
+                build_id: bid,
+                floor: 1,
+                ..Default::default()
+            });
+            r.click("route:new_game");
+            let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
+            st.campaign.deck.push(DeckCard {
+                instance_id: "one".into(),
+                card_id: 1,
+                power: 10,
+                enabled: true,
+            });
+            st.screen = Screen::OfficeMapView;
+            r.p.title_state = st.to_value().unwrap();
+            register(
+                &mut r,
+                9,
+                vec![
+                    branch(0, "C170==23", 2),
+                    calc(1, "F151=1"),
+                    op(
+                        2,
+                        Opcode::Host(host::opcode(0xb3).unwrap()),
+                        vec![Arg::Integer(1)],
+                    ),
+                    op(3, Opcode::Text, vec![Arg::Text("Launch".into())]),
+                    op(4, Opcode::Cr, vec![]),
+                    op(5, Opcode::Exit, vec![]),
+                ],
+            );
+            register(
+                &mut r,
+                33,
+                vec![
+                    branch(0, "C170==23 && C454==0", 2),
+                    calc(1, "F152=1"),
+                    op(2, Opcode::Text, vec![Arg::Text("Result".into())]),
+                    op(3, Opcode::Cr, vec![]),
+                    op(4, Opcode::Exit, vec![]),
+                ],
+            );
+            register(&mut r, 30, pause(30));
+            register(&mut r, 12, pause(12));
+            r.send("raid:launch", Value::Null, Some(&format!("bld_{bid}")))
+                .unwrap();
+            assert_eq!(r.p.vm.vars.get((4, 151)), i32::from(bid == 23));
+            assert_eq!(r.p.vm.vars.get((2, 175)), 1);
+            assert!(r.p.title_state["campaign"]["raid"].is_null());
+            cold_line(&mut r, 9);
+            cold_line(&mut r, 30);
+            assert_eq!(r.view().screen_id, "InfiltrationWnd");
+            let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
+            assert_eq!(st.campaign.buildings[0].visited, 1);
+            let raid = st.campaign.raid.as_mut().unwrap();
+            raid.room_points = 12;
+            raid.arrested = result == 2;
+            if result != 1 {
+                raid.collected_treasures.push(7);
+            }
+            r.p.title_state = st.to_value().unwrap();
+            r.click("raid:retreat");
+            assert_eq!(r.p.vm.vars.get((2, 454)), result);
+            assert_eq!(
+                r.p.vm.vars.get((4, 152)),
+                i32::from(result == 0 && bid == 23)
+            );
+            let settled = r.p.title_state["campaign"].clone();
+            assert!(settled["raid"].is_null());
+            assert_eq!(settled["total_points"], 12);
+            assert_eq!(settled["loot_counts"]["7"] == 1, result == 0);
+            cold_line(&mut r, 33);
+            assert_eq!(r.view().screen_id, "BuildResult");
+            assert_eq!(r.p.title_state["campaign"], settled);
+            r.click("raid:finish");
+            cold_line(&mut r, 12);
+            assert_eq!(r.p.vm.vars.get((2, 454)), 0);
+            assert_eq!(r.p.title_state["campaign"]["total_points"], 12);
+            assert_eq!(r.p.title_state["campaign"]["week"], 1);
+        }
+    }
+
+    #[test]
+    fn eligible_rank_is_sampled_before_increment_and_survives_later_drops() {
+        use crate::rules::RivalRankingSlot;
+        for (start, points, best) in [(116, 10, 1), (116, 0, 2), (92, 10, 1)] {
+            let mut r = office_events();
+            let t = &mut r.data.tables;
+            t.buildings[0].id = 23;
+            t.buildings[0].flag = 150;
+            t.weeks = (0..=135)
+                .map(|i| WeekDef {
+                    season: if i >= 121 {
+                        6
+                    } else if i >= 97 {
+                        5
+                    } else {
+                        4
+                    },
+                    actionable: matches!(i, 92 | 116 | 121..=134),
+                    ..week()
+                })
+                .collect();
+            t.calendar_commands.resize(136, Default::default());
+            for i in [92, 116] {
+                t.calendar_commands[i].banks[0].push(((4, 123), 1));
+                t.calendar_commands[i + 1].banks[0].push(((4, 123), 0));
+            }
+            let mut st = KaitouState::from_value(&r.p.title_state).unwrap();
+            let c = &mut st.campaign;
+            *c = crate::campaign::CampaignState::new(t);
+            c.week = start;
+            c.season_points = points;
+            c.rivals.push(RivalRankingSlot {
+                id: 1,
+                points: 5,
+                scheduled_weeks: vec![],
+                override_flag: 0,
+            });
+            r.p.vm.vars.set((4, 30), 1);
+            r.p.vm.vars.set((2, 750), 41);
+            c.begin_week(t, &mut r.p.vm.vars, &mut r.p.vm.rng);
+            register(
+                &mut r,
+                17,
+                vec![
+                    branch(0, "F123==1", 5),
+                    branch(1, "C198<=C750", 3),
+                    calc(2, "C750=C198"),
+                    op(3, Opcode::Host(host::opcode(0x9b).unwrap()), vec![]),
+                    calc(4, "C810+=1"),
+                    op(5, Opcode::Exit, vec![]),
+                ],
+            );
+            register(
+                &mut r,
+                1,
+                vec![
+                    branch(0, "C030>=117", 5),
+                    branch(1, "C750!=1 || C030>=135", 3),
+                    op(2, Opcode::Gotitle, vec![]),
+                    calc(3, "F150=1"),
+                    op(4, Opcode::Exit, vec![]),
+                    op(5, Opcode::Exit, vec![]),
+                ],
+            );
+            advance_campaign_week(&r.data, &mut st, &mut r.p, &mut r.profile).unwrap();
+            r.p.title_state = st.to_value().unwrap();
+            assert_eq!(r.view().screen_id, "RankingWnd");
+            assert_eq!(r.p.vm.vars.get((4, 123)), 1);
+            assert_eq!(r.p.vm.vars.get((2, 750)), best);
+            if start == 92 {
+                r.click("ranking:close");
+                assert_eq!(r.p.vm.vars.get((2, 30)), 116);
+                r.send("office:next_week", Value::Null, None).unwrap();
+            }
+            assert_eq!(
+                [198, 199].map(|i| r.p.vm.vars.get((2, i))),
+                [if start == 92 { 2 } else { best }, 116]
+            );
+            assert_eq!(r.p.vm.vars.get((2, 750)), best);
+            r.click("ranking:close");
+            assert_eq!(r.p.vm.vars.get((2, 810)), if start == 92 { 2 } else { 1 });
+            assert_eq!(r.p.vm.vars.get((4, 123)), 0);
+            assert_eq!(r.p.vm.vars.get((4, 151)), 0);
+            if best == 1 {
+                assert_eq!(r.view().screen_id, "OfficeWnd");
+                assert_eq!(
+                    [30, 36, 198].map(|i| r.p.vm.vars.get((2, i))),
+                    [121, 121, 50]
+                );
+                assert_eq!(r.p.vm.vars.get((4, 150)), 1);
+                assert_eq!(
+                    r.p.title_state["campaign"]["buildings"][0]["open_week"],
+                    118
+                );
+                for _ in 121..=134 {
+                    r.send("office:next_week", Value::Null, None).unwrap();
+                }
+            }
+            assert_eq!(r.view().screen_id, "Title");
+            assert_eq!(r.p.vm.vars.get((2, 30)), if best == 1 { 135 } else { 117 });
+        }
     }
 
     #[test]

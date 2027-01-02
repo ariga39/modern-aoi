@@ -331,6 +331,7 @@ pub enum ScriptOwner {
     Prologue,
     CampaignWeek,
     PreOffice,
+    WeeklyEvent(i32),
     OfficeEvent {
         return_screen: Screen,
         return_stack: Vec<Screen>,

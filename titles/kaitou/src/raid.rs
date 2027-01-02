@@ -595,6 +595,17 @@ pub fn apply_prepara_charge(
 }
 
 pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Result<bool, String> {
+    let guard = roll_guard(c, t, rng)?;
+    resolve_play(c, t, rng, guard)
+}
+
+// Roll once before the room script can suspend. The encounter ID travels with
+// the VM, so a resumed action uses the same encounter even after a cold load.
+pub(super) fn roll_guard(
+    c: &CampaignState,
+    t: &Tables,
+    rng: &mut Random,
+) -> Result<Option<i32>, String> {
     let Some(r) = c.raid.as_ref() else {
         return Err("not in raid".into());
     };
@@ -605,12 +616,30 @@ pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Resu
         return Err("choose a room first".into());
     }
     let room = current_room(r, t).ok_or("invalid room")?;
-    let mut fx = effects(r, t, room);
-    let guard = t
-        .room_types
+    Ok(t.room_types
         .iter()
         .find(|x| !room.guard_name.is_empty() && x.name == room.guard_name)
-        .filter(|_| choice_check(fx.encounter, rng));
+        .filter(|_| choice_check(effects(r, t, room).encounter, rng))
+        .map(|g| g.id))
+}
+
+pub(super) fn resolve_play(
+    c: &mut CampaignState,
+    t: &Tables,
+    rng: &mut Random,
+    guard_id: Option<i32>,
+) -> Result<bool, String> {
+    let r = c.raid.as_ref().ok_or("not in raid")?;
+    let room = current_room(r, t).ok_or("invalid room")?;
+    let guard = guard_id
+        .map(|id| {
+            t.room_types
+                .iter()
+                .find(|g| g.id == id)
+                .ok_or("unknown encounter")
+        })
+        .transpose()?;
+    let mut fx = effects(r, t, room);
     if let Some(guard) = guard {
         fx = category_effects(r, t, room, guard.category_id);
     }
