@@ -1220,6 +1220,7 @@ impl Data {
                     p.vm.vars.set((2, 240), 2);
                     ("settle", 18)
                 }
+                // Slot 16 observes kills. Its script gates the exit, and recovery checks the room separately.
                 Some("kill") => ("after_kill", 16),
                 Some("after_kill") => {
                     self.place_units(p)?;

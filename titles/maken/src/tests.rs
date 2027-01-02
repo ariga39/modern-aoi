@@ -1087,10 +1087,21 @@ fn carryover_apply_restores_globals_independently_of_minimap() -> Result<()> {
 }
 
 fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
-    dungeon_session(root, profile, false)
+    dungeon_session(root, profile, Encounter::Exploration)
 }
-fn dungeon_session(root: &Path, profile: &Path, combat: bool) -> Result<GameSession> {
+
+#[derive(Clone, Copy, PartialEq)]
+enum Encounter {
+    Exploration,
+    Single,
+    Pair,
+}
+
+fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<GameSession> {
     use Value::{Integer as N, Omitted as O, Text as T, Variable as V};
+    let combat = encounter != Encounter::Exploration;
+    let pair = encounter == Encounter::Pair;
+    let copies = if pair { "2" } else { "1" };
     let mut d = campaign_fixture(root)?;
     d.tables.insert(
         "dn_0001.obj".into(),
@@ -1108,7 +1119,7 @@ fn dungeon_session(root: &Path, profile: &Path, combat: bool) -> Result<GameSess
                     (3, "5"),
                     (4, "-1"),
                     (5, "44"),
-                    (6, "1"),
+                    (6, copies),
                     (7, "100"),
                     (8, "4"),
                     (13, "890"),
@@ -1120,7 +1131,7 @@ fn dungeon_session(root: &Path, profile: &Path, combat: bool) -> Result<GameSess
                     (1, "Scout"),
                     (3, "5"),
                     (5, "44"),
-                    (6, "1"),
+                    (6, copies),
                     (7, "100"),
                     (8, "4"),
                     (13, "890"),
@@ -1140,6 +1151,7 @@ fn dungeon_session(root: &Path, profile: &Path, combat: bool) -> Result<GameSess
         let event = i32::from(i == 127);
         let goal = i32::from(i == 98);
         let enemy = match i {
+            127 if pair => 4,
             113 => 4,
             114 => 5,
             _ => 0,
@@ -1195,6 +1207,13 @@ fn dungeon_session(root: &Path, profile: &Path, combat: bool) -> Result<GameSess
             code.push(command(0xb2, vec![N(7), V(203), V(204), N(5), V(716)]));
         }
         if slot == 16 {
+            // Count event dispatches separately from the gated room unlock.
+            code.push(op(Opcode::Add, vec![V(718), V(718), N(1)]));
+            code.push(op(
+                Opcode::If,
+                vec![Value::Expression("C270 < 1".into()), N(5)],
+            ));
+            code.push(op(Opcode::Add, vec![V(719), V(719), N(1)]));
             let mut unlock = op(Opcode::Set, vec![V(99), N(1)]);
             unlock.operands[0].tag = 4;
             code.push(unlock);
@@ -1212,6 +1231,7 @@ fn dungeon_session(root: &Path, profile: &Path, combat: bool) -> Result<GameSess
     }
     if combat {
         init.extend([
+            op(Opcode::Set, vec![V(103), N(-20)]),
             command(0x95, vec![N(6), N(1)]),
             command(0x96, vec![N(6), O]),
             command(0xa9, vec![N(5), N(1)]),
@@ -1667,11 +1687,18 @@ fn combat_tables(d: &mut Data) {
         (80, "100"),
         (81, "100"),
         (83, "1"),
+        (32, "6"),
+        (34, "5"),
     ];
     let mut skill = basic;
     skill[0] = (0, "5");
     skill[1] = (1, "Swing");
     skill[3] = (37, "２回攻撃");
+    for (col, value) in &mut skill {
+        if matches!(*col, 32 | 34) {
+            *value = "999";
+        }
+    }
     put(
         "skill.obj",
         &[
@@ -1699,6 +1726,8 @@ fn combat_tables(d: &mut Data) {
                 (4, "9"),
                 (5, "9"),
                 (6, "500"),
+                (7, "10"),
+                (8, "20"),
                 (10, "99"),
             ],
             &[(0, "21"), (2, "8")],
@@ -1728,7 +1757,11 @@ fn combat_tables(d: &mut Data) {
 }
 
 fn combat_start(root: &Path, profile: &Path) -> Result<GameSession> {
-    let mut game = dungeon_session(root, profile, true)?;
+    start_encounter(root, profile, Encounter::Single)
+}
+
+fn start_encounter(root: &Path, profile: &Path, encounter: Encounter) -> Result<GameSession> {
+    let mut game = dungeon_session(root, profile, encounter)?;
     send(&mut game, "logo:skip", 0, "Title");
     send(&mut game, "title:start", 0, "Office");
     send(&mut game, "Map", 0, "Map");
@@ -1805,6 +1838,58 @@ fn combat_experience_thresholds_and_bonus_points() -> Result<()> {
 }
 
 #[test]
+fn combat_costs_use_separate_player_limits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = combat_start(root.path(), profile.path())?;
+    select(&mut game, 113);
+    send(&mut game, "board:attack", 0, "Dungeon");
+    let first = checkpoint(&mut game, profile.path())?;
+    assert_eq!(
+        (flow::number(&first, 103), flow::number(&first, 106)),
+        (0, 5)
+    );
+    select(&mut game, 113);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let last = checkpoint(&mut game, profile.path())?;
+    assert_eq!(
+        (flow::number(&last, 103), flow::number(&last, 106)),
+        (200, 100)
+    );
+    Ok(())
+}
+
+#[test]
+fn combat_kill_event_runs_per_action_but_only_last_kill_clears() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), profile.path(), Encounter::Pair)?;
+    for _ in 0..3 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let view = select(&mut game, 113);
+    assert_eq!(view.values["board"]["actors"].as_object().unwrap().len(), 2);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let first = checkpoint(&mut game, profile.path())?;
+    for (key, n) in [(270, 1), (273, 1), (279, 0), (718, 1), (719, 0)] {
+        assert_eq!(flow::number(&first, key), n, "C{key}");
+    }
+    assert!(!flow::enabled(&first, 99));
+    assert_eq!(flow::number(&first, 100), 32);
+    select(&mut game, 127);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    send(&mut game, "board:wait", 0, "Dungeon");
+    let last = checkpoint(&mut game, profile.path())?;
+    for (key, n) in [(270, 0), (273, 2), (279, 1), (718, 2), (719, 1)] {
+        assert_eq!(flow::number(&last, key), n, "C{key}");
+    }
+    assert!(flow::enabled(&last, 99));
+    // One surviving attacker deals four more damage before the two-point heal.
+    assert_eq!(flow::number(&last, 100), flow::number(&first, 100) - 4 + 2);
+    Ok(())
+}
+
+#[test]
 fn combat_checkpoint_rewards_and_unlock() -> Result<()> {
     let root = tempfile::tempdir()?;
     let profile = tempfile::tempdir()?;
@@ -1823,7 +1908,7 @@ fn combat_checkpoint_rewards_and_unlock() -> Result<()> {
     select(&mut game, 113);
     let live = send(&mut game, "board:skill", 0, "Dungeon");
     drop(game);
-    let mut game = dungeon_session(root.path(), profile.path(), true)?;
+    let mut game = dungeon_session(root.path(), profile.path(), Encounter::Single)?;
     send(&mut game, "logo:skip", 0, "Title");
     send(&mut game, "title:load", 0, "Load");
     let v = send(&mut game, "slot:0", 0, "Dungeon");

@@ -1112,10 +1112,13 @@ impl Data {
             p.title_state["battle"]["used"][&key] = json!(used + 1);
             combat_log(p, format!("Item   HP +{}", number(p, 100) - hp));
         } else {
-            for (col, counter) in [(32, 103), (34, 106)] {
+            for (col, counter, limit) in [(32, 103, 6), (34, 106, 5)] {
                 let cost = self.curve(s, col, 36, cmd.level, 1, int(s, 12))?;
                 if cost != 0 {
-                    increase(p, counter, cost)
+                    let value = number(p, counter)
+                        .saturating_add(cost)
+                        .clamp(0, self.player_limit(limit));
+                    p.vm.vars.set((2, counter), value);
                 }
             }
             let tile = cmd.tile.ok_or("select a target")?;
