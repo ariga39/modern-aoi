@@ -1087,7 +1087,21 @@ fn carryover_apply_restores_globals_independently_of_minimap() -> Result<()> {
 }
 
 fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
+    dungeon_session(root, profile, Encounter::Exploration)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Encounter {
+    Exploration,
+    Single,
+    Pair,
+}
+
+fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<GameSession> {
     use Value::{Integer as N, Omitted as O, Text as T, Variable as V};
+    let combat = encounter != Encounter::Exploration;
+    let pair = encounter == Encounter::Pair;
+    let copies = if pair { "2" } else { "1" };
     let mut d = campaign_fixture(root)?;
     d.tables.insert(
         "dn_0001.obj".into(),
@@ -1105,7 +1119,7 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
                     (3, "5"),
                     (4, "-1"),
                     (5, "44"),
-                    (6, "1"),
+                    (6, copies),
                     (7, "100"),
                     (8, "4"),
                     (13, "890"),
@@ -1117,7 +1131,7 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
                     (1, "Scout"),
                     (3, "5"),
                     (5, "44"),
-                    (6, "1"),
+                    (6, copies),
                     (7, "100"),
                     (8, "4"),
                     (13, "890"),
@@ -1137,6 +1151,7 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
         let event = i32::from(i == 127);
         let goal = i32::from(i == 98);
         let enemy = match i {
+            127 if pair => 4,
             113 => 4,
             114 => 5,
             _ => 0,
@@ -1167,6 +1182,9 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
     d.media = media::Catalog::load(&mount)?;
     d.media.files.insert("adv_c01.agf".into(), "chipb".into());
     d.maps = battle_map::load(&mount, &d.media)?;
+    if combat {
+        combat_tables(&mut d);
+    }
     let mut init = vec![op(Opcode::Evntset, vec![N(0), T("0m0.box".into())])];
     for flag in [11, 12, 13, 15, 20, 21, 22, 23, 44, 91] {
         let mut set = op(Opcode::Set, vec![V(flag), N(1)]);
@@ -1178,6 +1196,7 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
         (12, 711),
         (14, 712),
         (15, 713),
+        (16, 717),
         (18, 714),
         (19, 715),
     ] {
@@ -1186,6 +1205,18 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
         let mut code = vec![op(Opcode::Set, vec![V(key), N(slot)])];
         if slot == 15 {
             code.push(command(0xb2, vec![N(7), V(203), V(204), N(5), V(716)]));
+        }
+        if slot == 16 {
+            // Count event dispatches separately from the gated room unlock.
+            code.push(op(Opcode::Add, vec![V(718), V(718), N(1)]));
+            code.push(op(
+                Opcode::If,
+                vec![Value::Expression("C270 < 1".into()), N(5)],
+            ));
+            code.push(op(Opcode::Add, vec![V(719), V(719), N(1)]));
+            let mut unlock = op(Opcode::Set, vec![V(99), N(1)]);
+            unlock.operands[0].tag = 4;
+            code.push(unlock);
         }
         if slot == 19 {
             code.push(command(0x9f, vec![N(4), N(1)]));
@@ -1197,6 +1228,15 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
         }
         d.program
             .insert(file.clone(), vec![Script { path: file, code }]);
+    }
+    if combat {
+        init.extend([
+            op(Opcode::Set, vec![V(103), N(-20)]),
+            command(0x95, vec![N(6), N(1)]),
+            command(0x96, vec![N(6), O]),
+            command(0xa9, vec![N(5), N(1)]),
+            command(0xaa, vec![N(5), O]),
+        ]);
     }
     init.extend([
         op(Opcode::Set, vec![V(890), N(1)]),
@@ -1516,5 +1556,477 @@ fn counter_in_dialogue_and_history() -> Result<()> {
             .trim(),
         "Score 17"
     );
+    Ok(())
+}
+
+#[test]
+fn combat_table_tags_are_exact_and_column_specific() {
+    use aoi_assets::obj::Cell::{Int, Text};
+    let mut unit: Vec<_> = (0..62).map(|_| Text("*".into())).collect();
+    unit[61] = Text("打撃".into());
+    let mut skill: Vec<_> = (0..70).map(|_| Text("*".into())).collect();
+    skill[58..=61].fill_with(|| Int(1));
+    skill[69] = Text("単体".into());
+    assert_eq!(tables::attack_attribute(&skill, &unit), Some(1));
+    for (index, tag) in ["斬撃", "打撃", "突刺", "無", "火炎", "冷気", "電撃", "闇"]
+        .into_iter()
+        .enumerate()
+    {
+        skill[55] = Text(tag.into());
+        assert_eq!(tables::attack_attribute(&skill, &unit), Some(index));
+    }
+    skill[55] = Text("unknown".into());
+    assert_eq!(tables::attack_attribute(&skill, &unit), None);
+    for (index, tag) in ["攻撃", "２回攻撃", "３回攻撃", "４回攻撃", "５回攻撃"]
+        .into_iter()
+        .enumerate()
+    {
+        skill[37] = Text(tag.into());
+        assert_eq!(tables::melee_hits(&skill), Some(index + 1));
+    }
+    skill[69] = Text("範囲".into());
+    assert_eq!(tables::melee_hits(&skill), None);
+    skill[69] = Text("単体".into());
+    skill[4] = Text("回復".into());
+    skill[5] = Text("本人".into());
+    for tag in ["回復", "異常回復"] {
+        skill[37] = Text(tag.into());
+        assert!(tables::manual_self_heal(&skill));
+        assert_eq!(tables::melee_hits(&skill), None);
+    }
+    skill[37] = Text("自動異常回復".into());
+    assert!(!tables::manual_self_heal(&skill));
+    skill[37] = Text("回復".into());
+    skill[5] = Text("遠隔".into());
+    assert!(!tables::manual_self_heal(&skill));
+}
+
+fn combat_tables(d: &mut Data) {
+    let mut put = |table: &str, rows: &[&[(usize, &str)]]| {
+        let schema = tables::CAMPAIGN
+            .iter()
+            .find(|(n, _)| *n == table)
+            .unwrap()
+            .1;
+        d.tables.insert(table.into(), records(schema, rows));
+    };
+    put(
+        "unit.obj",
+        &[
+            &[(0, "1"), (1, "Leader"), (24, "40")],
+            &[
+                (0, "7"),
+                (1, "Scout"),
+                (6, "1"),
+                (8, "1"),
+                (9, "1"),
+                (11, "10"),
+                (24, "12"),
+                (25, "4"),
+                (26, "4"),
+                (27, "200"),
+                (28, "100"),
+                (29, "1"),
+                (63, "Strike"),
+                (64, "1"),
+                (65, "100"),
+                (75, "11"),
+                (76, "6"),
+                (77, "Ore"),
+                (78, "100"),
+            ],
+        ],
+    );
+    put(
+        "weapon.obj",
+        &[&[
+            (0, "2"),
+            (1, "Blade"),
+            (2, "1"),
+            (19, "5"),
+            (44, "Strike"),
+            (45, "1"),
+            (46, "1"),
+            (56, "6"),
+            (63, "6"),
+            (49, "2"),
+        ]],
+    );
+    put(
+        "item.obj",
+        &[&[
+            (0, "6"),
+            (1, "Tonic"),
+            (18, "2"),
+            (25, "1"),
+            (26, "1"),
+            (27, "1"),
+            (29, "Heal"),
+            (30, "1"),
+            (31, "1"),
+        ]],
+    );
+    let basic = [
+        (0, "9"),
+        (1, "Strike"),
+        (12, "2"),
+        (37, "攻撃"),
+        (38, "100"),
+        (39, "100"),
+        (40, "100"),
+        (55, "打撃"),
+        (58, "1"),
+        (59, "1"),
+        (60, "1"),
+        (61, "1"),
+        (69, "単体"),
+        (76, "200"),
+        (77, "200"),
+        (78, "100"),
+        (79, "100"),
+        (80, "100"),
+        (81, "100"),
+        (83, "1"),
+        (32, "6"),
+        (34, "5"),
+    ];
+    let mut skill = basic;
+    skill[0] = (0, "5");
+    skill[1] = (1, "Swing");
+    skill[3] = (37, "２回攻撃");
+    for (col, value) in &mut skill {
+        if matches!(*col, 32 | 34) {
+            *value = "999";
+        }
+    }
+    put(
+        "skill.obj",
+        &[
+            &basic,
+            &skill,
+            &[
+                (0, "8"),
+                (1, "Heal"),
+                (4, "回復"),
+                (5, "本人"),
+                (12, "2"),
+                (37, "異常回復"),
+                (38, "3"),
+                (39, "3"),
+            ],
+        ],
+    );
+    put(
+        "numdata.obj",
+        &[
+            &[
+                (0, "100"),
+                (2, "10000"),
+                (3, "10"),
+                (4, "9"),
+                (5, "9"),
+                (6, "500"),
+                (7, "10"),
+                (8, "20"),
+                (10, "99"),
+            ],
+            &[(0, "21"), (2, "8")],
+            &[(0, "22"), (3, "30")],
+            &[(0, "23"), (4, "3"), (5, "2")],
+            &[(0, "150"), (2, "4"), (3, "2"), (4, "4")],
+            &[(0, "210"), (2, "1")],
+            &[(0, "230")],
+            &[(0, "260"), (3, "5"), (10, "200")],
+            &[(0, "261"), (3, "5"), (10, "100")],
+            &[(0, "262"), (3, "5"), (10, "3")],
+            &[(0, "240")],
+            &[(0, "250")],
+            &[(0, "270")],
+            &[(0, "280")],
+            &[(0, "281")],
+            &[(0, "283")],
+            &[(0, "284")],
+            &[(0, "285")],
+            &[(0, "300"), (5, "2")],
+        ],
+    );
+    d.tables.insert(
+        "aidata.obj".into(),
+        records("IIIIIIIIIIIIIIII", &[&[(1, "20")]]),
+    );
+}
+
+fn combat_start(root: &Path, profile: &Path) -> Result<GameSession> {
+    start_encounter(root, profile, Encounter::Single)
+}
+
+fn start_encounter(root: &Path, profile: &Path, encounter: Encounter) -> Result<GameSession> {
+    let mut game = dungeon_session(root, profile, encounter)?;
+    send(&mut game, "logo:skip", 0, "Title");
+    send(&mut game, "title:start", 0, "Office");
+    send(&mut game, "Map", 0, "Map");
+    send(&mut game, "enter:1", 0, "Dungeon");
+    for _ in 0..2 {
+        select(&mut game, 98);
+    }
+    Ok(game)
+}
+
+fn select(game: &mut GameSession, i: usize) -> TitleProjection {
+    let step = game.dispatch(SemanticAction {
+        target: "board:select".into(),
+        value: json!(battle_map::project(i, 0)),
+        ..Default::default()
+    });
+    assert!(step.diag.accepted, "{}", step.diag.reason);
+    step.view.projection
+}
+
+fn checkpoint(game: &mut GameSession, dir: &Path) -> Result<Progress> {
+    send(game, "open:save", 0, "Save");
+    send(game, "slot:0", 0, "Save");
+    let result = game.dispatch(SemanticAction {
+        target: "save:confirm".into(),
+        value: json!("Test"),
+        ..Default::default()
+    });
+    assert!(result.diag.accepted, "{}", result.diag.reason);
+    Ok(Profile::open(dir)?.load(0)?.unwrap().progress)
+}
+
+#[test]
+fn combat_experience_thresholds_and_bonus_points() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut d = campaign_fixture(root.path())?;
+    d.tables.insert(
+        "numdata.obj".into(),
+        records(
+            "ISIIIIIIIIIIIIIIII",
+            &[
+                &[(0, "100"), (3, "9")],
+                &[
+                    (0, "220"),
+                    (2, "2"),
+                    (3, "9"),
+                    (9, "9"),
+                    (10, "10"),
+                    (11, "3"),
+                ],
+                &[
+                    (0, "225"),
+                    (2, "2"),
+                    (3, "3"),
+                    (4, "4"),
+                    (5, "5"),
+                    (6, "6"),
+                    (7, "7"),
+                    (8, "8"),
+                    (9, "9"),
+                    (10, "2"),
+                    (11, "4"),
+                    (12, "4"),
+                    (13, "4"),
+                    (14, "4"),
+                    (15, "4"),
+                    (16, "5"),
+                    (17, "7"),
+                ],
+            ],
+        ),
+    );
+    let mut p = Progress::default();
+    p.vm.vars.set((2, 110), 1);
+    d.gain_exp(&mut p, 21);
+    for (key, n) in [(110, 3), (111, 1), (139, 6), (359, 2)] {
+        assert_eq!(flow::number(&p, key), n);
+    }
+    d.gain_exp(&mut p, 14);
+    assert_eq!(flow::number(&p, 110), 3);
+    d.gain_exp(&mut p, 1);
+    assert_eq!(flow::number(&p, 110), 4);
+    assert_eq!(flow::number(&p, 111), 0);
+
+    // The last threshold is 31 EXP. Levels eight and nine have different bonuses.
+    for (level, award, remainder, gains, points) in [
+        (8, 31, 0, 1, 7),
+        (8, 65, 3, 2, 14),
+        (9, 30, 30, 0, 0),
+        (9, 32, 1, 1, 7),
+    ] {
+        let mut p = Progress::default();
+        p.vm.vars.set((2, 110), level);
+        d.gain_exp(&mut p, award);
+        for (key, expected) in [(110, 9), (111, remainder), (359, gains), (139, points)] {
+            assert_eq!(
+                flow::number(&p, key),
+                expected,
+                "level {level}, award {award}, C{key}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_costs_use_separate_player_limits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = combat_start(root.path(), profile.path())?;
+    select(&mut game, 113);
+    send(&mut game, "board:attack", 0, "Dungeon");
+    let first = checkpoint(&mut game, profile.path())?;
+    assert_eq!(
+        (flow::number(&first, 103), flow::number(&first, 106)),
+        (0, 5)
+    );
+    select(&mut game, 113);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let last = checkpoint(&mut game, profile.path())?;
+    assert_eq!(
+        (flow::number(&last, 103), flow::number(&last, 106)),
+        (200, 100)
+    );
+    Ok(())
+}
+
+#[test]
+fn combat_kill_event_runs_per_action_but_only_last_kill_clears() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), profile.path(), Encounter::Pair)?;
+    for _ in 0..3 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let view = select(&mut game, 113);
+    assert_eq!(view.values["board"]["actors"].as_object().unwrap().len(), 2);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let first = checkpoint(&mut game, profile.path())?;
+    for (key, n) in [(270, 1), (273, 1), (279, 0), (718, 1), (719, 0)] {
+        assert_eq!(flow::number(&first, key), n, "C{key}");
+    }
+    assert!(!flow::enabled(&first, 99));
+    assert_eq!(flow::number(&first, 100), 32);
+    select(&mut game, 127);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    send(&mut game, "board:wait", 0, "Dungeon");
+    let last = checkpoint(&mut game, profile.path())?;
+    for (key, n) in [(270, 0), (273, 2), (279, 1), (718, 2), (719, 1)] {
+        assert_eq!(flow::number(&last, key), n, "C{key}");
+    }
+    assert!(flow::enabled(&last, 99));
+    // One surviving attacker deals four more damage before the two-point heal.
+    assert_eq!(flow::number(&last, 100), flow::number(&first, 100) - 4 + 2);
+    Ok(())
+}
+
+#[test]
+fn combat_checkpoint_rewards_and_unlock() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = combat_start(root.path(), profile.path())?;
+    send(&mut game, "board:wait", 0, "Dungeon");
+    let v = select(&mut game, 113);
+    assert!(v.available_actions.contains("board:attack"));
+    let v = send(&mut game, "board:attack", 0, "Dungeon");
+    assert_eq!(v.values["board"]["actors"]["1"]["hp"], 6);
+    send(&mut game, "board:item", 0, "Dungeon");
+    let p = checkpoint(&mut game, profile.path())?;
+    assert_eq!(flow::number(&p, 100), 39);
+    assert_eq!(flow::number(&p, 220), 5);
+    assert_eq!(flow::number(&p, 230), 3);
+    assert_eq!(p.title_state["battle"]["used"]["6"], 1);
+    select(&mut game, 113);
+    let live = send(&mut game, "board:skill", 0, "Dungeon");
+    drop(game);
+    let mut game = dungeon_session(root.path(), profile.path(), Encounter::Single)?;
+    send(&mut game, "logo:skip", 0, "Title");
+    send(&mut game, "title:load", 0, "Load");
+    let v = send(&mut game, "slot:0", 0, "Dungeon");
+    assert_eq!(v.values["board"]["actors"], p.title_state["actors"]);
+    assert!(!v.available_actions.contains("board:item"));
+    select(&mut game, 113);
+    let v = send(&mut game, "board:skill", 0, "Dungeon");
+    for key in ["board", "board_log", "board_status"] {
+        assert_eq!(v.values[key], live.values[key], "{key}");
+    }
+    assert_eq!(v.values["board"]["actors"], json!({}));
+    assert!(
+        v.values["board_log"]
+            .as_str()
+            .unwrap()
+            .contains("Enemy HP -12")
+    );
+    assert!(
+        v.values["board"]["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["index"] == 111 && t["cost"] == 1)
+    );
+    assert!(
+        !game
+            .dispatch(SemanticAction {
+                target: "board:skill".into(),
+                ..Default::default()
+            })
+            .diag
+            .accepted
+    );
+    send(&mut game, "board:return", 0, "Dungeon");
+    send(&mut game, "board:confirm", 0, "Office");
+    let end = checkpoint(&mut game, profile.path())?;
+    for (k, n) in [
+        (270, 0),
+        (273, 1),
+        (276, 1),
+        (279, 1),
+        (111, 11),
+        (50, flow::number(&p, 50) + 6),
+        (717, 16),
+        (715, 19),
+    ] {
+        assert_eq!(flow::number(&end, k), n, "C{k}");
+    }
+    assert_eq!(end.title_state["campaign"]["materials"]["4"]["count"], 8);
+    Ok(())
+}
+
+#[test]
+fn defeat_uses_exit_events_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = combat_start(root.path(), profile.path())?;
+    for _ in 0..50 {
+        let step = game.dispatch(SemanticAction {
+            target: "board:wait".into(),
+            ..Default::default()
+        });
+        assert!(step.diag.accepted, "{}", step.diag.reason);
+        if step.view.projection.screen_id == "Office" {
+            break;
+        }
+    }
+    assert!(
+        !game
+            .dispatch(SemanticAction {
+                target: "board:wait".into(),
+                ..Default::default()
+            })
+            .diag
+            .accepted
+    );
+    let end = checkpoint(&mut game, profile.path())?;
+    for (k, n) in [
+        (100, 0),
+        (102, 0),
+        (240, 2),
+        (111, 0),
+        (712, 0),
+        (714, 18),
+        (715, 19),
+    ] {
+        assert_eq!(flow::number(&end, k), n, "C{k}");
+    }
+    assert_eq!(end.title_state["campaign"]["materials"]["4"]["count"], 7);
     Ok(())
 }

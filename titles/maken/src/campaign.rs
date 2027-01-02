@@ -27,7 +27,7 @@ pub(super) struct CampaignState {
 #[serde(crate = "aoi_core::adapter::serde")]
 pub(super) struct Stock {
     pub count: i32,
-    received: i32,
+    pub(super) received: i32,
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(crate = "aoi_core::adapter::serde")]
@@ -247,39 +247,7 @@ impl Data {
                     .wrapping_add(v.number(&a[1])?)
                     .wrapping_mul(60)
                     .wrapping_add(v.number(&a[2])?);
-                let previous = v.get((2, 226));
-                for key in [221, 226, 231] {
-                    let t = v.get((2, key)).wrapping_add(seconds);
-                    v.set((2, key), t);
-                }
-                let time = v.get((2, 226));
-                for (key, n) in [
-                    (222, time / 86400),
-                    (223, time / 3600 % 24),
-                    (224, time / 60 % 60),
-                    (225, time % 60),
-                ] {
-                    v.set((2, key), n);
-                }
-                let mut phase = 1;
-                if let Some(schedule) = self.by_id("numdata.obj", 11) {
-                    phase = 3;
-                    for j in 0..4 {
-                        let at = int(schedule, 2 + 4 * j)
-                            .wrapping_mul(3600)
-                            .wrapping_add(int(schedule, 3 + 4 * j).wrapping_mul(60))
-                            .wrapping_add(int(schedule, 4 + 4 * j));
-                        if time % 86400 < at {
-                            break;
-                        }
-                        phase = j as i32;
-                    }
-                }
-                v.set((2, 227), phase);
-                let delta = time / 86400 - previous / 86400;
-                if delta != 0 {
-                    self.add_turn(vm, delta);
-                }
+                self.advance_time(vm, seconds);
             }
             0xc6 => c.quest_check(self, vm, state),
             0xd0 => {
@@ -495,6 +463,46 @@ impl Data {
         c.store(state);
         Ok(())
     }
+    pub(super) fn advance_time(&self, vm: &mut Vm, seconds: i32) {
+        let v = &mut vm.vars;
+        let previous = v.get((2, 226));
+        for key in [221, 226, 231] {
+            let t = v.get((2, key)).wrapping_add(seconds);
+            v.set((2, key), t);
+        }
+        self.set_time(vm, previous);
+    }
+    pub(super) fn set_time(&self, vm: &mut Vm, previous: i32) {
+        let v = &mut vm.vars;
+        let time = v.get((2, 226));
+        for (key, n) in [
+            (222, time / 86400),
+            (223, time / 3600 % 24),
+            (224, time / 60 % 60),
+            (225, time % 60),
+        ] {
+            v.set((2, key), n);
+        }
+        let mut phase = 1;
+        if let Some(schedule) = self.by_id("numdata.obj", 11) {
+            phase = 3;
+            for j in 0..4 {
+                let at = int(schedule, 2 + 4 * j)
+                    .wrapping_mul(3600)
+                    .wrapping_add(int(schedule, 3 + 4 * j).wrapping_mul(60))
+                    .wrapping_add(int(schedule, 4 + 4 * j));
+                if time % 86400 < at {
+                    break;
+                }
+                phase = j as i32;
+            }
+        }
+        v.set((2, 227), phase);
+        let delta = time / 86400 - previous / 86400;
+        if delta != 0 {
+            self.add_turn(vm, delta);
+        }
+    }
     pub(super) fn add_turn(&self, vm: &mut Vm, n: i32) {
         let v = &mut vm.vars;
         let turn = v.get((2, 30)).wrapping_add(n);
@@ -524,8 +532,23 @@ impl Data {
         first: i32,
         last: i32,
     ) -> std::result::Result<i32, VmError> {
-        let (low, high) = (int(r, col), int(r, col + 1));
-        let key = name(r, key_col);
+        Ok(self.curve_between(
+            [int(r, col), int(r, col + 1)],
+            name(r, key_col),
+            level,
+            first,
+            last,
+        ))
+    }
+
+    pub(super) fn curve_between(
+        &self,
+        [low, high]: [i32; 2],
+        key: &str,
+        level: i32,
+        first: i32,
+        last: i32,
+    ) -> i32 {
         if key != "*"
             && let Some(curve) = self
                 .tables
@@ -534,9 +557,9 @@ impl Data {
         {
             let scale = int(curve, 2);
             let percent = sample(curve, level);
-            return Ok(interpolate(percent, 0, 100, low, high, scale));
+            return interpolate(percent, 0, 100, low, high, scale);
         }
-        Ok(interpolate(level, first, last, low, high, 0))
+        interpolate(level, first, last, low, high, 0)
     }
 }
 pub(super) fn sample(curve: &[Cell], level: i32) -> i32 {
@@ -556,7 +579,7 @@ pub(super) fn sample(curve: &[Cell], level: i32) -> i32 {
         int(curve, 2),
     )
 }
-fn interpolate(x: i32, a: i32, b: i32, low: i32, high: i32, mode: i32) -> i32 {
+pub(super) fn interpolate(x: i32, a: i32, b: i32, low: i32, high: i32, mode: i32) -> i32 {
     if a == b {
         return low;
     }

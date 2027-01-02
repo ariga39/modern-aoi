@@ -128,9 +128,55 @@ impl Data {
                 if name == "Dungeon"
                     && let Some(board) = self.board_view(p)
                 {
+                    let selected = board["selected"].as_u64();
+                    let enemy = board["actors"]
+                        .as_object()
+                        .and_then(|m| {
+                            m.values()
+                                .find(|v| selected.is_some() && v["tile"].as_u64() == selected)
+                        })
+                        .map_or_else(String::new, |v| format!("   Enemy HP {}", v["hp"]));
+                    v.values.insert(
+                        "board_status".into(),
+                        json!(format!(
+                            "HP {}/{}   Fatigue {}   Curse {}   Clock {}{}",
+                            number(p, 100),
+                            number(p, 101),
+                            number(p, 106),
+                            number(p, 103),
+                            number(p, 220),
+                            enemy
+                        )),
+                    );
+                    let battle = &p.title_state["battle"];
+                    v.values.insert(
+                        "board_log".into(),
+                        json!(format!(
+                            "{}   {}   {}",
+                            battle["previous"].as_str().unwrap_or_default(),
+                            battle["log"].as_str().unwrap_or_default(),
+                            battle["reward"].as_str().unwrap_or_default()
+                        )),
+                    );
                     v.values.insert("board".into(), board);
                     if !confirming {
                         a.insert("board:select".into());
+                        if self.by_id("numdata.obj", 261).is_some() {
+                            a.insert("board:wait".into());
+                            v.values.insert("board:wait".into(), json!(true));
+                            v.values.insert("board_wait_label".into(), json!("Wait"));
+                        }
+                        let commands = self.commands(p).unwrap_or_else(|err| {
+                            v.values.insert("board_log".into(), json!(err.to_string()));
+                            vec![]
+                        });
+                        for cmd in commands {
+                            let target = format!("board:{}", cmd.target);
+                            a.insert(target.clone());
+                            v.values.insert(target, json!(true));
+                            v.values
+                                .insert(format!("board_{}_label", cmd.target), json!(cmd.label));
+                        }
                     }
                     for (action, show, label) in [
                         ("return", enabled(p, 44) && !confirming, "Return to town"),
@@ -559,6 +605,15 @@ impl Data {
                 }
                 run = (command && self.invoke_slot(p, 14)?) || self.resume_room(p)?;
             }
+            "board:wait" if screen(p) == "Dungeon" => run = self.wait_turn(p)?,
+            "board:attack" | "board:skill" | "board:item" if screen(p) == "Dungeon" => {
+                let cmd = self
+                    .commands(p)?
+                    .into_iter()
+                    .find(|c| target.strip_prefix("board:") == Some(c.target))
+                    .ok_or("unavailable combat action")?;
+                run = self.perform(p, cmd)?;
+            }
             "board:select" if screen(p) == "Dungeon" => {
                 let pos = serde_json::from_value(action.value.clone())?;
                 run = self.select_tile(p, pos)?;
@@ -950,6 +1005,9 @@ impl Data {
                 p.vm.vars.set((2, 260 + i as u16), n);
             }
         }
+        if slot == 16 && self.program.contains_key("ev16.box") {
+            p.vm.boxes.entry(slot).or_insert_with(|| "ev16.box".into());
+        }
         let started = script_rt::prepare_event_slot(
             &self.program,
             p,
@@ -978,7 +1036,15 @@ impl Data {
                 (291, int(dungeon, 15)),
                 (5, 2),
                 (240, 0),
+                (220, 0),
+                (221, 0),
                 (228, 0),
+                (230, 0),
+                (231, 0),
+                (276, 0),
+                (277, 0),
+                (278, 0),
+                (279, 0),
                 (202, 0),
                 (233, int(dungeon, 7)),
             ] {
@@ -1081,7 +1147,7 @@ impl Data {
 
     // Save the continuation before starting a script. A line or dialog may
     // suspend the slot, including across a cold load.
-    fn resume_room(&self, p: &mut Progress) -> Result<bool> {
+    pub(super) fn resume_room(&self, p: &mut Progress) -> Result<bool> {
         loop {
             let (next, slot) = match p.title_state["room_phase"].take().as_str() {
                 Some("move") => {
@@ -1107,6 +1173,12 @@ impl Data {
                 Some("travel") => {
                     if !enabled(p, 50) {
                         let [x, y, room] = self.adjacent_room(p).ok_or("missing adjacent room")?;
+                        if !enabled(p, 55) {
+                            let old = number(p, 226);
+                            let seconds = battle::percent(self.clock_seconds(22), number(p, 238));
+                            p.vm.vars.set((2, 226), old.wrapping_add(seconds));
+                            self.set_time(&mut p.vm, old);
+                        }
                         for (key, value) in [
                             (203, x),
                             (204, y),
@@ -1130,6 +1202,9 @@ impl Data {
                 }
                 Some("enter") => {
                     p.title_state["actors"] = json!(null);
+                    p.title_state["battle"]["reward"] = json!(null);
+                    p.title_state["battle"]["log"] = json!(null);
+                    p.title_state["battle"]["previous"] = json!(null);
                     p.vm.vars.set((4, 56), 0);
                     for key in 273..=275 {
                         p.vm.vars.set((2, key), 0);
@@ -1141,6 +1216,30 @@ impl Data {
                     self.place_units(p)?;
                     ("ready", 12)
                 }
+                Some("defeat") => {
+                    p.vm.vars.set((2, 240), 2);
+                    ("settle", 18)
+                }
+                // Slot 16 observes kills. Its script gates the exit, and recovery checks the room separately.
+                Some("kill") => ("after_kill", 16),
+                Some("after_kill") => {
+                    self.place_units(p)?;
+                    if number(p, 100) <= 0 {
+                        p.title_state["room_phase"] = json!("defeat");
+                        continue;
+                    }
+                    if number(p, 240) != 0 {
+                        p.title_state["room_phase"] = json!("leave");
+                        continue;
+                    }
+                    self.clear_recovery(p);
+                    let recovery =
+                        serde_json::from_value(p.title_state["battle"]["recovery"].take())?;
+                    if self.elapse(p, recovery)? {
+                        continue;
+                    }
+                    break;
+                }
                 Some("leave") => ("settle", 18),
                 Some("settle") => ("office", 19),
                 Some("office") => {
@@ -1150,6 +1249,7 @@ impl Data {
                     for key in [
                         "unit_positions",
                         "actors",
+                        "battle",
                         "deferred_units",
                         "units_changed",
                         "visited_rooms",
@@ -1168,6 +1268,10 @@ impl Data {
                 }
                 Some("ready") => {
                     self.place_units(p)?;
+                    if number(p, 240) != 0 {
+                        p.title_state["room_phase"] = json!("leave");
+                        continue;
+                    }
                     break;
                 }
                 _ => return Err("invalid dungeon continuation".into()),
@@ -1191,6 +1295,9 @@ impl Data {
     fn enter_dungeon(&self, p: &mut Progress, r: &[aoi_assets::obj::Cell]) -> Result<()> {
         self.load_room(p, r)?;
         self.initialize_leader(p)?;
+        let start = self.clock_seconds(21);
+        p.vm.vars.set((2, 226), start);
+        self.set_time(&mut p.vm, start);
         for (k, n) in [(238, int(r, 12)), (239, int(r, 13))] {
             p.vm.vars.set((2, k), n);
         }

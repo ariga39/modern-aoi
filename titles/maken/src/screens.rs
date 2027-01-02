@@ -132,7 +132,17 @@ pub fn blueprint(id: &str, catalog: &super::media::Catalog) -> Result<ScreenBlue
                 }
                 nodes.push(button("ofc_e03", "open:log", 2));
             } else {
-                for (action, x) in [("return", 16), ("confirm", 16), ("cancel", 220)] {
+                nodes.push(text("board_status", [16, 568, 900, 36]));
+                nodes.push(text("board_log", [16, 608, 900, 36]));
+                for (action, x) in [
+                    ("return", 16),
+                    ("confirm", 16),
+                    ("cancel", 220),
+                    ("attack", 220),
+                    ("skill", 424),
+                    ("item", 628),
+                    ("wait", 832),
+                ] {
                     let id = format!("board_{action}");
                     let target = format!("board:{action}");
                     nodes.push(
