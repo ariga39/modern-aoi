@@ -2,16 +2,45 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub type Bank = BTreeMap<u32, i32>;
 #[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(from = "StoredVars")]
 pub struct Vars {
     pub local: Bank,
     pub global: Bank,
     pub scenario: Bank,
     pub strings: BTreeMap<u16, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub local_strings: BTreeMap<u16, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub global_strings: BTreeMap<u16, String>,
 }
+
+// Before scoped strings, v2 stored all three banks in strings. New saves
+// include even empty banks so a scenario-only value stays scenario-only.
+#[derive(Deserialize)]
+struct StoredVars {
+    local: Bank,
+    global: Bank,
+    scenario: Bank,
+    strings: BTreeMap<u16, String>,
+    local_strings: Option<BTreeMap<u16, String>>,
+    global_strings: Option<BTreeMap<u16, String>>,
+}
+
+impl From<StoredVars> for Vars {
+    fn from(saved: StoredVars) -> Self {
+        let (local_strings, global_strings) = match (saved.local_strings, saved.global_strings) {
+            (None, None) => (saved.strings.clone(), saved.strings.clone()),
+            (local, global) => (local.unwrap_or_default(), global.unwrap_or_default()),
+        };
+        Self {
+            local: saved.local,
+            global: saved.global,
+            scenario: saved.scenario,
+            strings: saved.strings,
+            local_strings,
+            global_strings,
+        }
+    }
+}
+
 pub type Key = (u8, u16);
 impl Vars {
     fn bank(&mut self, tag: u8) -> &mut Bank {

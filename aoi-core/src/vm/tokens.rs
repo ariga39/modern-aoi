@@ -223,6 +223,45 @@ mod tests {
     }
 
     #[test]
+    fn legacy_v2_strings_resume_in_each_scope() {
+        let mut saved = serde_json::to_value(Vm::default()).unwrap();
+        saved["vars"] = serde_json::json!({
+            "local": {}, "global": {}, "scenario": {}, "strings": {"1":"old"}
+        });
+        let mut vm: Vm = serde_json::from_value(saved).unwrap();
+        let read = |vars: &Vars, tag| {
+            vars.string(&Operand {
+                tag,
+                value: Value::Variable(1),
+                indirect: vec![],
+            })
+        };
+        let render = |vars: &mut Vars| {
+            let mut line = Message::default();
+            line.append_text("&S1&/&SL1&/&SG1&", vars);
+            line.render(&Translations::default())
+        };
+        assert_eq!(read(&vm.vars, 40), "old");
+        assert_eq!(read(&vm.vars, 72), "old");
+        assert_eq!(render(&mut vm.vars), "old/old/old");
+        vm.vars.strings.insert(1, "scene".into());
+        assert_eq!(render(&mut vm.vars), "scene/old/old");
+        vm.vars.local_strings.insert(1, "outer".into());
+        vm.vars.global_strings.insert(1, "global".into());
+        vm.call_event("inner", 0).unwrap();
+        let mut resumed: Vm = serde_json::from_value(serde_json::to_value(vm).unwrap()).unwrap();
+        assert_eq!(read(&resumed.vars, 40), "");
+        assert_eq!(render(&mut resumed.vars), "scene/&SL1&/global");
+
+        let mut fresh = Vars::default();
+        fresh.strings.insert(1, "scene".into());
+        let mut fresh: Vars = serde_json::from_value(serde_json::to_value(fresh).unwrap()).unwrap();
+        assert_eq!(read(&fresh, 40), "");
+        assert_eq!(read(&fresh, 72), "");
+        assert_eq!(render(&mut fresh), "scene/&SL1&/&SG1&");
+    }
+
+    #[test]
     fn string_writes_respect_scope_and_event_return() {
         let mut vm = Vm::default();
         vm.start("root");

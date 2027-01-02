@@ -34,8 +34,9 @@ struct Frame {
     pc: usize,
     calls: Vec<usize>,
     locals: Bank,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    local_strings: BTreeMap<u16, String>,
+    // A suspended v2 caller without this field used the shared string bank.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_strings: Option<BTreeMap<u16, String>>,
     repeat: bool,
     cards: Vec<u32>,
     cursor: usize,
@@ -288,7 +289,7 @@ impl Vm {
         if self.events.len() >= 128 {
             return Err(VmError::Invalid("event depth".into()));
         }
-        self.frame.local_strings = std::mem::take(&mut self.vars.local_strings);
+        self.frame.local_strings = Some(std::mem::take(&mut self.vars.local_strings));
         self.frame.locals = std::mem::take(&mut self.vars.local);
         self.events.push(std::mem::replace(
             &mut self.frame,
@@ -315,7 +316,10 @@ impl Vm {
     }
     fn exit(&mut self) -> bool {
         if let Some(mut f) = self.events.pop() {
-            self.vars.local_strings = std::mem::take(&mut f.local_strings);
+            self.vars.local_strings = f
+                .local_strings
+                .take()
+                .unwrap_or_else(|| self.vars.strings.clone());
             self.vars.local = std::mem::take(&mut f.locals);
             self.frame = f;
             false
@@ -704,4 +708,27 @@ fn frame_validation_checks_suspended_scripts_and_end_pc() {
     assert!(!vm.valid_for(&p));
     vm.start("demo");
     assert!(vm.valid_for(&p));
+}
+
+#[test]
+fn suspended_empty_string_bank_is_distinct_from_a_legacy_caller() {
+    let mut vm = Vm::default();
+    vm.vars.strings.insert(1, "shared".into());
+    vm.call_event("child", 0).unwrap();
+    let mut saved = serde_json::to_value(vm).unwrap();
+    let mut fresh: Vm = serde_json::from_value(saved.clone()).unwrap();
+    assert!(!fresh.exit());
+    assert!(fresh.vars.local_strings.is_empty());
+
+    for key in ["local_strings", "global_strings"] {
+        saved["vars"].as_object_mut().unwrap().remove(key);
+    }
+    saved["events"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("local_strings");
+    let mut legacy: Vm = serde_json::from_value(saved).unwrap();
+    legacy.vars.local_strings.insert(1, "child".into());
+    assert!(!legacy.exit());
+    assert_eq!(legacy.vars.local_strings[&1], "shared");
 }
