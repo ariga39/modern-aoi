@@ -16,6 +16,7 @@ use aoi_core::{
     blueprint::MediaId,
     profile::{Profile, Progress},
     session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
+    spact_rt::{Grid, MotionSprite, Pose},
     text::Translations,
 };
 
@@ -60,15 +61,159 @@ fn cutin_motion(data: &Data, name: &str) -> Option<CutinMotion> {
         })
 }
 
+fn unit_entry(data: &Data, image: &str, pose: Pose) -> Option<String> {
+    if pose == Pose::default() {
+        return data.unit_sprite(image);
+    }
+    let mut keys = image.strip_prefix("@p:")?.split(',');
+    let actor = data.unit_paths.get(&format!("0/{}", keys.next()?))?;
+    let action = data.unit_paths.get(&format!("1/{}", keys.next()?))?;
+    let facing = data.unit_paths.get(&format!("2/{}", keys.next()?))?;
+    let action = pose.action.map_or(action.as_str(), |id| match id {
+        0 => "a",
+        2 => "ac",
+        3 => "ad",
+        4 => "ae",
+        _ => "b",
+    });
+    let facing = pose.direction.map_or(facing.as_str(), |dir| match dir {
+        [true, true] => "1",
+        [true, false] => "0",
+        [false, true] => "2",
+        [false, false] => "3",
+    });
+    let entry = format!("{actor}{action}{facing}.agf");
+    data.assets
+        .contains(&("unit".into(), entry.clone()))
+        .then_some(entry)
+}
+
+fn unit_grid(data: &Data, image: &str, pose: Pose) -> Result<Grid> {
+    let Some(mount) = &data.mount else {
+        return Ok(Grid::default());
+    };
+    let Some(file) = unit_entry(data, image, pose) else {
+        return Ok(Grid::default());
+    };
+    let (bytes, len) = mount.read_prefix("unit", &file, 124)?;
+    let h = aoi_assets::agf::header_prefix(&bytes, len)?;
+    let [w, hgt] = h.cell;
+    let count = u32::from_le_bytes(bytes[100..104].try_into()?);
+    if ![w, hgt].iter().all(|x| x.is_finite() && *x >= 1.)
+        || h.frame[0] as f32 % w != 0.
+        || h.frame[1] as f32 % hgt != 0.
+    {
+        return Err("invalid motion sheet dimensions".into());
+    }
+    Ok(Grid {
+        cols: (h.frame[0] as f32 / w) as u32,
+        rows: (h.frame[1] as f32 / hgt) as u32,
+        count,
+    })
+}
+
+fn motion_variants(cards: &[super::rules::ComboCardView]) -> Vec<i32> {
+    // The resolver searches in reverse insertion order. Skills take priority
+    // over strict power majorities by owner, then attribute.
+    let mut variants = Vec::new();
+    let total = cards.iter().map(|c| i64::from(c.power)).sum::<i64>();
+    for (offset, range) in [(0, 1..=5), (5, 1..=2)] {
+        if let Some(id) = range.into_iter().find(|&id| {
+            2 * cards
+                .iter()
+                .filter(|c| {
+                    if offset == 0 {
+                        c.attr == id
+                    } else {
+                        c.owner == id
+                    }
+                })
+                .map(|c| i64::from(c.power))
+                .sum::<i64>()
+                > total
+        }) {
+            variants.push(offset + id)
+        }
+    }
+    variants.extend(
+        (0..8)
+            .filter(|&skill| cards.iter().any(|c| c.skill_flag == skill))
+            .map(|skill| 20 + skill),
+    );
+    variants
+}
+
+fn action_motion(data: &Data, id: i32, size: u8, variants: &[i32], margin: i32) -> Option<String> {
+    let suffixes: &[char] = match margin {
+        10.. => &['c', 'b', 'a'],
+        5..=9 => &['b', 'a'],
+        0..=4 => &['a'],
+        ..=-10 => &['x', 'y', 'z'],
+        -9..=-5 => &['y', 'z'],
+        _ => &['z'],
+    };
+    let mut size = size;
+    for id in [id, 0] {
+        let min = if size <= 2 { 0 } else { size };
+        for size in (min..=size).rev() {
+            for variant in variants.iter().rev().copied().chain([0]) {
+                for suffix in suffixes {
+                    let name = format!("ra{id:02}{}{variant:02}{suffix}", char::from(b'a' + size));
+                    if data.motion("unit", &name).is_some() {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+        size = min;
+    }
+    let base = if margin < 0 { "ra00a00z" } else { "ra00a00a" };
+    data.motion("unit", base).map(|_| base.into())
+}
+
+fn enter_room(data: &Data, st: &mut KaitouState, guard: Option<i32>) {
+    let Some(room) = st
+        .campaign
+        .raid
+        .as_ref()
+        .and_then(|r| current_room(r, &data.tables))
+    else {
+        return;
+    };
+    let id = match guard {
+        Some(id) => data.tables.room_types.iter().find(|def| def.id == id),
+        None => super::raid::obstacle(room, &data.tables),
+    }
+    .map_or(0, |def| def.motion_id);
+    let size = room.motion_sizes[usize::from(guard.is_some())];
+    st.ui.unit_motion = Default::default();
+    let base_size = if matches!(size, 2 | 3) { 1 } else { size };
+    st.ui.unit_motion.action = [(id, size), (0, base_size), (0, 0)]
+        .into_iter()
+        .map(|(id, size)| format!("ra{id:02}{}", char::from(b'a' + size)))
+        .find(|name| data.motion("unit", name).is_some());
+}
+
 pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<Vec<AudioCmd>> {
     let mut audio = Vec::new();
     if matches!(st.screen, Screen::InfiltrationWnd | Screen::BuildResult) {
+        if n == 0
+            && st.ui.unit_motion.action.is_none()
+            && !st.ui.unit_motion.scripted
+            && st.ui.unit_motion.elapsed() == 0
+        {
+            enter_room(data, st, None);
+        }
         let player = &mut st.ui.unit_motion;
         let unit = match &player.action {
             Some(name) => data.motion("unit", name),
             None => data.motions_for("unit", "mu00").next(),
         };
-        audio.extend(player.advance(unit.as_ref(), n)?);
+        audio.extend(
+            player.advance_selected(unit.as_ref(), None, n, |image, pose| {
+                unit_grid(data, image, pose)
+            })?,
+        );
     }
     if n > 0
         && !st.ui.cutin_motion.scripted
@@ -87,6 +232,7 @@ pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<Vec<Audi
             motion.as_ref().map(|m| &m.script),
             motion.as_ref().and_then(|m| m.target),
             n,
+            |_, _| Ok(Default::default()),
         )?);
         if (motion.is_none() && st.ui.cutin_motion.elapsed() >= 60)
             || (n > 0 && st.ui.cutin_motion.player.is_finished() && name.starts_with("acc_c"))
@@ -257,12 +403,32 @@ pub fn populate_projection(
     let zh = !translations.is_empty();
     if st.screen == Screen::InfiltrationWnd
         && let Some(name) = &st.ui.cutin
-        && (!st.ui.cutin_motion.scripted || st.ui.cutin_motion.frame.is_some())
     {
-        proj.tracks.insert(
-            "cutin".into(),
-            media(B, st.ui.cutin_motion.frame.as_deref().unwrap_or(name)),
-        );
+        let player = &st.ui.cutin_motion;
+        if !player.scripted {
+            proj.tracks.insert("cutin".into(), media(B, name));
+        } else {
+            let mut extra = 0;
+            let mut primary = false;
+            for (rank, s) in layers(player)
+                .into_iter()
+                .filter(|s| !s.image.starts_with('@'))
+                .take(super::bp_raid::UNIT_LAYERS)
+                .enumerate()
+            {
+                let image = direct_name(&s.image);
+                let key = if !primary && player.frame.as_ref() == Some(&image) {
+                    primary = true;
+                    "cutin".into()
+                } else {
+                    extra += 1;
+                    format!("cutin_{extra}")
+                };
+                proj.values
+                    .insert(format!("track_order:{key}"), rank.into());
+                project_sprite(proj, key, media(B, &image), s, false);
+            }
+        }
     }
     if st.screen == Screen::InfiltrationWnd
         && let Some(r) = &st.campaign.raid
@@ -703,6 +869,57 @@ pub(super) fn card(data: &Data, prefix: &str, id: i32) -> MediaId {
     }
 }
 
+fn layers(player: &super::state::SpActPlayer) -> Vec<&MotionSprite> {
+    let mut sprites: Vec<_> = player
+        .player
+        .sprites
+        .values()
+        .flat_map(|slots| slots.values())
+        .filter(|s| !s.image.is_empty())
+        .collect();
+    sprites.sort_by_key(|s| s.position[2]);
+    sprites
+}
+
+fn project_sprite(
+    proj: &mut TitleProjection,
+    key: String,
+    media: MediaId,
+    s: &MotionSprite,
+    map: bool,
+) {
+    use serde_json::json;
+    let [x, y, _] = s.position;
+    if s.positioned || s.position != [0; 3] {
+        let field = if map { "track_offset" } else { "track_pos" };
+        proj.values.insert(format!("{field}:{key}"), json!([x, y]));
+    }
+    if s.grid.cols > 1 || s.grid.rows > 1 {
+        proj.values.insert(
+            format!("track_grid:{key}"),
+            json!([s.grid.cols, s.grid.rows, s.frame]),
+        );
+    }
+    if s.zoom != [1.; 2] {
+        proj.values
+            .insert(format!("track_scale:{key}"), json!(s.zoom));
+    }
+    if s.alpha != 255 || s.color[3] != 0 {
+        let [r, g, b, amount] = s.color;
+        let channel = |v: i32| 1. - (255 - v) as f64 * amount as f64 / 65025.;
+        proj.values.insert(
+            format!("track_color:{key}"),
+            json!([channel(r), channel(g), channel(b), s.alpha as f64 / 255.]),
+        );
+    }
+    proj.tracks.insert(key, media);
+}
+
+fn direct_name(image: &str) -> String {
+    let image = image.to_ascii_lowercase();
+    image.strip_suffix(".agf").unwrap_or(&image).to_owned()
+}
+
 fn project_rooms(
     data: &Data,
     r: &RaidState,
@@ -713,33 +930,30 @@ fn project_rooms(
     proj: &mut TitleProjection,
 ) {
     let t = &data.tables;
-    let tracks = &mut proj.tracks;
+    let sprites = layers(unit);
     if !map {
-        let mut sprites: Vec<_> = unit
-            .sprites
-            .values()
-            .flat_map(|slots| slots.values())
-            .filter_map(|sprite| {
-                data.unit_sprite(&sprite.image)
-                    .map(|entry| (sprite.position, entry))
-            })
-            .collect();
-        sprites.sort_by_key(|(position, _)| position[2]);
-        for (i, ([x, y, _], entry)) in sprites
-            .into_iter()
-            .take(super::bp_raid::UNIT_LAYERS)
-            .enumerate()
-        {
-            proj.values
-                .insert(format!("track_pos:actor_{i}"), serde_json::json!([x, y]));
-            tracks.insert(
+        let resolved = sprites.into_iter().filter_map(|sprite| {
+            let entry = unit_entry(data, &sprite.image, sprite.pose).or_else(|| {
+                let entry = media("unit", &direct_name(&sprite.image)).entry;
+                data.assets
+                    .contains(&("unit".into(), entry.clone()))
+                    .then_some(entry)
+            })?;
+            Some((sprite, entry))
+        });
+        for (i, (sprite, entry)) in resolved.take(super::bp_raid::UNIT_LAYERS).enumerate() {
+            project_sprite(
+                proj,
                 format!("actor_{i}"),
                 MediaId {
                     archive: "unit".into(),
                     entry,
                 },
+                sprite,
+                false,
             );
         }
+        let tracks = &mut proj.tracks;
         tracks.insert("interior".into(), media(B, "landbg00"));
         if let Some(room) = current_room(r, t) {
             let base = format!("m{:03}", room.interior_id);
@@ -786,17 +1000,33 @@ fn project_rooms(
             adjacent.iter().any(|rm| rm.id == id).into(),
         );
         if current {
-            if let Some(name) = unit.frame.as_deref() {
-                tracks.insert(format!("unit_{id}"), media("unit", name));
-            } else if !unit.scripted
-                || unit.action.is_some()
-                || data.assets.contains(&("unit".into(), "mu00a0.agf".into()))
-            {
-                tracks.insert(format!("unit_{id}"), media("unit", "mu00a0"));
+            // Room actions and map actors use separate media.
+            let mut actors = sprites
+                .iter()
+                .filter(|s| !s.image.starts_with('@') && unit.action.is_none());
+            for (prefix, base) in [("unit", "mu00a0"), ("partner", "mu01a0")] {
+                let key = format!("{prefix}_{id}");
+                if let Some(sprite) = actors.next() {
+                    project_sprite(
+                        proj,
+                        key,
+                        media("unit", &direct_name(&sprite.image)),
+                        sprite,
+                        true,
+                    );
+                } else if prefix == "partner"
+                    || !unit.scripted
+                    || unit.action.is_some()
+                    || data
+                        .assets
+                        .contains(&("unit".into(), format!("{base}.agf")))
+                {
+                    proj.tracks.insert(key, media("unit", base));
+                }
             }
-            tracks.insert(format!("partner_{id}"), media("unit", "mu01a0"));
         } else if !r.cleared_rooms.contains(&id) {
-            tracks.insert(format!("marker_{id}"), media(B, "act_g00"));
+            proj.tracks
+                .insert(format!("marker_{id}"), media(B, "act_g00"));
         }
     }
 }
@@ -817,7 +1047,7 @@ pub(super) fn play_room(data: &Data, st: &mut KaitouState, p: &mut Progress) -> 
         .iter()
         .position(|b| b.id == before.build_id);
     let vigilance = building.map(|i| (i, st.campaign.buildings[i].vigilance));
-    resolve_play(&mut st.campaign, t, &mut p.vm.rng, guard_id)
+    let (_, cards, margin) = resolve_play(&mut st.campaign, t, &mut p.vm.rng, guard_id)
         .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
     st.ui.hand_page = 0;
     st.ui.vigilance_raised |=
@@ -825,11 +1055,8 @@ pub(super) fn play_room(data: &Data, st: &mut KaitouState, p: &mut Progress) -> 
     let raid = st.campaign.raid.as_ref().ok_or("not in raid")?;
     let success = raid.played_history.last().is_some_and(|turn| turn.success);
     let (id, size) = raid.motion.unwrap_or_default();
-    let suffix = if success { 'a' } else { 'z' };
-    let action = [(id, size), (0, size), (0, 0)]
-        .into_iter()
-        .map(|(id, size)| format!("ra{id:02}{}00{suffix}", char::from(b'a' + size)))
-        .find(|name| data.motion("unit", name).is_some());
+    let variants = motion_variants(&cards);
+    let action = action_motion(data, id, size, &variants, margin);
     if let Some(action) = action {
         st.ui.unit_motion = Default::default();
         st.ui.unit_motion.action = Some(action);
@@ -1004,6 +1231,7 @@ pub fn apply_action(
             let index = st.office.room.take().ok_or("missing room focus")?;
             let id = adjacent_rooms(raid, t).get(index).ok_or("missing room")?.id;
             move_room(raid, t, id)?;
+            enter_room(data, st, None);
             st.campaign.route_view_visible = false;
         }
         "raid:move" => {
@@ -1015,6 +1243,7 @@ pub fn apply_action(
                 .ok_or("missing room id")?
                 .parse()?;
             move_room(st.campaign.raid.as_mut().ok_or("not in raid")?, t, id)?;
+            enter_room(data, st, None);
             st.campaign.route_view_visible = false;
         }
         "raid:select_card" | "raid:confirm_card" => {
@@ -1060,10 +1289,14 @@ pub fn apply_action(
                 st.office.room = None;
                 let id = default_move(r, t).ok_or("no route")?;
                 move_room(r, t, id)?;
+                enter_room(data, st, None);
                 st.campaign.route_view_visible = false;
                 return Ok(Some(audio));
             }
             let guard = roll_guard(&st.campaign, t, &mut p.vm.rng)?;
+            if guard.is_some() {
+                enter_room(data, st, guard);
+            }
             p.vm.vars.set((2, 364), guard.unwrap_or(0));
             p.vm.vars.set((2, 350), if guard.is_some() { 2 } else { 1 });
             p.vm.vars.set((2, 940), 0);
@@ -1192,4 +1425,54 @@ fn audio_regression_leading_silence_is_one_alternative() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(draws, [None, Some("valid.aog".into())].into());
     assert_eq!(data.audio_token("*"), None);
+}
+
+#[test]
+fn variant_and_concurrent_tracks_survive_cold_load() {
+    let mut data = Data::default();
+    for name in ["ra04b00a", "ra04b06b", "ra04b20a"] {
+        let script=aoi_assets::spact::script(b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 2\nTL 0 3 1\nFREE TLPLAY 1\nSP 0 LOAD one.agf 0\nPLAY SP 0 POS 20 40 2 4\nTL 1 2 1\nSP 0 LOAD two.agf 0\nPLAY SP 0 POS 8 4 0 4").unwrap();
+        data.motions.insert(("unit".into(), name.into()), script);
+    }
+    let mut st = KaitouState {
+        screen: Screen::InfiltrationWnd,
+        ..Default::default()
+    };
+    use super::rules::ComboCardView;
+    let first = ComboCardView {
+        card_id: 1,
+        owner: 1,
+        attr: 2,
+        power: 6,
+        skill_flag: 0,
+    };
+    let second = ComboCardView {
+        card_id: 2,
+        owner: 2,
+        attr: 3,
+        power: 4,
+        skill_flag: -1,
+    };
+    let variants = motion_variants(&[first, second]);
+    assert_eq!(variants, [2, 6, 20]);
+    assert_eq!(
+        motion_variants(&[ComboCardView { power: 4, ..first }, second]),
+        [20]
+    );
+    assert_eq!(
+        action_motion(&data, 4, 2, &[2, 6], 5).as_deref(),
+        Some("ra04b06b")
+    );
+    assert_eq!(
+        action_motion(&data, 4, 1, &[2, 6], 4).as_deref(),
+        Some("ra04b00a")
+    );
+    st.ui.unit_motion.action = action_motion(&data, 4, 1, &variants, 10);
+    assert_eq!(st.ui.unit_motion.action.as_deref(), Some("ra04b20a"));
+    tick(&data, &mut st, 1).unwrap();
+    let mut cold = KaitouState::from_value(&st.to_value().unwrap()).unwrap();
+    tick(&data, &mut cold, 1).unwrap();
+    let sprites = &cold.ui.unit_motion.player.sprites;
+    assert_eq!(sprites[&0][&0].position, [10, 20, 1]);
+    assert_eq!(sprites[&1][&0].position, [4, 2, 0]);
 }

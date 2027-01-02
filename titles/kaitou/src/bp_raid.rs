@@ -174,6 +174,19 @@ pub(super) fn building_hud() -> Vec<Node> {
     ]
 }
 
+fn motion_track(key: String, x: f32, y: f32, z: i32) -> Node {
+    Node::TimelineTrack {
+        id: key.clone(),
+        placement: aoi_core::blueprint::PlacementRule::TrackPos {
+            key: format!("track_pos:{key}"),
+            fallback_x: x,
+            fallback_y: y,
+        },
+        track_key: key,
+        z,
+    }
+}
+
 pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
     scene.layer(Layer::Background, vec![track("raid_background", 0, 0, 0)]);
     scene.layer(
@@ -186,17 +199,7 @@ pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
                     let mut nodes =
                         vec![track("interior", 291, 0, 1), track("obstacle", 291, 0, 2)];
                     for i in 0..UNIT_LAYERS {
-                        let key = format!("actor_{i}");
-                        nodes.push(Node::TimelineTrack {
-                            id: key.clone(),
-                            track_key: key.clone(),
-                            placement: aoi_core::blueprint::PlacementRule::TrackPos {
-                                key: format!("track_pos:{key}"),
-                                fallback_x: 0.,
-                                fallback_y: 0.,
-                            },
-                            z: 3 + i as i32,
-                        });
+                        nodes.push(motion_track(format!("actor_{i}"), 0., 0., 3 + i as i32));
                     }
                     nodes
                 }),
@@ -318,9 +321,23 @@ pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
             4,
         ));
     }
-    scene
-        .layer(Layer::Hud, n)
-        .layer(Layer::Overlay, vec![track("cutin", 1, 314, 0)]);
+    scene.layer(Layer::Hud, n).layer(
+        Layer::Overlay,
+        (0..=UNIT_LAYERS)
+            .map(|i| {
+                motion_track(
+                    if i == 0 {
+                        "cutin".into()
+                    } else {
+                        format!("cutin_{i}")
+                    },
+                    1.,
+                    314.,
+                    0,
+                )
+            })
+            .collect(),
+    );
 }
 
 fn result() -> Vec<Node> {
@@ -1077,6 +1094,34 @@ mod tests {
                 .starts_with("手札と山札が尽きて逮捕。潜入失敗。")
         );
     }
+    #[test]
+    fn concurrent_map_and_overlay_sprites_keep_separate_transforms() {
+        let (mut data, mut st) = fixture();
+        let script=b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 2\nTL 0 4 1\nFREE TLPLAY 1\nSP 0 LOAD upper.agf 0\nNEXT SP 0 POS 20 40 4 4\nPLAY SP 0 ALPHA 55 4\nTL 1 2 1\nSP 0 LOAD lower.agf 0\nPLAY SP 0 ZOOM 2 3 4";
+        for (a, name) in [("unit", "mu00"), (B, "upper")] {
+            data.motions.insert(
+                (a.into(), name.into()),
+                aoi_assets::spact::script(script).unwrap(),
+            );
+        }
+        st.ui.cutin = Some("upper".into());
+        crate::flow_raid::tick(&data, &mut st, 2).unwrap();
+        let p = view(&data, &st);
+        assert_eq!(p.tracks["unit_41"].entry, "lower.agf");
+        assert_eq!(p.tracks["partner_41"].entry, "upper.agf");
+        assert_eq!(
+            p.values["track_offset:partner_41"],
+            serde_json::json!([10, 20])
+        );
+        assert_eq!(p.tracks["cutin_1"].entry, "lower.agf");
+        assert_eq!(
+            p.values["track_scale:cutin_1"],
+            serde_json::json!([1.5, 2.])
+        );
+        assert_eq!(p.values["track_color:cutin"][3], 155. / 255.);
+        assert_eq!(p.values["track_order:cutin"], 1);
+    }
+
     #[test]
     fn cutin_follows_the_matched_track_and_slot_across_reload() {
         use crate::flow_raid::tick;

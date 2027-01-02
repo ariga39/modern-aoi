@@ -5,6 +5,43 @@ extends "res://tests/test_kaitou_floor_a.gd"
 
 var calendar_seen: bool = false
 
+# Give the inherited geometry checks the current frame crop without changing the blueprint.
+func _verify(parent: Control, specs: Array) -> String:
+	var checked: Array = specs.duplicate()
+	for i: int in specs.size():
+		var spec: Dictionary = specs[i]
+		if spec["kind"] != "TimelineTrack":
+			continue
+		var key: String = spec["track_key"]
+		var grid: Array = _values().get("track_grid:" + key, [])
+		if grid.is_empty():
+			continue
+		if grid.size() != 3:
+			return key + " invalid track grid"
+		var cols: int = BlueprintData.integer(grid[0])
+		var rows: int = BlueprintData.integer(grid[1])
+		var frame: int = BlueprintData.integer(grid[2])
+		if cols <= 0 or rows <= 0 or frame < 0 or frame >= cols * rows:
+			return key + " invalid frame index or dimensions"
+		var data: Dictionary = loader.load_media(BlueprintData.dict(loader.view["tracks"][key]))
+		var cell: Vector2 = Vector2(BlueprintData.number(data["cell_w"]), BlueprintData.number(data["cell_h"]))
+		if cell * Vector2(cols, rows) != AoiSprite.logical(data):
+			return key + " grid disagrees with AGF cell dimensions"
+		if data.has("texture"):
+			var sprite: AoiSprite = parent.get_node_or_null(NodePath(str(spec["id"]))) as AoiSprite
+			var atlas: AtlasTexture = sprite.texture as AtlasTexture if sprite else null
+			if not atlas or not atlas.atlas:
+				return key + " missing frame texture"
+			var logical: Vector2 = Vector2(BlueprintData.number(data["logical_w"]), BlueprintData.number(data["logical_h"]))
+			var pixels: Vector2 = cell * (atlas.atlas.get_size() / logical)
+			var origin: Vector2 = Vector2(frame % cols, floori(float(frame) / cols)) * pixels
+			if atlas.region != Rect2(origin, pixels):
+				return key + " incorrect frame crop"
+		var sliced: Dictionary = spec.duplicate()
+		sliced["crop"] = {"Grid": {"cols": cols, "rows": rows}}
+		checked[i] = sliced
+	return super._verify(parent, checked)
+
 func _first(key: String) -> String:
 	var rows: Array = _rows(key)
 	if not _check(not rows.is_empty(), "No " + key):
@@ -107,7 +144,8 @@ func _exercise() -> void:
 	_expect(_values().get("calendar_date") != date and _values().get("stock") != stock, "Week or stock unchanged")
 	_send("office:prepara")
 	_expect(_screen() == "PreparaWnd", "Preparation guidance replayed")
-	_send("prepara:pick:0")
+	# A fresh deck has no unlocked skill for preparation 0.
+	_send("prepara:pick:1")
 	_send("modal:confirm")
 	await _advance("OfficeWnd")
 	_send("office:gather")
@@ -185,8 +223,10 @@ func _raid() -> void:
 	await _capture("raid_room", "InfiltrationWnd")
 	_send("raid:toggle_map")
 	_expect(BlueprintData.dict(loader.view["variants"])["raid_view"] == "map", "Route map not restored")
-	_send("raid:prep:1")
-	_send("raid:prep:0")
+	for charge: int in 2:
+		if not _check(_actions().has("raid:prep:1"), "Missing preparation charge %d" % (charge + 1)):
+			return
+		_send("raid:prep:1")
 	var route: Array[String] = ["move_103", "move_108"]
 	var moved: bool = false
 	var combo: bool = false
@@ -233,9 +273,17 @@ func _raid() -> void:
 				combo = true
 				await _capture("infiltration", "InfiltrationWnd")
 				await _streamer("infiltration")
+				# The opening cut-in spans 80 animation frames at two frames per default tick.
+				_send("tick", "", 1)
+				_expect(BlueprintData.dict(loader.view["tracks"]).has("cutin"), "Combo cut-in vanished after one tick")
+				var overlay: AoiSprite = loader.find_child("cutin", true, false) as AoiSprite
+				_expect(overlay != null and overlay.visible and overlay.modulate.a > 0 and overlay.modulate.a < 1, "Missing combo fade-in")
+				_send("tick", "", 38)
+				_expect(BlueprintData.dict(loader.view["tracks"]).has("cutin"), "Combo cut-in expired before its final tick")
 				_send("tick", "", 1)
 				_expect(not BlueprintData.dict(loader.view["tracks"]).has("cutin"), "Combo cut-in did not expire")
-			if combo and BlueprintData.number(_values()["power"]) >= BlueprintData.number(_values()["difficulty"]):
+			# Allow one extra point for a guard while saving cards for the storage room.
+			if combo and BlueprintData.number(_values()["power"]) > BlueprintData.number(_values()["difficulty"]):
 				break
 		_send("raid:execute")
 	if not _advance_raid_dialogue():

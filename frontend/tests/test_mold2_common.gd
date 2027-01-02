@@ -118,6 +118,16 @@ func check_variant_dim() -> void:
 	loader.send("cancel")
 	check(loader.dim_z == RenderingServer.CANVAS_ITEM_Z_MIN, "Closed variant retained its shade")
 
+func check_track_scale() -> void:
+	var sprite: AoiSprite = AoiSprite.new()
+	loader.apply_track(sprite, "portrait_0", {}, {"track_scale:portrait_0": 0.75})
+	check(sprite.scale == Vector2(0.75, 0.75), "Scalar portrait scale must apply to both axes")
+	loader.apply_track(sprite, "actor_0", {}, {"track_scale:actor_0": [1.25, 0.5]})
+	check(sprite.scale == Vector2(1.25, 0.5), "Track zoom must preserve independent axes")
+	loader.apply_track(sprite, "actor_0", {}, {})
+	check(sprite.scale == Vector2.ONE, "Reused track retained its previous scale")
+	sprite.free()
+
 func run() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	tmp = args[0]
@@ -132,6 +142,7 @@ func run() -> void:
 		return
 	boot()
 	if args[2] == "save":
+		check_track_scale()
 		check_popup_regions(strip_piece(1280, 720), Vector2(468, 296))
 		check_popup_regions(strip_piece(400, 200), Vector2(56, 72))
 		check_popup_regions(strip_piece(344, 128), Vector2.ZERO)
