@@ -325,8 +325,11 @@ impl Data {
             0xb4 => {
                 if let Ok(slot) = u16::try_from(v.number(&a[0])?) {
                     c.units.remove(&slot);
-                    if let Some(map) = state["unit_positions"].as_object_mut() {
-                        map.remove(&slot.to_string());
+                    state["units_changed"] = json!(true);
+                    for key in ["unit_positions", "actors", "deferred_units"] {
+                        if let Some(map) = state[key].as_object_mut() {
+                            map.remove(&slot.to_string());
+                        }
                     }
                 }
             }
@@ -377,6 +380,7 @@ impl Data {
                             };
                         if let Some(s) = slot {
                             c.units.insert(s, id);
+                            state["units_changed"] = json!(true);
                             state["unit_positions"][s.to_string()] =
                                 json!([x, y, v.number(&a[3])?]);
                         }

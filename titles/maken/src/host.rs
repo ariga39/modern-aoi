@@ -7,6 +7,12 @@ use aoi_core::{
     },
 };
 
+pub(super) const NAMED_EVENT: HostOpcode = HostOpcode {
+    byte: 0x6e,
+    name: "@EVNT",
+    arity: 2,
+};
+
 pub fn opcode(byte: u8) -> Option<HostOpcode> {
     let (name, arity) = match byte {
         0x43 => ("@BGMT", 1),
@@ -128,6 +134,14 @@ impl VmHost for super::Data {
             };
         }
         match h.byte {
+            0x6e => {
+                let name = v.string(&a[1]).to_lowercase();
+                let (file, entry) = self
+                    .events
+                    .get(&name)
+                    .ok_or_else(|| VmError::Invalid("unknown dynamic event".into()))?;
+                vm.call_event(file, *entry)?;
+            }
             0x43 => {
                 let dest = v.key(&a[0])?;
                 v.set(dest, vm.bgm.unwrap_or(-1));

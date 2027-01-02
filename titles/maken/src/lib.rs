@@ -63,8 +63,11 @@ impl Data {
                         if op.opcode == Opcode::Evnt
                             && op.operands[0].indirect.is_empty()
                             && matches!(op.operands[0].value, Value::Integer(-1))
-                            && let Value::Text(name) = &op.operands[1].value
                         {
+                            let Value::Text(name) = &op.operands[1].value else {
+                                op.opcode = Opcode::Host(host::NAMED_EVENT);
+                                continue;
+                            };
                             let (file, index) = events
                                 .get(&name.to_lowercase())
                                 .ok_or_else(|| Error::new(InvalidData, "unknown named event"))?;

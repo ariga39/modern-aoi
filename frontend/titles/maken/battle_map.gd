@@ -64,6 +64,8 @@ func _gui_input(event: InputEvent) -> void:
 		var button: InputEventMouseButton = event as InputEventMouseButton
 		match button.button_index:
 			MOUSE_BUTTON_LEFT:
+				if not BlueprintData.array(loader.view["available_actions"]).has("board:select"):
+					return
 				var point: Vector2 = (button.position + camera - origin).floor()
 				loader.send("board:select", [int(point.x), int(point.y)])
 			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
@@ -74,7 +76,7 @@ func _pan(delta: Vector2) -> void:
 	camera = (camera + delta).round().clamp(Vector2.ZERO, bounds)
 	queue_redraw()
 
-func _paint(media: Variant, point: Vector2, anchored: bool = true, animated: bool = false) -> void:
+func _paint(media: Variant, point: Vector2, anchored: bool = true, animated: bool = false, alpha: float = 1.0) -> void:
 	if media == null:
 		return
 	var data: Dictionary = _image(BlueprintData.dict(media))
@@ -91,7 +93,7 @@ func _paint(media: Variant, point: Vector2, anchored: bool = true, animated: boo
 	var texture: Texture2D = data["texture"]
 	var scale_factor: Vector2 = texture.get_size() / Vector2(BlueprintData.number(data["logical_w"]), BlueprintData.number(data["logical_h"]))
 	var region: Rect2 = Rect2(Vector2(index % grid.x, floori(float(index) / grid.x)) * cell * scale_factor, cell * scale_factor)
-	draw_texture_rect_region(texture, dest, region)
+	draw_texture_rect_region(texture, dest, region, Color(1, 1, 1, alpha))
 
 func _draw() -> void:
 	if state.is_empty():
@@ -122,6 +124,14 @@ func _draw_minimap() -> void:
 	var offset: Vector2 = center - transform * ((extent.get_center() + Vector2(0.5, 0.5)) * 16)
 	draw_set_transform_matrix(Transform2D(transform.x, transform.y, offset))
 	for room: Array in rooms:
-		_paint(state["floor"], _point(room) * 16, false)
+		var walls: int = int(BlueprintData.number(room[2]))
+		if walls < 0:
+			continue
+		var alpha: float = BlueprintData.number(room[3]) / 255.0
+		var pos: Vector2 = _point(room) * 16
+		_paint(state["floor"], pos, false, false, alpha)
+		for i: int in 4:
+			if (walls & (1 << i)) != 0:
+				_paint(state["walls"][i], pos, false, false, alpha)
 	draw_set_transform_matrix(Transform2D.IDENTITY)
 	_paint(state["marker"], center + transform * ((_point(state["room"]) - extent.get_center()) * 16) - Vector2(8, 8), false)
