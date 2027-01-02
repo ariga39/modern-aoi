@@ -40,7 +40,7 @@ fn main() -> Result<()> {
         && args[0] == "inspect"
         && let Title::Fixture(create) = title
     {
-        let (bp, view) = aoi_core::session::preview(create())?;
+        let (bp, view) = aoi_runtime_crux::preview(create())?;
         let errors = aoi_core::ui::contract::validate_blueprint_contract(&bp, &view);
         if !errors.is_empty() {
             return Err(format!("invalid blueprint: {errors:?}").into());
@@ -129,7 +129,7 @@ fn registered_fixtures_boot_with_valid_contracts() -> Result<()> {
     for (id, _) in TITLES {
         assert!(ids.insert(*id));
         if let Title::Fixture(create) = registry::lookup(id)? {
-            let (bp, view) = aoi_core::session::preview(create())?;
+            let (bp, view) = aoi_runtime_crux::preview(create())?;
             assert_eq!(bp.screen_id, view.screen_id);
             assert!(aoi_core::ui::contract::validate_blueprint_contract(&bp, &view).is_empty());
         }

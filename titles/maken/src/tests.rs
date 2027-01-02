@@ -1,5 +1,6 @@
 use super::*;
-use aoi_core::{session::GameSession, ui::contract::validate_blueprint_contract};
+use aoi_core::ui::contract::validate_blueprint_contract;
+use aoi_runtime_crux::Session;
 use std::{fs, path::Path};
 
 fn volume(path: &Path, part: u8, files: &[(&str, Vec<u8>)]) -> io::Result<()> {
@@ -142,7 +143,7 @@ fn load_and_validate() -> Result<()> {
     Ok(())
 }
 
-fn send(s: &mut GameSession, target: &str, value: u32, screen: &str) -> TitleProjection {
+fn send(s: &mut Session, target: &str, value: u32, screen: &str) -> TitleProjection {
     let r = s.dispatch(SemanticAction {
         target: target.into(),
         value: json!(value),
@@ -169,7 +170,7 @@ fn cached_load_page_revalidates_on_restore() -> Result<()> {
     };
     profile.save_with_timestamp(0, "memo".into(), &p, Some(1234567890))?;
     fs::write(tmp.path().join("slot_02.json"), b"{")?;
-    let mut session = GameSession::new(
+    let mut session = Session::new(
         Box::new(Data::load(&mount)?),
         profile,
         Default::default(),
@@ -207,7 +208,7 @@ fn boot_and_replay() -> Result<()> {
     let m = fixture(tmp.path())?;
     let profile = tempfile::tempdir()?;
     let open = || {
-        GameSession::new(
+        Session::new(
             Box::new(Data::load(&m)?),
             Profile::open(profile.path())?,
             Default::default(),
@@ -532,7 +533,7 @@ fn gallery_movie_and_policy() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let mount = gallery_fixture(root)?;
-    let open = || -> Result<GameSession> {
+    let open = || -> Result<Session> {
         let mut d = Data::load(&mount)?;
         d.tables.insert(
             "voice.obj".into(),
@@ -554,7 +555,7 @@ fn gallery_movie_and_policy() -> Result<()> {
         d.program.get_mut("0m0.box").unwrap()[0].code = code;
         let mut profile = Profile::open(root)?;
         profile.global.vars.insert((0x44 << 16) | 11, 1);
-        GameSession::new(Box::new(d), profile, Default::default(), Default::default())
+        Session::new(Box::new(d), profile, Default::default(), Default::default())
     };
     let mut s = open()?;
     let result = s.dispatch(SemanticAction {
@@ -718,7 +719,7 @@ fn streamer_hides_music_and_manual() -> Result<()> {
 fn playback_modes_preserve_panel_and_hidden_box() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let data = Data::load(&fixture(tmp.path())?)?;
-    let mut session = GameSession::new(
+    let mut session = Session::new(
         Box::new(data),
         Profile::open(tmp.path())?,
         Default::default(),
@@ -1132,7 +1133,7 @@ fn carryover_apply_restores_globals_independently_of_minimap() -> Result<()> {
     Ok(())
 }
 
-fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
+fn office_session(root: &Path, profile: &Path) -> Result<Session> {
     dungeon_session(root, profile, Encounter::Exploration)
 }
 
@@ -1162,7 +1163,7 @@ enum Encounter {
     Deferred,
 }
 
-fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<GameSession> {
+fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<Session> {
     use Value::{Integer as N, Omitted as O, Text as T, Variable as V};
     let combat = encounter != Encounter::Exploration;
     let pair = matches!(
@@ -1362,7 +1363,7 @@ fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<
     }
     let mut profile = Profile::open(profile)?;
     profile.global.vars.insert((0x44 << 16) | 10, 1);
-    GameSession::new(Box::new(d), profile, Default::default(), Default::default())
+    Session::new(Box::new(d), profile, Default::default(), Default::default())
 }
 
 #[test]
@@ -1391,7 +1392,7 @@ fn dungeon_scripts_placement_and_return_once() -> Result<()> {
     let rooms = start.values["board"]["rooms"].as_array().unwrap();
     assert!(rooms.contains(&json!([2, 3, 14, 224])));
     assert!(rooms.contains(&json!([2, 2, -1, 128])));
-    let save = |s: &mut GameSession| -> Result<Progress> {
+    let save = |s: &mut Session| -> Result<Progress> {
         send(s, "open:save", 0, "Save");
         send(s, "slot:0", 0, "Save");
         let r = s.dispatch(SemanticAction {
@@ -1402,7 +1403,7 @@ fn dungeon_scripts_placement_and_return_once() -> Result<()> {
         assert!(r.diag.accepted, "{}", r.diag.reason);
         Ok(Profile::open(profile.path())?.load(0)?.unwrap().progress)
     };
-    let walk = |s: &mut GameSession, i| {
+    let walk = |s: &mut Session, i| {
         for _ in 0..2 {
             let step = s.dispatch(SemanticAction {
                 target: "board:select".into(),
@@ -1579,7 +1580,7 @@ fn office_day_cold_reload() -> Result<()> {
                 send(&mut s, "Map", 0, "Map");
                 send(&mut s, "enter:1", 0, screen);
             }
-            let save = |s: &mut GameSession, slot: u8| -> Result<serde_json::Value> {
+            let save = |s: &mut Session, slot: u8| -> Result<serde_json::Value> {
                 send(s, "open:save", 0, "Save");
                 send(s, &format!("slot:{slot}"), 0, "Save");
                 let step = s.dispatch(SemanticAction {
@@ -1638,7 +1639,7 @@ fn counter_in_dialogue_and_history() -> Result<()> {
         i.end_pc = pc + 1;
     }
     data.program.get_mut("init.box").unwrap()[0].code = code;
-    let mut s = GameSession::new(
+    let mut s = Session::new(
         Box::new(data),
         Profile::open(tmp.path())?,
         Default::default(),
@@ -2026,11 +2027,11 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
     );
 }
 
-fn combat_start(root: &Path, profile: &Path) -> Result<GameSession> {
+fn combat_start(root: &Path, profile: &Path) -> Result<Session> {
     start_encounter(root, profile, Encounter::Single)
 }
 
-fn start_encounter(root: &Path, profile: &Path, encounter: Encounter) -> Result<GameSession> {
+fn start_encounter(root: &Path, profile: &Path, encounter: Encounter) -> Result<Session> {
     let mut game = dungeon_session(root, profile, encounter)?;
     send(&mut game, "logo:skip", 0, "Title");
     send(&mut game, "title:start", 0, "Office");
@@ -2042,7 +2043,7 @@ fn start_encounter(root: &Path, profile: &Path, encounter: Encounter) -> Result<
     Ok(game)
 }
 
-fn select(game: &mut GameSession, i: usize) -> TitleProjection {
+fn select(game: &mut Session, i: usize) -> TitleProjection {
     let step = game.dispatch(SemanticAction {
         target: "board:select".into(),
         value: json!(battle_map::project(i, 0)),
@@ -2052,7 +2053,7 @@ fn select(game: &mut GameSession, i: usize) -> TitleProjection {
     step.view.projection
 }
 
-fn checkpoint(game: &mut GameSession, dir: &Path) -> Result<Progress> {
+fn checkpoint(game: &mut Session, dir: &Path) -> Result<Progress> {
     send(game, "open:save", 0, "Save");
     send(game, "slot:0", 0, "Save");
     let result = game.dispatch(SemanticAction {
@@ -2348,7 +2349,7 @@ fn resume_encounter(
     dir: &Path,
     encounter: Encounter,
     p: &Progress,
-) -> Result<GameSession> {
+) -> Result<Session> {
     Profile::open(dir)?.save(0, String::new(), p)?;
     let mut game = dungeon_session(root, dir, encounter)?;
     send(&mut game, "logo:skip", 0, "Title");

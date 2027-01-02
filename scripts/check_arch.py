@@ -10,8 +10,19 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = Path("aoi-gdext/src/registry.rs")
-TREES = {"aoi-core": [], "aoi-cli": ["--no-default-features"], "aoi-gdext": ["--no-default-features"]}
-SOURCES = {"aoi-core/src": ".rs", "aoi-cli/src": ".rs", "aoi-gdext/src": ".rs", "frontend/common": ".gd"}
+TREES = {
+    "aoi-runtime-crux": [],
+    "aoi-core": [],
+    "aoi-cli": ["--no-default-features"],
+    "aoi-gdext": ["--no-default-features"]
+}
+SOURCES = {
+    "runtime-crux/src": ".rs",
+    "aoi-core/src": ".rs",
+    "aoi-cli/src": ".rs",
+    "aoi-gdext/src": ".rs",
+    "frontend/common": ".gd"
+}
 TOKENS = (
     "kaitou ofc_ act_ tit_ msg_ sav_ opt_ exm_ landm prepara "
     "bupos rmap chipa chipb ng_plus act_fast raid_floor raid:move vigilance"
@@ -116,6 +127,7 @@ def self_test():
         root = f"{package} v0.1.0\n"
         check_tree(package, root)
         reject(check_tree, package, "")
+        reject(check_tree, package, root + "├── helper v1.0.0\n│   └── aoi-title-sample v0.1.0")
         reject(check_tree, package, root + "└── aoi-title-sample v0.1.0")
 
     valid = '[package]\nname = "aoi-title-sample"\npublish = false\nlicense.workspace = true'

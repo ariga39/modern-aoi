@@ -1,0 +1,17 @@
+[package]
+name = "aoi-runtime-crux"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+aoi-core = { path = "../aoi-core" }
+crux_core = "=0.20.0"
+tempfile = "3"
+
+[dev-dependencies]
+aoi-assets = { path = "../assets" }
+proptest = "1"
+serde_json = "1"

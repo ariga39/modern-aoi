@@ -398,36 +398,7 @@ impl Profile {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid profile transaction").into(),
             );
         }
-        let mut files = BTreeMap::new();
-        if staged.dirty_global {
-            let path = staged.merge_global()?;
-            files.insert(
-                path,
-                Some(serde_json::to_vec(&staged.global).map_err(io::Error::other)?),
-            );
-        }
-        if staged.dirty_settings.get() {
-            files.insert(
-                self.dir.join("settings.toml"),
-                Some(
-                    toml::to_string(&staged.settings)
-                        .map_err(io::Error::other)?
-                        .into_bytes(),
-                ),
-            );
-        }
-        // Only the final operation on each slot is externally visible.
-        let overlay = staged.overlay.into_inner();
-        for op in overlay.pending_ops {
-            match op {
-                DiskOp::Save(n, save) => files.insert(
-                    self.slot(n)?,
-                    Some(serde_json::to_vec(&save).map_err(io::Error::other)?),
-                ),
-                DiskOp::Delete(n) => files.insert(self.slot(n)?, None),
-            };
-        }
-        publish_batch(files)?;
+        let overlay = staged.publish_writes()?;
         // Keep pages populated during staged validation unless the parent changed
         // independently while the transaction was open.
         if overlay
@@ -443,6 +414,68 @@ impl Profile {
         self.settings = staged.settings;
         self.global = staged.global;
         Ok(())
+    }
+
+    pub fn has_pending_writes(&self) -> bool {
+        self.dirty_global
+            || self.dirty_settings.get()
+            || !self.overlay.borrow().pending_ops.is_empty()
+    }
+
+    /// Keep in-memory changes and cached previews without retaining the transaction baseline.
+    pub fn finish_read_only(mut self) -> Self {
+        assert!(self.staged && !self.has_pending_writes());
+        self.overlay.take();
+        self.staged = false;
+        self
+    }
+
+    /// Commit an exclusively owned transaction, retaining its validated slot previews.
+    pub fn persist(mut self) -> Result<Self> {
+        if !self.staged {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "expected staged profile").into(),
+            );
+        }
+        self.publish_writes()?;
+        self.staged = false;
+        self.dirty_global = false;
+        self.dirty_settings.set(false);
+        Ok(self)
+    }
+
+    fn publish_writes(&mut self) -> Result<Overlay> {
+        let mut files = BTreeMap::new();
+        if self.dirty_global {
+            let path = self.merge_global()?;
+            files.insert(
+                path,
+                Some(serde_json::to_vec(&self.global).map_err(io::Error::other)?),
+            );
+        }
+        if self.dirty_settings.get() {
+            files.insert(
+                self.dir.join("settings.toml"),
+                Some(
+                    toml::to_string(&self.settings)
+                        .map_err(io::Error::other)?
+                        .into_bytes(),
+                ),
+            );
+        }
+        // Only the final operation on each slot is externally visible.
+        let mut overlay = self.overlay.take();
+        for op in overlay.pending_ops.drain(..) {
+            match op {
+                DiskOp::Save(n, save) => files.insert(
+                    self.slot(n)?,
+                    Some(serde_json::to_vec(&save).map_err(io::Error::other)?),
+                ),
+                DiskOp::Delete(n) => files.insert(self.slot(n)?, None),
+            };
+        }
+        publish_batch(files)?;
+        Ok(overlay)
     }
 
     pub fn open_title(dir: &Path, title: &str) -> Result<Self> {
@@ -700,6 +733,27 @@ fn warmed_page_survives_staging_without_slot_reads() -> Result<()> {
     page(&profile);
     page(&profile);
     assert_eq!(SLOT_READS.get() - start, 1);
+    Ok(())
+}
+
+#[test]
+fn read_only_refresh_releases_baseline_and_reuses_summaries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut profile = Profile::open(dir.path())?;
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Empty));
+    let reads = SLOT_READS.get();
+    let cache = Arc::as_ptr(&profile.summaries.borrow());
+    let mut staged = profile.staged();
+    staged.settings.streamer = true;
+    profile = staged.finish_read_only();
+
+    assert!(!profile.staged);
+    assert!(profile.settings.streamer);
+    assert_eq!(Arc::strong_count(&profile.summaries.borrow()), 1);
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Empty));
+    assert_eq!(SLOT_READS.get(), reads);
+    assert!(matches!(profile.slot_summary(1), SlotStatus::Empty));
+    assert_eq!(Arc::as_ptr(&profile.summaries.borrow()), cache);
     Ok(())
 }
 
