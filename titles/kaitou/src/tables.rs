@@ -103,6 +103,33 @@ pub struct BuildingDef {
     pub info_max: i32,
 }
 
+pub(crate) const STAT_CARDS: [i32; 18] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 24, 25, 26, 27, 28, 29, 30,
+];
+
+pub(crate) fn skill_index(id: i32) -> Option<usize> {
+    STAT_CARDS[10..].iter().position(|&card| card == id)
+}
+
+impl Tables {
+    pub(crate) fn fixed_power(&self, id: i32) -> Option<i32> {
+        self.cards
+            .iter()
+            .find(|card| card.id == id)
+            .map(|card| card.fixed_power)
+            .filter(|&value| value != -100)
+    }
+
+    pub(crate) fn card_entry(&self, prefix: &str, id: i32) -> String {
+        let sprite = self
+            .cards
+            .iter()
+            .find(|card| card.id == id)
+            .map_or(50, |card| card.sprite_idx);
+        format!("{prefix}{sprite:02}.agf")
+    }
+}
+
 pub struct StatDef {
     pub name: String,
     pub cost: [i32; 6],

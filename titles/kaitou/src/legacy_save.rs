@@ -244,14 +244,9 @@ fn slot(data: &Data, bytes: &[u8], profile: &Profile) -> Result<(String, Progres
         }
     }
     c.rebuild_deck(t);
-    for i in 0..18 {
+    for (i, card_id) in crate::tables::STAT_CARDS.into_iter().enumerate() {
         let mut excluded = word(bytes, STATS + 16 * i + 12);
-        let card_id = if i < 10 { i + 1 } else { i + 11 };
-        for card in c
-            .deck
-            .iter_mut()
-            .filter(|card| card.card_id == card_id as i32)
-        {
+        for card in c.deck.iter_mut().filter(|card| card.card_id == card_id) {
             let (shift, mask) = match card.power {
                 _ if i >= 10 => (12, 15),
                 1 => (0, 7),
@@ -536,6 +531,142 @@ mod tests {
         }
         packed(&b)
     }
+    fn skill_data() -> Data {
+        let mut data = sample();
+        data.tables.stats = (0..18)
+            .map(|i| crate::tables::StatDef {
+                name: format!("Stat {i}"),
+                cost: [1; 6],
+                powers: std::array::from_fn(|lv| if lv == 1 { vec![0, 0] } else { vec![] }),
+            })
+            .collect();
+        data.tables.cards = [21, 24, 25, 26, 27, 28, 29, 30]
+            .map(|id| crate::tables::CardDef {
+                id,
+                fixed_power: id,
+                ..Default::default()
+            })
+            .into();
+        data
+    }
+
+    #[test]
+    fn mid_raid_slot_migrates_generated_skill_copies() -> Result<()> {
+        use crate::campaign::{DeckCard, PlayedTurn, RaidState};
+
+        let data = skill_data();
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::open(dir.path())?;
+        let (_, mut progress) = slot(&data, &unpack(&office(), SLOT).unwrap(), &profile)?;
+        let mut st = KaitouState::from_progress(&progress)?;
+        st.reset_nav(Screen::InfiltrationWnd);
+        st.campaign.levels[13] = 1;
+        let stale = DeckCard {
+            instance_id: "c_13_0".into(),
+            card_id: 24,
+            power: 24,
+            enabled: false,
+        };
+        let active = DeckCard {
+            enabled: true,
+            ..stale.clone()
+        };
+        let injected = DeckCard {
+            instance_id: "injected_1".into(),
+            power: 4,
+            ..active.clone()
+        };
+        let mut buffed = active.clone();
+        buffed.power += 2;
+        st.campaign.deck = vec![stale];
+        st.campaign.raid = Some(RaidState {
+            deck: vec![active.clone()],
+            hand: vec![buffed, injected],
+            discard: vec![active.clone()],
+            played_history: vec![PlayedTurn {
+                cards: vec![active],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        progress.title_state = st.to_value()?;
+        profile.save(1, String::new(), &progress)?;
+        drop(profile);
+        let profile = Profile::open(dir.path())?;
+        let saved = data.load_slot(&profile, 1)?.unwrap();
+        let c = KaitouState::from_progress(&saved.progress)?.campaign;
+        let raid = c.raid.unwrap();
+        for (card, power, enabled) in [
+            (&c.deck[0], 26, false),
+            (&raid.deck[0], 26, true),
+            (&raid.hand[0], 28, true),
+            (&raid.discard[0], 26, true),
+            (&raid.played_history[0].cards[0], 26, true),
+        ] {
+            assert_eq!(card.instance_id, "c_13_0");
+            assert_eq!(
+                (card.card_id, card.power, card.enabled),
+                (26, power, enabled)
+            );
+        }
+        assert_eq!((raid.hand[1].card_id, raid.hand[1].power), (24, 4));
+        Ok(())
+    }
+
+    #[test]
+    fn skill_exclusions_survive_cold_load_and_rebuild() -> Result<()> {
+        let data = skill_data();
+        let ids = [21, 24, 25, 26, 27, 28, 29, 30];
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::open(dir.path())?;
+        let mut raw = unpack(&office(), SLOT).unwrap();
+        for i in 10..18 {
+            put(&mut raw, COUNTERS + 4 * (100 + i), 1);
+            put(&mut raw, STATS + 16 * i + 12, (1 + i as u32 % 2) << 12);
+        }
+        let (_, mut progress) = slot(&data, &raw, &profile)?;
+        let check = |c: &crate::campaign::CampaignState| {
+            assert_eq!(c.deck.len(), 16);
+            for (i, (pair, id)) in c.deck.as_chunks::<2>().0.iter().zip(ids).enumerate() {
+                assert_eq!(
+                    pair.iter()
+                        .map(|x| (x.card_id, x.power, x.enabled))
+                        .collect::<Vec<_>>(),
+                    [(id, id, false), (id, id, i % 2 == 0)]
+                );
+            }
+        };
+        let mut st = KaitouState::from_progress(&progress)?;
+        check(&st.campaign);
+        profile.save(1, String::new(), &progress)?;
+        for (pair, id) in st
+            .campaign
+            .deck
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(21..=28)
+        {
+            for card in pair {
+                card.card_id = id;
+                // Undefined legacy IDs used the stat copy's power.
+                card.power = if matches!(id, 22 | 23) { 0 } else { id };
+            }
+        }
+        progress.title_state = st.to_value()?;
+        profile.save(2, String::new(), &progress)?;
+        drop(profile);
+        let profile = Profile::open(dir.path())?;
+        for n in [1, 2] {
+            let saved = data.load_slot(&profile, n)?.unwrap();
+            let mut c = KaitouState::from_progress(&saved.progress)?.campaign;
+            check(&c);
+            c.rebuild_deck(&data.tables);
+            check(&c);
+        }
+        Ok(())
+    }
+
     #[test]
     fn imported_calendar_matches_runtime_sync() -> Result<()> {
         let data = sample();
