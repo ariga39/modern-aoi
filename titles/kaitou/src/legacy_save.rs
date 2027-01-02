@@ -512,10 +512,9 @@ pub(super) fn import(
 mod tests {
     use super::*;
     use crate::tables::{ExCgDef, WeekDef};
-    use aoi_core::{
-        session::GameSession,
-        vm::{Instruction, Opcode, runtime::Script},
-    };
+    use aoi_core::adapter::TitleAdapter;
+    use aoi_core::vm::{Instruction, Opcode, runtime::Script};
+    use aoi_runtime_crux::Session;
 
     fn put(b: &mut [u8], i: usize, v: u32) {
         b[i..i + 4].copy_from_slice(&v.to_le_bytes())
@@ -971,7 +970,7 @@ mod tests {
                 items: vec![],
                 desc: String::new(),
             });
-            GameSession::new(
+            Session::new(
                 Box::new(data),
                 Profile::open(dest.path())?,
                 Default::default(),
@@ -1020,7 +1019,7 @@ mod tests {
                 import_options,
                 ..Default::default()
             };
-            let mut session = GameSession::new(
+            let mut session = Session::new(
                 Box::new(sample()),
                 Profile::open(dest.path())?,
                 Default::default(),
@@ -1122,7 +1121,7 @@ mod tests {
                 },
             )?;
         }
-        let mut s = GameSession::new(
+        let mut s = Session::new(
             Box::new(sample()),
             p,
             Default::default(),
@@ -1170,6 +1169,10 @@ mod tests {
         );
         for n in [0, 100] {
             let mut save = sample().load_slot(&p, n)?.unwrap();
+            let wire = serde_json::to_value(&save.progress)?;
+            sample().prepare_progress(&mut save.progress)?;
+            assert!(save.progress.runtime::<KaitouState>().is_some());
+            assert_eq!(serde_json::to_value(&save.progress)?, wire);
             assert_eq!(save.progress.vm.vars.get((2, 80)), 23);
             assert_eq!(
                 KaitouState::from_progress(&save.progress)?.screen,

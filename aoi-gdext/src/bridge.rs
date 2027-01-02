@@ -10,10 +10,11 @@ use aoi_core::{
     blueprint::MediaId,
     portable::{self, PortableConfig},
     profile::Profile,
-    session::{AudioCmd, GameSession, SemanticAction},
+    session::{AudioCmd, SemanticAction},
     streamer::{AudioPolicy, StreamerPolicy},
     text::{self, Translations},
 };
+use aoi_runtime_crux::Session;
 use godot::prelude::*;
 use serde_json::json;
 use std::{collections::HashMap, fs, path::Path, time::Instant};
@@ -44,7 +45,7 @@ struct Runtime {
     game_root: std::path::PathBuf,
     movie: Option<MovieSession>,
     thumbnails: crate::thumbnails::Queue,
-    session: GameSession,
+    session: Session,
     hd: Option<Overrides>,
     read: Reader,
     cache: HashMap<(u64, MediaId), VarDictionary>,
@@ -77,7 +78,7 @@ impl Runtime {
             active: on,
             ..Default::default()
         };
-        let mut session = GameSession::new(
+        let mut session = Session::new(
             adapter,
             Profile::open_title(profiles, title)?,
             policy,

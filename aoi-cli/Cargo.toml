@@ -12,6 +12,7 @@ kaitou = ["dep:aoi-title-kaitou"]
 maken = ["dep:aoi-title-maken"]
 
 [dependencies]
+aoi-runtime-crux = { path = "../runtime-crux" }
 aoi-assets = { path = "../assets" }
 aoi-core = { path = "../aoi-core" }
 aoi-title-kaitou = { path = "../titles/kaitou", optional = true }

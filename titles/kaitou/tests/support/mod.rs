@@ -10,6 +10,7 @@ use aoi_core::{
         runtime::{Program, Script, Vm, VmHost},
     },
 };
+use aoi_runtime_crux::Session;
 use aoi_title_kaitou::{Data, campaign::CampaignState, host, state::KaitouState, tables::*};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
@@ -361,6 +362,9 @@ impl TitleAdapter for Observed {
     ) -> Result<Option<Vec<AudioCmd>>> {
         self.0.apply_action(p, f, s, a)
     }
+    fn prepare_progress(&self, p: &mut Progress) -> Result<()> {
+        self.0.prepare_progress(p)
+    }
     fn validate_state(&self, v: &Value) -> Result<()> {
         self.0.validate_state(v)
     }
@@ -384,7 +388,7 @@ impl TitleAdapter for Observed {
 pub struct Run {
     dir: TempDir,
     case: Scenario,
-    game: GameSession,
+    game: Session,
     observation: Observation,
     pub view: SemanticSnapshot,
     pub audio: Value,
@@ -412,7 +416,7 @@ impl Run {
             sensitive: ["scene#3", "bgm/3"].map(String::from).into(),
             ..Default::default()
         };
-        let mut game = GameSession::new(
+        let mut game = Session::new(
             Box::new(Observed(fixture(case), observation.clone())),
             Profile::open(dir.path()).unwrap(),
             policy,
@@ -541,9 +545,7 @@ impl Run {
     fn dispatch(&mut self, mut a: SemanticAction, screen: &str, accepted: bool) {
         a.expected_rev.get_or_insert(self.view.screen_rev);
         a.policy_gen = Some(self.view.policy_gen);
-        let old_week = self.observation.borrow().0.title_state["campaign"]["week"]
-            .as_u64()
-            .unwrap_or_default() as usize;
+        let old_week = self.state().campaign.week;
         let extra = matches!(self.case, Scenario::Gallery)
             && (self.view.projection.screen_id.starts_with("Extra")
                 || a.target.starts_with("extra:")

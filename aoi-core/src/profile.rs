@@ -12,6 +12,44 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// A staged action owns an independent copy of its adapter's state.
+trait RuntimeValue: Any + Send + Sync {
+    fn duplicate(&self) -> Box<dyn RuntimeValue>;
+    fn snapshot(&self) -> serde_json::Result<serde_json::Value>;
+}
+impl<T: Any + Clone + Serialize + Send + Sync> RuntimeValue for T {
+    fn duplicate(&self) -> Box<dyn RuntimeValue> {
+        Box::new(self.clone())
+    }
+    fn snapshot(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
+}
+
+#[derive(Default)]
+pub struct RuntimeState(Option<Box<dyn RuntimeValue>>);
+impl Clone for RuntimeState {
+    fn clone(&self) -> Self {
+        Self(self.0.as_deref().map(RuntimeValue::duplicate))
+    }
+}
+impl Serialize for RuntimeState {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(state) = self.0.as_deref() {
+            map.serialize_entry(
+                "title_state",
+                &state.snapshot().map_err(serde::ser::Error::custom)?,
+            )?;
+        }
+        map.end()
+    }
+}
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Progress {
     pub vm: Vm,
@@ -27,11 +65,26 @@ pub struct Progress {
     /// Session-only adapter data, excluded from all save slots.
     #[serde(skip)]
     pub transient: serde_json::Value,
+    /// When populated, replaces title_state on the wire. Hydrated by the adapter.
+    #[serde(flatten, skip_deserializing)]
+    pub runtime: RuntimeState,
     /// Opaque adapter data. Older slots and titles without state use null.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub title_state: serde_json::Value,
 }
 impl Progress {
+    pub fn set_runtime<T: Any + Clone + Serialize + Send + Sync>(&mut self, state: T) {
+        self.title_state = serde_json::Value::Null;
+        self.runtime.0 = Some(Box::new(state));
+    }
+    pub fn runtime<T: Any>(&self) -> Option<&T> {
+        (self.runtime.0.as_deref()? as &dyn Any).downcast_ref()
+    }
+    pub fn take_runtime<T: Any>(&mut self) -> Option<T> {
+        self.runtime::<T>()?;
+        let state: Box<dyn Any> = self.runtime.0.take()?;
+        Some(*state.downcast().ok()?)
+    }
     fn valid_for_save(&self) -> bool {
         self.vm.valid()
             && matches!(
@@ -345,36 +398,7 @@ impl Profile {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid profile transaction").into(),
             );
         }
-        let mut files = BTreeMap::new();
-        if staged.dirty_global {
-            let path = staged.merge_global()?;
-            files.insert(
-                path,
-                Some(serde_json::to_vec(&staged.global).map_err(io::Error::other)?),
-            );
-        }
-        if staged.dirty_settings.get() {
-            files.insert(
-                self.dir.join("settings.toml"),
-                Some(
-                    toml::to_string(&staged.settings)
-                        .map_err(io::Error::other)?
-                        .into_bytes(),
-                ),
-            );
-        }
-        // Only the final operation on each slot is externally visible.
-        let overlay = staged.overlay.into_inner();
-        for op in overlay.pending_ops {
-            match op {
-                DiskOp::Save(n, save) => files.insert(
-                    self.slot(n)?,
-                    Some(serde_json::to_vec(&save).map_err(io::Error::other)?),
-                ),
-                DiskOp::Delete(n) => files.insert(self.slot(n)?, None),
-            };
-        }
-        publish_batch(files)?;
+        let overlay = staged.publish_writes()?;
         // Keep pages populated during staged validation unless the parent changed
         // independently while the transaction was open.
         if overlay
@@ -390,6 +414,68 @@ impl Profile {
         self.settings = staged.settings;
         self.global = staged.global;
         Ok(())
+    }
+
+    pub fn has_pending_writes(&self) -> bool {
+        self.dirty_global
+            || self.dirty_settings.get()
+            || !self.overlay.borrow().pending_ops.is_empty()
+    }
+
+    /// Keep in-memory changes and cached previews without retaining the transaction baseline.
+    pub fn finish_read_only(mut self) -> Self {
+        assert!(self.staged && !self.has_pending_writes());
+        self.overlay.take();
+        self.staged = false;
+        self
+    }
+
+    /// Commit an exclusively owned transaction, retaining its validated slot previews.
+    pub fn persist(mut self) -> Result<Self> {
+        if !self.staged {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "expected staged profile").into(),
+            );
+        }
+        self.publish_writes()?;
+        self.staged = false;
+        self.dirty_global = false;
+        self.dirty_settings.set(false);
+        Ok(self)
+    }
+
+    fn publish_writes(&mut self) -> Result<Overlay> {
+        let mut files = BTreeMap::new();
+        if self.dirty_global {
+            let path = self.merge_global()?;
+            files.insert(
+                path,
+                Some(serde_json::to_vec(&self.global).map_err(io::Error::other)?),
+            );
+        }
+        if self.dirty_settings.get() {
+            files.insert(
+                self.dir.join("settings.toml"),
+                Some(
+                    toml::to_string(&self.settings)
+                        .map_err(io::Error::other)?
+                        .into_bytes(),
+                ),
+            );
+        }
+        // Only the final operation on each slot is externally visible.
+        let mut overlay = self.overlay.take();
+        for op in overlay.pending_ops.drain(..) {
+            match op {
+                DiskOp::Save(n, save) => files.insert(
+                    self.slot(n)?,
+                    Some(serde_json::to_vec(&save).map_err(io::Error::other)?),
+                ),
+                DiskOp::Delete(n) => files.insert(self.slot(n)?, None),
+            };
+        }
+        publish_batch(files)?;
+        Ok(overlay)
     }
 
     pub fn open_title(dir: &Path, title: &str) -> Result<Self> {
@@ -511,11 +597,16 @@ impl Profile {
         if !progress.valid_for_save() {
             return Err(ProfileError::InvalidProgress);
         }
+        // Staged readers must see the same persistent fields as cold readers.
+        let mut progress = progress.clone();
+        if let Some(state) = progress.runtime.0.take() {
+            progress.title_state = state.snapshot().map_err(io::Error::other)?;
+        }
         let save = Save {
             version: SAVE_VERSION,
             note,
             saved_at,
-            progress: progress.clone(),
+            progress,
         };
         if self.staged {
             let mut overlay = self.overlay.borrow_mut();
@@ -646,6 +737,27 @@ fn warmed_page_survives_staging_without_slot_reads() -> Result<()> {
 }
 
 #[test]
+fn read_only_refresh_releases_baseline_and_reuses_summaries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut profile = Profile::open(dir.path())?;
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Empty));
+    let reads = SLOT_READS.get();
+    let cache = Arc::as_ptr(&profile.summaries.borrow());
+    let mut staged = profile.staged();
+    staged.settings.streamer = true;
+    profile = staged.finish_read_only();
+
+    assert!(!profile.staged);
+    assert!(profile.settings.streamer);
+    assert_eq!(Arc::strong_count(&profile.summaries.borrow()), 1);
+    assert!(matches!(profile.slot_summary(0), SlotStatus::Empty));
+    assert_eq!(SLOT_READS.get(), reads);
+    assert!(matches!(profile.slot_summary(1), SlotStatus::Empty));
+    assert_eq!(Arc::as_ptr(&profile.summaries.borrow()), cache);
+    Ok(())
+}
+
+#[test]
 fn slot_summaries_follow_committed_changes_only() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut profile = Profile::open(dir.path())?;
@@ -764,5 +876,44 @@ fn locked_last_file_rolls_back_published_files() -> Result<()> {
     assert_eq!(profile.load(0)?.unwrap().note, "old");
     assert_eq!(profile.load(1)?.unwrap().note, "old");
     assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn typed_progress_preserves_v2_wire_and_isolates_staged_changes() -> Result<()> {
+    #[derive(Clone, Serialize)]
+    struct State {
+        score: u32,
+        #[serde(skip)]
+        hover: bool,
+    }
+    let dir = tempfile::tempdir()?;
+    let mut profile = Profile::open(dir.path())?;
+    let mut p = Progress {
+        checkpoint: Some("hub".into()),
+        ..Default::default()
+    };
+    p.set_runtime(State {
+        score: 7,
+        hover: true,
+    });
+    let mut staged = p.clone();
+    let mut changed = staged.take_runtime::<State>().unwrap();
+    changed.score = 42;
+    staged.set_runtime(changed);
+    assert_eq!(p.runtime::<State>().unwrap().score, 7);
+    assert!(p.runtime::<State>().unwrap().hover);
+    let json = serde_json::json!(staged);
+    assert_eq!(json["title_state"], serde_json::json!({"score":42}));
+    assert!(json.get("runtime").is_none());
+    let pending = profile.staged();
+    pending.save(1, "sample".into(), &staged)?;
+    let saved = pending.load(1)?.unwrap();
+    assert_eq!(saved.version, 2);
+    assert!(saved.progress.runtime::<State>().is_none());
+    assert_eq!(serde_json::json!(saved.progress), json);
+    profile.commit(pending)?;
+    let cold = Profile::open(dir.path())?.load(1)?.unwrap();
+    assert_eq!(serde_json::json!(cold), serde_json::json!(saved));
     Ok(())
 }

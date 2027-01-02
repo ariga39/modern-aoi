@@ -1160,7 +1160,7 @@ mod tests {
             ..Default::default()
         };
         let tick = |data: &Data, p: &mut Progress, profile: &mut Profile, n: u32| {
-            flow::apply_session(
+            flow::apply_inspected(
                 data,
                 p,
                 profile,

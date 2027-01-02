@@ -199,7 +199,9 @@ def main():
     if args.no_default_features:
         flags.append("--no-default-features")
         tree = subprocess.check_output(["cargo", "tree", *flags, "-f", "{p} {f}"], encoding="utf8")
-        if "kaitou" in tree.lower():
+        # Cargo includes the checkout directory in local package names.
+        packages = tree.replace(str(ROOT), "").lower()
+        if "aoi-title-" in packages or "kaitou" in packages or "maken" in packages:
             raise SystemExit("Title feature leaked into synthetic build")
     if args.test and (args.release or not args.no_default_features):
         parser.error("--test requires a debug --no-default-features build")

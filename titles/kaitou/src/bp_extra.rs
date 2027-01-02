@@ -254,7 +254,7 @@ mod tests {
         }
         fn send(&mut self, target: &str, value: serde_json::Value) -> TitleProjection {
             assert!(self.view().available_actions.contains(target), "{target}");
-            flow::apply_session(
+            flow::apply_inspected(
                 &self.data,
                 &mut self.p,
                 &mut self.profile,

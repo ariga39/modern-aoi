@@ -24,8 +24,8 @@ pub(crate) fn enter_office_with_autosave(
     st.script_owner = ScriptOwner::None;
     st.reset_nav(Screen::OfficeWnd);
     office_checkpoint(p);
-    p.title_state = st.to_value()?;
     if profile.settings.auto_save {
+        p.title_state = st.to_value()?;
         profile.autosave(p)?;
     }
     Ok(())
@@ -400,7 +400,7 @@ fn drive(
                     let mut backup = st.replay_backup.take().ok_or("missing replay backup")?;
                     script_rt::preserve_media_watermark(&mut backup, p.media_request_id)?;
                     *p = *backup;
-                    *st = KaitouState::from_value(&p.title_state)?;
+                    *st = KaitouState::take(p)?;
                     st.screen = Screen::ExtraEvnt;
                 }
                 ScriptOwner::CampaignWeek
