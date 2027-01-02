@@ -52,21 +52,6 @@ flow_office::action_targets!(SaveLoadAction {
     Select(Digit) => "slot:select",
 });
 
-impl SaveLoadAction {
-    pub(super) fn for_screen(st: &KaitouState, target: &str) -> Result<Option<Self>> {
-        if !matches!(target, "open:save" | "open:load")
-            && st.screen != Screen::SaveLoadWnd
-            && !matches!(st.modal, ModalState::SaveNoteInput { .. })
-        {
-            return Ok(None);
-        }
-        if matches!(target, "tick" | "ui:fullscreen") {
-            return Ok(None);
-        }
-        Ok(Some(Self::parse(target).ok_or("invalid save action")?))
-    }
-}
-
 pub(super) fn select_target(row: u8) -> String {
     SaveLoadAction::Select(Digit(row)).to_target()
 }

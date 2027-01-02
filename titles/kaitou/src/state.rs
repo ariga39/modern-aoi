@@ -491,6 +491,13 @@ impl KaitouState {
         }
     }
 
+    pub(super) fn can_commit_map(&self) -> bool {
+        self.screen == Screen::OfficeMapView
+            && self.script_owner == ScriptOwner::None
+            && !self.office.view_only
+            && self.campaign.raid.is_none()
+    }
+
     pub fn push_screen(&mut self, next: Screen) {
         if self.screen != next {
             let cur = std::mem::replace(&mut self.screen, next);

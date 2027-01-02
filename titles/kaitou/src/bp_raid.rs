@@ -525,13 +525,9 @@ mod tests {
             st,
             &mut Progress::default(),
             profile,
-            &SemanticAction {
-                target: target.into(),
-                item_id: item,
-                ..Default::default()
-            },
+            crate::flow_raid::RaidAction::parse(target).unwrap(),
+            item.as_deref(),
         )
-        .unwrap()
         .unwrap();
     }
 
@@ -582,18 +578,13 @@ mod tests {
         st.campaign.deck = st.campaign.raid.take().unwrap().hand;
         let dir = tempfile::tempdir().unwrap();
         let mut profile = Profile::open(dir.path()).unwrap();
-        super::super::flow_raid::apply_action(
+        super::super::flow_raid::start_launch(
             &data,
             &mut st,
             &mut Progress::default(),
             &mut profile,
-            &SemanticAction {
-                target: "raid:launch".into(),
-                item_id: Some("bld_1".into()),
-                ..Default::default()
-            },
+            1,
         )
-        .unwrap()
         .unwrap();
         assert!(st.campaign.route_view_visible);
         let p = view(&data, &st);
@@ -1050,13 +1041,9 @@ mod tests {
                 st,
                 &mut Progress::default(),
                 &mut profile,
-                &SemanticAction {
-                    target: target.into(),
-                    item_id: item.map(str::to_owned),
-                    ..Default::default()
-                },
+                crate::flow_raid::RaidAction::parse(target).unwrap(),
+                item,
             )
-            .unwrap()
             .unwrap();
         };
         let (_, mut moving) = fixture();
@@ -1234,12 +1221,9 @@ mod tests {
             &mut st,
             &mut Progress::default(),
             &mut profile,
-            &SemanticAction {
-                target: "raid:retreat".into(),
-                ..Default::default()
-            },
+            crate::flow_raid::RaidAction::parse("raid:retreat").unwrap(),
+            None,
         )
-        .unwrap()
         .unwrap();
         assert!(st.campaign.raid.is_none());
         let p = view(&data, &st);
