@@ -2580,7 +2580,7 @@ mod tests {
             r.data.tables.room_types.push(RoomTypeDef {
                 id,
                 name: name.into(),
-                points: id * 10,
+                success_percent: id * 10,
                 ..Default::default()
             });
         }
@@ -2620,7 +2620,7 @@ mod tests {
             cold_line(&mut r, slot);
         }
         assert_eq!(r.view().screen_id, "BuildResult");
-        assert_eq!(r.p.title_state["campaign"]["total_points"], 30);
+        assert_eq!(r.p.title_state["campaign"]["total_points"], 300);
         assert_eq!(r.p.vm.vars.get((2, 360)), 1);
     }
 

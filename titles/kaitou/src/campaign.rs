@@ -18,7 +18,19 @@ pub struct DeckCard {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TurnResult {
+    pub category: i32,
+    pub target: i32,
+    pub power: i32,
+    pub combo: i32,
+    pub score: i32,
+    pub success: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PlayedTurn {
+    #[serde(default)]
+    pub result: Option<TurnResult>,
     pub cards: Vec<DeckCard>,
     pub combos: Vec<i32>,
     pub success: bool,

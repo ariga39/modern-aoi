@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 pub(super) const UNIT_LAYERS: usize = 8;
 pub(super) const HAND: usize = 7;
+pub(super) const TURNS: usize = 5;
 pub(super) const RESULTS: usize = 3;
 
 pub(super) fn screen(id: &str) -> Option<Vec<Node>> {
@@ -338,35 +339,31 @@ fn result() -> Vec<Node> {
         button(B, "acr_b03", 146, 469, "raid:next"),
         button(B, "acr_c01", 1096, 630, "raid:finish"),
     ];
-    for i in 0..5 {
-        let y = 89 + i * 84;
-        let key = format!("result_xp_vis_{i}");
+    for i in 0..TURNS {
+        let y = 89 + i as i32 * 84;
+        let key = format!("result_turn_{i}");
         let mut row = vec![Node::Sprite {
-            id: format!("xp_row_{i}"),
+            id: format!("turn_row_{i}"),
             media_id: super::bp_office::media(B, "acr_c00"),
             placement: aoi_core::blueprint::PlacementRule::ExplicitPos {
                 x: 180.,
                 y: y as f32,
             },
-            crop: aoi_core::blueprint::CropMode::VerticalStates(2),
+            crop: aoi_core::blueprint::CropMode::Cell {
+                cols: 1,
+                rows: 2,
+                index_key: format!("result_success_{i}"),
+            },
             z: 4,
-            visible_when: Some(key.clone()),
+            visible_when: None,
             use_item_media: false,
         }];
-        row.push(Node::TextBox {
-            id: format!("xp_name_{i}"),
-            rect: [188, y + 12, 74, 24],
-            padding: 0,
-            font_size: 16,
-            text_key: format!("result_xp_name_{i}"),
-            scrollable: false,
-            z: 6,
-        });
+        row.push(track(&format!("result_category_{i}"), 193, y + 13, 5));
         for (x, dy, field) in [
-            (266, 14, "level"),
-            (572, 7, "gain"),
-            (253, 48, "current"),
-            (570, 48, "next"),
+            (266, 14, "target"),
+            (572, 7, "combo"),
+            (253, 48, "power"),
+            (570, 48, "score"),
         ] {
             row.push(digits_at(
                 B,
@@ -374,7 +371,7 @@ fn result() -> Vec<Node> {
                 (17, 18),
                 x,
                 y + dy,
-                &format!("result_xp_{field}_{i}"),
+                &format!("result_{field}_{i}"),
                 6,
             ));
         }
@@ -656,16 +653,15 @@ mod tests {
             Some("card".into()),
         );
         raid_action(&data, &mut st, &mut profile, "raid:execute", None);
-        assert_eq!(st.ui.result_xp_gains, [0, 0, 1, 0, 0]);
+        assert_eq!(st.ui.result_turns.len(), 1);
         let progress = Progress {
             title_state: st.to_value().unwrap(),
             ..Default::default()
         };
-        for (translations, status, names, labels) in [
+        for (translations, status, labels) in [
             (
                 Translations::default(),
                 "脱出成功",
-                ["Strength", "能力 2", "能力 3", "能力 4", "能力 5"],
                 [
                     "活動中獲得Ｐ",
                     "アクションコンボ",
@@ -679,7 +675,6 @@ mod tests {
                 Translations::parse("context\tsource\ttarget\nstatus.obj\tStrength\tPower")
                     .unwrap(),
                 "成功脱出",
-                ["Power", "能力 2", "能力 3", "能力 4", "能力 5"],
                 [
                     "活动获得P",
                     "动作连击",
@@ -709,10 +704,8 @@ mod tests {
                     .unwrap()
                     .contains("突破成功 (")
             );
-            assert_eq!(p.values["result_xp_gain_2"], "  1");
-            for (i, name) in names.iter().enumerate() {
-                assert_eq!(p.values[&format!("result_xp_name_{i}")], *name);
-            }
+            assert_eq!(p.values["result_target_0"], " 1");
+            assert_eq!(p.variants["result_turn_1"], "off");
             for (i, label) in labels.iter().enumerate() {
                 assert_eq!(p.values[&format!("label_{i}")], *label);
             }
@@ -726,13 +719,6 @@ mod tests {
         let (mut data, mut st) = fixture();
         data.tables.rooms[0].name_unknown = "Hall".into();
         data.tables.rooms[1].name_unknown = "Annex".into();
-        for name in ["ASkill", "", "", "", "", "BSkill"] {
-            data.tables.stats.push(crate::tables::StatDef {
-                name: name.into(),
-                cost: [0; 6],
-                powers: Default::default(),
-            });
-        }
         let result = RaidOutcome::Blocked {
             power: 1,
             target: 3,
@@ -741,16 +727,15 @@ mod tests {
         st.campaign.raid.as_mut().unwrap().last_outcome = result.clone();
         st.ui.result_last_outcome = result;
         st.ui.outcome = 1;
-        let zh = Translations::parse("context\tsource\ttarget\nroom.obj\tHall\t大厅\nroom.obj\tAnnex\t附楼\nroomtype.obj\tAlert\t警戒\nstatus.obj\tASkill\t技能\nstatus.obj\tSkill\tWrong").unwrap();
-        for (tr, room, adjacent, detail, stat) in [
+        let zh = Translations::parse("context\tsource\ttarget\nroom.obj\tHall\t大厅\nroom.obj\tAnnex\t附楼\nroomtype.obj\tAlert\t警戒").unwrap();
+        for (tr, room, adjacent, detail) in [
             (
                 Translations::default(),
                 "Hall",
                 "Annex",
                 "突破失敗 (1 < 3)：Alert",
-                "Skill",
             ),
-            (zh, "大厅", "附楼", "突破失败 (1 < 3)：警戒", "技能"),
+            (zh, "大厅", "附楼", "突破失败 (1 < 3)：警戒"),
         ] {
             let mut p = TitleProjection::default();
             st.screen = Screen::InfiltrationWnd;
@@ -766,7 +751,7 @@ mod tests {
                     .unwrap()
                     .contains(detail)
             );
-            assert_eq!(p.values["result_xp_name_0"], stat);
+            assert_eq!(p.variants["result_turn_0"], "off");
         }
     }
 
@@ -1007,7 +992,7 @@ mod tests {
     }
 
     #[test]
-    fn combo_expires_and_arrest_clears_result_points() {
+    fn combo_expires_and_arrest_preserves_penalty_with_zero_total() {
         let (mut data, mut st) = fixture();
         data.tables.card_combos.push(crate::tables::CardComboDef {
             id: 3,
@@ -1061,11 +1046,10 @@ mod tests {
         r.difficulty_override = Some(999);
         r.hand.truncate(1);
         st.ui.cutin = Some("acc_d03".into());
-        st.ui.action_points = 12;
         send(&mut st, "raid:execute", None);
         assert_eq!(st.screen, Screen::BuildResult);
         assert!(st.ui.cutin.is_none());
-        assert_eq!(st.ui.result_points, [0; 6]);
+        assert_eq!(st.ui.result_points, [-991, 0, 0, 0, 0, 0]);
         let p = view(&data, &st);
         assert!(!p.tracks.contains_key("cutin"));
         assert_eq!(p.variants["outcome"], "1");
@@ -1202,7 +1186,7 @@ mod tests {
 
         assert_eq!(p.values["points_3"], 45);
         assert_eq!(p.values["points_str_3"], "    45");
-        assert_eq!(p.values["result_xp_vis_4"], true);
+        assert_eq!(p.variants["result_turn_4"], "off");
         assert_eq!(
             p.values["points_5"].as_i64().unwrap(),
             (0..5)

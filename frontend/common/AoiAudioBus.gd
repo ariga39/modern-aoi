@@ -42,15 +42,31 @@ func consume(bridge: AoiBridge) -> void:
 	var commands: Array = JSON.parse_string(bridge.drain_audio_json())
 	consume_commands(bridge, commands)
 
+# A channel may specify a finite group size. Children are in playback order.
+func _reserve_slot(channel: String, limit: int) -> void:
+	var oldest: AudioStreamPlayer
+	var count: int = 0
+	for player: AudioStreamPlayer in get_children():
+		if player.get_meta("channel") == channel and player.playing:
+			if count == 0:
+				oldest = player
+			count += 1
+	if count >= limit:
+		oldest.stop()
+		oldest.stream = null
+		oldest.free()
+
 func consume_commands(bridge: AoiBridge, commands: Array) -> void:
 	for cmd: Dictionary in commands:
-		var channel: String = cmd["channel"]
+		var spec: String = cmd["channel"]
+		var channel: String = spec.get_slice(":", 0)
+		var limit: int = spec.get_slice(":", 1).to_int() if spec.contains(":") else 0
 		if channel in ["pause-bgm", "resume-bgm"]:
 			for active: AudioStreamPlayer in get_children():
 				if active.get_meta("channel") == "bgm":
 					active.stream_paused = channel == "pause-bgm"
 			continue
-		if channel in ["bgm", "voice"] or channel.begins_with("stop-"):
+		if (limit == 0 and channel in ["bgm", "voice"]) or channel.begins_with("stop-"):
 			stop_channel(channel.trim_prefix("stop-"))
 		if channel.begins_with("stop-"):
 			continue
@@ -59,6 +75,8 @@ func consume_commands(bridge: AoiBridge, commands: Array) -> void:
 			source = channel
 		var stream: AudioStream = bridge.load_audio(source, str(cmd["cue"]))
 		if stream:
+			if limit > 0:
+				_reserve_slot(channel, limit)
 			var player: AudioStreamPlayer = AudioStreamPlayer.new()
 			player.stream = stream
 			player.volume_db = _volume(channel)

@@ -171,13 +171,12 @@ pub struct ScreenState {
     pub bindings: [[Option<String>; 10]; 3],
     pub draft: [[Option<String>; 10]; 3],
     #[serde(default)]
-    pub result_xp_gains: [i32; 5],
+    pub result_turns: Vec<super::campaign::TurnResult>,
     pub result_room_clears: i32,
     #[serde(deserialize_with = "super::campaign::RaidOutcome::load")]
     pub result_last_outcome: super::campaign::RaidOutcome,
     pub vigilance_raised: bool,
     pub result_points: [i32; 6],
-    pub action_points: i32,
     pub result_items: Vec<i32>,
     pub result_page: usize,
     pub outcome: u8,
@@ -269,17 +268,29 @@ impl SpActPlayer {
             }
         }
         for event in step_multi(script, &mut self.player, Tick(ticks))? {
+            let voice = matches!(event, SpActEvent::Voice { .. });
             match event {
-                SpActEvent::Voice { cue, .. } => audio.push(AudioCmd {
-                    channel: "voice".into(),
-                    source: None,
-                    cue,
-                }),
-                SpActEvent::Wave { file, .. } => audio.push(AudioCmd {
-                    channel: "se".into(),
-                    source: Some("unit".into()),
-                    cue: file,
-                }),
+                SpActEvent::Voice { cue, flags, .. }
+                | SpActEvent::Wave {
+                    file: cue, flags, ..
+                } => {
+                    let group = if flags.is_empty() {
+                        if voice { 3 } else { 2 }
+                    } else {
+                        flags.parse::<u32>()?
+                    };
+                    let channel = match group {
+                        2 => "se:13",
+                        3 => "voice:5",
+                        _ => continue,
+                    };
+                    let source = if voice { "voice" } else { "unit" };
+                    audio.push(AudioCmd {
+                        channel: channel.into(),
+                        source: Some(source.into()),
+                        cue,
+                    });
+                }
                 SpActEvent::Sprite {
                     track,
                     slot,

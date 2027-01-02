@@ -1,7 +1,7 @@
 use super::{
     Data,
     bp_office::{B, BUILD, media},
-    bp_raid::{HAND, RESULTS},
+    bp_raid::{HAND, RESULTS, TURNS},
     campaign::{RaidOutcome, RaidState},
     raid::{
         adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
@@ -94,6 +94,16 @@ pub(super) fn tick(data: &Data, st: &mut KaitouState, n: u32) -> Result<Vec<Audi
             st.ui.cutin = None;
         }
     }
+    audio.retain_mut(|cmd| {
+        if cmd.source.as_deref() == Some("unit") {
+            let Some(file) = data.audio_token(&cmd.cue) else {
+                return false;
+            };
+            cmd.cue = file.to_ascii_lowercase();
+            return data.assets.contains(&("unit".into(), cmd.cue.clone()));
+        }
+        true
+    });
     Ok(audio)
 }
 
@@ -322,8 +332,9 @@ pub fn populate_projection(
                 if st.ui.result_page > 0 {
                     avail.insert("raid:prev".into());
                 }
-                if st.ui.result_page.saturating_add(1).saturating_mul(RESULTS)
-                    < st.ui.result_items.len()
+                if st.ui.result_page.saturating_add(TURNS) < st.ui.result_turns.len()
+                    || st.ui.result_page.saturating_add(1).saturating_mul(RESULTS)
+                        < st.ui.result_items.len()
                 {
                     avail.insert("raid:next".into());
                 }
@@ -593,38 +604,33 @@ pub fn populate_projection(
                 changes.push_str(&detail);
             }
             values.insert("result_changes".into(), changes.into());
-            for (i, gain) in ui.result_xp_gains.iter().enumerate() {
-                let name = t.stats.get(i).map_or_else(
-                    || format!("能力 {}", i + 1),
-                    |stat| {
-                        // The source cell includes its actor marker. Only shorten
-                        // untranslated paired names for the shared result column.
-                        let label = translations.label("status.obj", &stat.name);
-                        if label == stat.name {
-                            t.stat_label(i).unwrap_or(label).to_owned()
-                        } else {
-                            label.to_owned()
-                        }
-                    },
+            let start = ui
+                .result_page
+                .min(ui.result_turns.len().saturating_sub(TURNS));
+            for i in 0..TURNS {
+                let key = format!("result_turn_{i}");
+                let Some(turn) = ui.result_turns.get(start + i) else {
+                    proj.variants.insert(key, "off".into());
+                    continue;
+                };
+                proj.variants.insert(key, "on".into());
+                values.insert(
+                    format!("result_success_{i}"),
+                    i32::from(turn.success).into(),
                 );
-                values.insert(format!("result_xp_name_{i}"), name.into());
-                let key = format!("result_xp_vis_{i}");
-                proj.variants.insert(key.clone(), "on".into());
-                values.insert(key, true.into());
-                let level = c.levels.get(i + 10).copied().unwrap_or_default();
-                let next = t
-                    .stats
-                    .get(i + 10)
-                    .and_then(|stat| stat.cost.get(level + 1))
-                    .copied()
-                    .unwrap_or(0);
+                if turn.category > 0 {
+                    proj.tracks.insert(
+                        format!("result_category_{i}"),
+                        media(B, &format!("act_g{:02}", turn.category)),
+                    );
+                }
                 for (field, value) in [
-                    ("level", format!("{level:2}")),
-                    ("gain", format!("{gain:3}")),
-                    ("current", format!("{:2}", 0)),
-                    ("next", format!("{next:3}")),
+                    ("target", format!("{:2}", turn.target)),
+                    ("power", format!("{:2}", turn.power)),
+                    ("combo", format!("{:3}", turn.combo)),
+                    ("score", format!("{:3}", turn.score)),
                 ] {
-                    values.insert(format!("result_xp_{field}_{i}"), value.into());
+                    values.insert(format!("result_{field}_{i}"), value.into());
                 }
             }
             for i in 0..RESULTS {
@@ -632,7 +638,12 @@ pub fn populate_projection(
                 let tr = st
                     .ui
                     .result_items
-                    .get(st.ui.result_page.saturating_mul(RESULTS).saturating_add(i))
+                    .get(
+                        ui.result_page
+                            .min(ui.result_items.len().saturating_sub(1) / RESULTS)
+                            * RESULTS
+                            + i,
+                    )
                     .and_then(|id| t.treasures.iter().find(|x| x.id == *id));
                 proj.variants
                     .insert(key.clone(), if tr.is_some() { "on" } else { "off" }.into());
@@ -796,19 +807,7 @@ pub(super) fn launch(data: &Data, st: &mut KaitouState, p: &mut Progress) -> Res
 pub(super) fn play_room(data: &Data, st: &mut KaitouState, p: &mut Progress) -> Result<()> {
     let t = &data.tables;
     let before = st.campaign.raid.as_ref().ok_or("not in raid")?;
-    let room = current_room(before, t).ok_or("invalid room")?;
-    let obstacle = t
-        .room_types
-        .iter()
-        .find(|d| d.id == room.obstacle_id)
-        .or_else(|| {
-            t.room_types
-                .iter()
-                .find(|d| !room.obstacle_name.is_empty() && d.name == room.obstacle_name)
-        });
     let guard_id = (p.vm.vars.get((2, 350)) == 2).then(|| p.vm.vars.get((2, 364)));
-    let guard = guard_id.and_then(|id| t.room_types.iter().find(|g| g.id == id));
-    let bonus = selected_power_and_combos(before, t).1.point_bonus;
     let building = st
         .campaign
         .buildings
@@ -821,22 +820,6 @@ pub(super) fn play_room(data: &Data, st: &mut KaitouState, p: &mut Progress) -> 
     st.ui.vigilance_raised |=
         vigilance.is_some_and(|(i, old)| st.campaign.buildings[i].vigilance > old);
     let raid = st.campaign.raid.as_ref().ok_or("not in raid")?;
-    if let Some(turn) = raid
-        .played_history
-        .last()
-        .filter(|turn| turn.success && !turn.combos.is_empty())
-    {
-        // A guard can replace the previewed obstacle during execution.
-        st.ui.action_points += match (obstacle, guard) {
-            (Some(base), Some(g))
-                if base.category_id == g.category_id && base.points != g.points =>
-            {
-                bonus
-            }
-            (_, Some(g)) if turn.category_id == g.category_id => turn.points - g.points,
-            _ => turn.points - obstacle.map_or(50, |d| d.points),
-        };
-    }
     let success = raid.played_history.last().is_some_and(|turn| turn.success);
     let (id, size) = raid.motion.unwrap_or_default();
     let suffix = if success { 'a' } else { 'z' };
@@ -874,21 +857,17 @@ pub(super) fn finish_raid(
     };
     ui.result_last_outcome = raid.last_outcome.clone();
     ui.result_room_clears = raid.room_clears;
-    ui.result_xp_gains = [0; 5];
-    for card in raid.played_history.iter().flat_map(|turn| &turn.cards) {
-        if let Some(def) = t.cards.iter().find(|def| def.id == card.card_id)
-            && (1..=5).contains(&def.attr)
-        {
-            let gain = &mut ui.result_xp_gains[def.attr as usize - 1];
-            *gain = (*gain + 1).min(999);
-        }
-    }
+    ui.result_turns = raid
+        .played_history
+        .iter()
+        .filter_map(|turn| turn.result.clone())
+        .collect();
     ui.result_page = 0;
     ui.outcome = outcome;
     ui.cutin = None;
     ui.cutin_motion = Default::default();
     let res = settle_raid(&mut st.campaign, t);
-    let action = ui.action_points.min(res.room_points);
+    let action: i32 = ui.result_turns.iter().map(|turn| turn.combo).sum();
     ui.result_points = [
         res.room_points - action,
         action,
@@ -1005,7 +984,6 @@ pub fn apply_action(
             if st.screen != Screen::OfficeMapView || st.campaign.raid.is_some() {
                 return Err("invalid raid launch".into());
             }
-            st.ui.action_points = 0;
             st.campaign.route_view_visible = true;
             st.ui.vigilance_raised = false;
             st.ui.hand_page = 0;
@@ -1115,13 +1093,14 @@ pub fn apply_action(
 fn concurrent_raid_audio_resumes_on_each_track() {
     use aoi_core::adapter::TitleAdapter;
     let mut data = Data::default();
+    data.assets.insert(("unit".into(), "effect.wav".into()));
     data.voices.insert(4, vec!["!sample".into()]);
     data.assets.insert(("voice".into(), "sample.aog".into()));
     data.action_voices.insert("0/actor".into(), vec![1]);
     data.action_voices.insert("1/event".into(), vec![5]);
     data.action_lines
-        .insert(5, vec!["*".into(), "!absent|!sample".into()]);
-    let script=aoi_assets::spact::script(b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 2\nTL 0 1 1\nFREE TLPLAY 1\nSP 0 LOAD idle.agf 0\nVOICE 4\nPLAY WAIT 2\nNEXT SP 0 LOAD end.agf 0\nTL 1 1 1\nSP 0 POS 10 20 30\nSP 0 LOAD @p:friend,idle,left 0\nWAIT 1\nWAVE effect.wav 2\nWAIT 2\nVOICE @w:actor,event 3").unwrap();
+        .insert(5, vec!["*".into(), "!sample".into()]);
+    let script=aoi_assets::spact::script(b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 2\nTL 0 1 1\nFREE TLPLAY 1\nSP 0 LOAD idle.agf 0\nVOICE 4\nPLAY WAIT 2\nNEXT SP 0 LOAD end.agf 0\nTL 1 1 1\nSP 0 POS 10 20 30\nSP 0 LOAD @p:friend,idle,left 0\nWAIT 1\nFREE WAVE absent.wav 2\nFREE WAVE effect.wav 0\nWAVE effect.wav 2\nWAIT 2\nVOICE @w:actor,event 3").unwrap();
     data.motions.insert(("unit".into(), "mu00".into()), script);
     let mut st = KaitouState {
         screen: Screen::InfiltrationWnd,
@@ -1157,15 +1136,45 @@ fn concurrent_raid_audio_resumes_on_each_track() {
     assert_eq!(wave.len(), 1);
     assert_eq!(
         (&*wave[0].channel, wave[0].source.as_deref(), &*wave[0].cue),
-        ("se", Some("unit"), "effect.wav")
+        ("se:13", Some("unit"), "effect.wav")
     );
     assert_eq!(restored.ui.unit_motion.frame.as_deref(), Some("idle"));
     assert!(tick(&data, &mut restored, 1).unwrap().is_empty());
     assert_eq!(restored.ui.unit_motion.frame.as_deref(), Some("end"));
     let last = tick(&data, &mut restored, 1).unwrap();
     assert_eq!(last.len(), 1);
-    assert_eq!(last[0].channel, "voice");
+    assert_eq!(last[0].channel, "voice:5");
     assert_eq!(data.voice(&last[0].cue).as_deref(), Some("sample.aog"));
     assert!(restored.ui.unit_motion.player.is_finished());
     assert!(tick(&data, &mut restored, 5).unwrap().is_empty());
+}
+
+#[test]
+fn action_voice_draws_before_asset_lookup() {
+    use aoi_core::adapter::TitleAdapter;
+    let mut data = Data::default();
+    data.action_voices.insert("0/a".into(), vec![0]);
+    data.action_voices.insert("1/e".into(), vec![1]);
+    data.action_lines
+        .insert(1, vec!["!first||!missing|!last".into()]);
+    for file in ["first.aog", "last.aog"] {
+        data.assets.insert(("voice".into(), file.into()));
+    }
+    assert_eq!(data.audio_token("*"), None);
+    let mut rng = aoi_core::vm::prng::Random::default();
+    let draws = (0..64)
+        .map(|_| {
+            rng.aoi_random(0, 0);
+            rng.aoi_random(0, 0);
+            let expected =
+                [Some("first.aog"), None, Some("last.aog")][rng.aoi_random(0, 2) as usize];
+            let actual = data.voice("@w:a,e");
+            assert_eq!(actual.as_deref(), expected);
+            actual
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        draws,
+        [Some("first.aog".into()), None, Some("last.aog".into())].into()
+    );
 }

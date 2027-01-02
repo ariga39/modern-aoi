@@ -195,14 +195,17 @@ fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
     assert_eq!(c.trea_slots[0].state, if arrested { 0 } else { 2 });
     assert_eq!(c.trea_slots[0].build_id, 0);
     assert_eq!(c.loot_counts.get(&7).copied(), (!arrested).then_some(1));
+    // The first raid faces a rival. Power 10 against target 3 earns 8 per clear.
+    assert_eq!(p.live.view.projection.values["result_target_0"], " 3");
+    assert_eq!(p.live.view.projection.values["result_score_0"], "  8");
     assert_eq!(
         c.total_points,
         if arrested {
-            30
+            24
         } else if alarm {
-            42
+            36
         } else {
-            52
+            44
         }
     );
     assert_eq!(p.live.view.projection.values["points_5"], c.total_points);
@@ -227,7 +230,7 @@ fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
             r.item("gather:pick", "bld_1", "Title");
         }
         p.check("campaign finish");
-        assert_eq!(p.live.canonical()["global"]["ng_plus_carryover"], 8);
+        assert_eq!(p.live.canonical()["global"]["ng_plus_carryover"], 7);
         p.cold = p.cold.restart();
         assert!(
             p.cold
@@ -242,7 +245,7 @@ fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
         let c = p.live.campaign();
         assert_eq!(
             (c.ng_plus_carryover, c.carryover_points, c.total_points),
-            (8, 8, 8)
+            (7, 7, 7)
         );
         assert_eq!(c.global_loot_counts[&7], 1);
         assert!(c.loot_counts.is_empty() && c.loot_held.is_empty() && c.loot_ever.contains(&7));
@@ -263,7 +266,9 @@ fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
             p.step("raid:select_card", RAID);
             p.step("raid:execute", RAID);
             p.step("raid:retreat", RESULT);
-            assert_eq!(p.live.campaign().total_points, 62);
+            assert_eq!(p.live.view.projection.values["result_target_0"], " 1");
+            assert_eq!(p.live.view.projection.values["result_score_0"], " 10");
+            assert_eq!(p.live.campaign().total_points, 54);
             assert_eq!(p.live.campaign().global_loot_counts[&7], 1);
         }
     }
