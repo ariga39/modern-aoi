@@ -702,6 +702,9 @@ pub(super) fn resolve_play(
             slot.state = 2;
             slot.build_id = 0;
             r.collected_treasures.push(slot.tid);
+            if let Some(b) = c.buildings.iter_mut().find(|b| b.id == r.build_id) {
+                b.recount(&c.trea_slots);
+            }
         }
         advance(r, t, room);
         r.last_outcome = RaidOutcome::Cleared {
@@ -841,6 +844,33 @@ fn confiscate(r: &mut RaidState, slots: &mut [super::rules::TreaSlot]) {
         }
     }
     r.collected_treasures.clear();
+}
+
+pub(crate) fn rival_vs_player(
+    c: &mut CampaignState,
+    t: &Tables,
+    vars: &mut aoi_core::vm::calc::Vars,
+    rng: &mut Random,
+) {
+    let target = vars.get((2, 170));
+    let Some(site) = c
+        .buildings
+        .iter()
+        .position(|b| b.id == target && target > 0)
+    else {
+        return;
+    };
+    c.buildings[site].add_vigilance(4);
+    if vars.get((2, 175)) == 0 {
+        return;
+    }
+    if vars.get((2, 460)) <= 0 || vars.get((2, 454)) != 0 {
+        let chance = (60 + super::rules::rival_difficulty(vars)).min(95);
+        if rng.aoi_random_percent(chance, 100) {
+            super::rules::rival_theft(c, t, site, 500, vars, rng);
+        }
+    }
+    c.buildings[site].sabotage = 1;
 }
 
 pub fn settle_raid(c: &mut CampaignState, t: &Tables) -> RaidSettlement {

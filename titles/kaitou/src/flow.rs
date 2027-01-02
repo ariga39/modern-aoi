@@ -2351,6 +2351,178 @@ mod tests {
     }
 
     #[test]
+    fn weekly_decay_and_last_action_reset_are_separate_boundaries() {
+        use crate::{campaign::CampaignState, rules::BuildSlot};
+        let mut r = office_events();
+        let t = &mut r.data.tables;
+        t.weeks.extend([week(), week(), week()]);
+        t.weeks[5].actionable = false;
+        let mut c = CampaignState::new(t);
+        let vm = &mut r.p.vm;
+        c.begin_week(t, &mut vm.vars, &mut vm.rng);
+        c.buildings[0].vigilance = 3;
+        c.buildings[0].info = 2;
+        c.buildings.push(BuildSlot {
+            id: 2,
+            force_open: -1,
+            vigilance: 5,
+            info: 2,
+            rival_id: 3,
+            ..Default::default()
+        });
+        for expected in [2, 1, 0, 0] {
+            c.advance_week(t, &mut vm.vars, &mut vm.rng);
+            assert_eq!(
+                (c.buildings[0].vigilance, c.buildings[0].info),
+                (expected, 2)
+            );
+        }
+        assert_eq!(vm.vars.get((2, 37)), 4);
+        let b = &mut c.buildings[0];
+        b.vigilance = 7;
+        b.rival_id = -1;
+        b.rival_start_week = 3;
+        vm.rng = aoi_core::vm::prng::Random::new(1);
+        c.rank_week(t, &mut vm.vars, &mut vm.rng);
+        assert_eq!(serde_json::to_value(&vm.rng).unwrap()["index"], 1);
+        let [b, closed] = &c.buildings[..] else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                b.info,
+                b.vigilance,
+                b.rival_id,
+                b.rival_start_week,
+                b.sabotage
+            ),
+            (0, 0, 0, 0, 0)
+        );
+        assert_eq!((closed.info, closed.vigilance, closed.rival_id), (0, 5, 3));
+    }
+
+    #[test]
+    fn weekly_long_stay_steals_only_placed_loot_and_preserves_draw_order() {
+        use crate::{campaign::CampaignState, rules::TreaSlot, tables::TreasureDef};
+        let mut r = office_events();
+        let t = &mut r.data.tables;
+        t.weeks.extend([week(), week(), week()]);
+        for id in 1..=4 {
+            t.treasures.push(TreasureDef {
+                id,
+                name: format!("Token {id}"),
+                ..Default::default()
+            });
+        }
+        let vm = &mut r.p.vm;
+        t.anonymous_rivals.push(1);
+        t.rivals.push(crate::tables::RivalDef {
+            id: 1,
+            name: "Team".into(),
+            schedule_count: 0,
+            targets: [0; 5],
+            var_min: 0,
+            var_max: 0,
+            cap: 1000,
+            base_gain: 0,
+            difficulty: 0,
+        });
+        for (seed, age, hard, stolen, withdrawn, vigilance, draws) in [
+            (1, 4, false, true, true, 0, 3),
+            (1, 3, false, false, false, 0, 1),
+            (4, 4, false, false, true, 0, 3),
+            (6, 4, false, false, false, 4, 3),
+            (3, 4, true, true, true, 0, 4),
+        ] {
+            let mut c = CampaignState::new(t);
+            c.week = 4;
+            c.buildings[0].rival_id = -1;
+            c.buildings[0].rival_start_week = 4 - age;
+            c.trea_slots = [(1, 1, 1), (2, 2, 0), (3, 1, 2), (4, 1, 1)]
+                .map(|(tid, state, build_id)| TreaSlot {
+                    tid,
+                    state,
+                    build_id,
+                    ..Default::default()
+                })
+                .into();
+            c.global_loot_counts.insert(1, 1);
+            vm.vars.set((2, 30), 4);
+            vm.vars.set((2, 37), 5);
+            vm.vars.set((2, 90), 100);
+            vm.vars.set((68, 5), i32::from(hard));
+            vm.rng = aoi_core::vm::prng::Random::new(seed);
+            c.rank_week(t, &mut vm.vars, &mut vm.rng);
+            assert_eq!(
+                c.trea_slots
+                    .iter()
+                    .filter(|s| s.state != 0)
+                    .map(|s| s.tid)
+                    .collect::<Vec<_>>(),
+                if stolen {
+                    vec![1, 2, 3]
+                } else {
+                    vec![1, 2, 3, 4]
+                },
+                "seed {seed}"
+            );
+            assert_eq!(c.rivals[0].points, if stolen { 200 } else { 0 });
+            assert_eq!(c.sorted_ranking.iter().find(|row| row.0 == 1).unwrap().1, 0);
+            assert_eq!(c.buildings[0].rival_id == 0, withdrawn);
+            assert_eq!(c.buildings[0].vigilance, vigilance);
+            assert_eq!(serde_json::to_value(&vm.rng).unwrap()["index"], draws);
+        }
+    }
+
+    #[test]
+    fn weekly_sabotage_forces_withdrawal_without_a_second_roll() {
+        use crate::{campaign::CampaignState, rules::TreaSlot, tables::TreasureDef};
+        let mut r = office_events();
+        let t = &mut r.data.tables;
+        for id in 1..=2 {
+            t.treasures.push(TreasureDef {
+                id,
+                name: format!("Token {id}"),
+                ..Default::default()
+            });
+        }
+        t.protected_treasures.insert(2);
+        let vm = &mut r.p.vm;
+        for (seed, result, loot, state, draws) in [
+            (1, 0, 1, 1, 0),
+            (1, 1, 0, 0, 2),
+            (1, 2, 1, 0, 2),
+            (4, 1, 0, 1, 1),
+        ] {
+            let mut c = CampaignState::new(t);
+            c.buildings[0].rival_id = 1;
+            c.trea_slots = [1, 2]
+                .map(|tid| TreaSlot {
+                    tid,
+                    state: 1,
+                    build_id: 1,
+                    ..Default::default()
+                })
+                .into();
+            for (index, value) in [(170, 1), (175, 1), (454, result), (460, loot), (37, 2)] {
+                vm.vars.set((2, index), value);
+            }
+            vm.rng = aoi_core::vm::prng::Random::new(seed);
+            crate::raid::rival_vs_player(&mut c, t, &mut vm.vars, &mut vm.rng);
+            assert_eq!(c.buildings[0].sabotage, 1);
+            assert_eq!(c.trea_slots[0].state, state);
+            assert_eq!(c.trea_slots[1].state, 1);
+            c.rank_week(t, &mut vm.vars, &mut vm.rng);
+            assert_eq!((c.buildings[0].sabotage, c.buildings[0].rival_id), (0, 0));
+            let mut expected = aoi_core::vm::prng::Random::new(seed);
+            for _ in 0..draws {
+                expected.mt_next();
+            }
+            assert_eq!(vm.rng.mt_next(), expected.mt_next());
+        }
+    }
+
+    #[test]
     fn rival_filter_is_independent_from_player_access() {
         use crate::{campaign::CampaignState, rules::TreaSlot, tables::TreasureDef};
         let mut r = office_events();
@@ -2503,6 +2675,7 @@ mod tests {
             );
             register(&mut r, 30, pause(30));
             register(&mut r, 12, pause(12));
+            register(&mut r, 15, pause(15));
             r.send("raid:launch", Value::Null, Some(&format!("bld_{bid}")))
                 .unwrap();
             assert_eq!(r.p.vm.vars.get((4, 151)), i32::from(bid == 23));
@@ -2528,6 +2701,7 @@ mod tests {
             );
             let settled = r.p.title_state["campaign"].clone();
             assert!(settled["raid"].is_null());
+            assert_eq!(settled["buildings"][0]["sabotage"], 0);
             assert_eq!(settled["total_points"], 12);
             assert_eq!(settled["loot_counts"]["7"] == 1, result == 0);
             cold_line(&mut r, 33);
@@ -2535,7 +2709,14 @@ mod tests {
             assert_eq!(r.p.title_state["campaign"], settled);
             r.click("raid:finish");
             cold_line(&mut r, 12);
+            let site = &r.p.title_state["campaign"]["buildings"][0];
+            assert_eq!(site["sabotage"], 1);
+            assert_eq!(site["vigilance"], 4);
+            cold_line(&mut r, 15);
             assert_eq!(r.p.vm.vars.get((2, 454)), 0);
+            let site = &r.p.title_state["campaign"]["buildings"][0];
+            assert_eq!(site["sabotage"], 0);
+            assert_eq!(site["rival_id"], 0);
             assert_eq!(r.p.title_state["campaign"]["total_points"], 12);
             assert_eq!(r.p.title_state["campaign"]["week"], 1);
         }

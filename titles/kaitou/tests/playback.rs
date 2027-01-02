@@ -217,7 +217,9 @@ fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
     assert_eq!(next.season, if finale { 2 } else { 3 });
     assert_eq!(next.loot_counts, c.loot_counts);
     assert_eq!(next.total_points, c.total_points);
-    assert_eq!(next.buildings[0].vigilance, c.buildings[0].vigilance);
+    // Each fixture week ends a season, including the raid week.
+    assert_eq!(next.buildings[0].vigilance, 0);
+    assert_eq!(next.buildings[0].info, 0);
     p.step("office:gather", "OfficeGatherMap");
     if finale {
         assert!(!next.sorted_ranking.is_empty());

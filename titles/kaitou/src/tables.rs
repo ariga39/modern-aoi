@@ -7,7 +7,7 @@ use aoi_assets::{
     vfs_mount::Mount,
 };
 use aoi_core::ui::iso_map::CorridorTile;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Result};
 
 #[derive(Default)]
@@ -24,6 +24,8 @@ pub struct Tables {
     pub card_combos: Vec<CardComboDef>,
     pub res_combos: Vec<ResComboDef>,
     pub rivals: Vec<RivalDef>,
+    pub anonymous_rivals: Vec<i16>,
+    pub protected_treasures: BTreeSet<i32>,
     pub rooms: Vec<RoomDef>,
     pub treasure_sites: Vec<TreasureSite>,
     pub room_types: Vec<RoomTypeDef>,
@@ -247,6 +249,7 @@ pub struct TreasureSite {
     pub gy: i32,
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct TreasureDef {
     pub desc: String,
     pub growth_points: i32,
@@ -870,7 +873,11 @@ impl Tables {
             })
         })?;
 
+        let mut anonymous_rivals = Vec::new();
         let rivals = parse_table(m, "obj", "ranking.obj", |_, r| {
+            if r.text(1)? == "\u{7121}\u{540d}" {
+                anonymous_rivals.push(r.int(0)? as i16);
+            }
             Ok(RivalDef {
                 schedule_count: r.int(14)?,
                 difficulty: r.int(15)?,
@@ -963,7 +970,11 @@ impl Tables {
         treasure_sites.truncate(200);
         let mut floor_corridors = BTreeMap::new();
         let routes = room_routes(&mut rooms, rows, &mut floor_corridors);
+        let mut protected_treasures = BTreeSet::new();
         let treasures = parse_table(m, "obj", "treasure.obj", |_, r| {
+            if r.int(7)? == 0 {
+                protected_treasures.insert(r.int(0)?);
+            }
             Ok(TreasureDef {
                 desc: r.text(20)?,
                 growth_points: r.int(6)?,
@@ -1038,6 +1049,8 @@ impl Tables {
             card_combos,
             res_combos,
             rivals,
+            anonymous_rivals,
+            protected_treasures,
             rooms,
             treasure_sites,
             room_types,

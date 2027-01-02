@@ -1,4 +1,5 @@
-use aoi_core::vm::prng::Random;
+use super::{campaign::CampaignState, tables::Tables};
+use aoi_core::vm::{calc::Vars, prng::Random};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -6,6 +7,9 @@ pub struct BuildSlot {
     pub id: i32,
     pub info: i32,
     pub info_max: i32,
+    // Older JSON lacks the count. Rebuild it from placements when available.
+    #[serde(default)]
+    pub placed_count: Option<i32>,
     pub visited: i32,
     pub open_week: i32,
     pub force_open: i32,
@@ -16,6 +20,20 @@ pub struct BuildSlot {
 }
 
 impl BuildSlot {
+    pub(crate) fn recount(&mut self, slots: &[TreaSlot]) {
+        let count = slots
+            .iter()
+            .filter(|s| s.state == 1 && s.build_id == self.id)
+            .count() as i32;
+        self.placed_count = Some(count);
+    }
+
+    pub(crate) fn clear_rival(&mut self) {
+        self.rival_id = 0;
+        self.rival_start_week = 0;
+        self.sabotage = 0;
+    }
+
     pub fn is_open(&self) -> bool {
         if self.id == 0 {
             return false;
@@ -150,20 +168,118 @@ pub struct RivalWeekOutcome {
     pub withdrawn_count: i32,
 }
 
-/// Weekly rival withdrawal & 3-tier priority redeployment over open buildings.
+pub(crate) fn rival_difficulty(vars: &mut Vars) -> i32 {
+    if vars.get((68, 5)) != 0 {
+        return 100;
+    }
+    let score = vars.get((66, 10));
+    let mut value = 0;
+    if score > 0 {
+        value += (score / 500).clamp(1, 20);
+    }
+    if vars.get((66, 40)) >= 10 {
+        value += (score / 10).clamp(1, 30);
+    }
+    let count = vars.get((66, 41));
+    if count >= 5 {
+        value += (count / 5).min(20);
+    }
+    for (key, cap) in [(11, 50), (12, 30)] {
+        let n = vars.get((66, key));
+        if n > 0 {
+            value += (n / 5).clamp(1, cap);
+        }
+    }
+    value.min(100)
+}
+
+fn completes_combo(c: &CampaignState, t: &Tables, tid: i32) -> bool {
+    let Some(tr) = t.treasures.iter().find(|tr| tr.id == tid) else {
+        return false;
+    };
+    let held = |name: &String| {
+        t.treasures
+            .iter()
+            .any(|item| item.name == *name && c.loot_held.contains(&item.id))
+    };
+    t.trea_combos.iter().any(|combo| {
+        combo.items.contains(&tr.name) && combo.items.iter().filter(|name| !held(name)).count() == 1
+    })
+}
+
+pub(crate) fn rival_theft(
+    c: &mut CampaignState,
+    t: &Tables,
+    site: usize,
+    award: i32,
+    vars: &mut Vars,
+    rng: &mut Random,
+) {
+    let building = &c.buildings[site];
+    let mut candidates: Vec<_> = c
+        .trea_slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.rival_target(t, building.id))
+        .map(|(i, _)| i)
+        .collect();
+    let difficulty = rival_difficulty(vars);
+    if difficulty > 0 && rng.aoi_random_percent((50 + difficulty).min(95), 100) {
+        let unseen = |i: usize| {
+            c.global_loot_counts
+                .get(&c.trea_slots[i].tid)
+                .copied()
+                .unwrap_or(0)
+                == 0
+        };
+        if candidates.iter().copied().any(unseen) {
+            candidates.retain(|&i| unseen(i));
+        } else {
+            let completes = |i: usize| completes_combo(c, t, c.trea_slots[i].tid);
+            if candidates.iter().copied().any(completes) {
+                candidates.retain(|&i| completes(i));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let chosen = candidates[rng.aoi_random(0, candidates.len() as u32 - 1) as usize];
+    c.trea_slots[chosen].state = 0;
+    let b = &mut c.buildings[site];
+    b.recount(&c.trea_slots);
+    let id = if b.rival_id > 0 {
+        b.rival_id
+    } else if !t.anonymous_rivals.is_empty() {
+        let index = rng.aoi_random(0, t.anonymous_rivals.len() as u32 - 1);
+        i32::from(t.anonymous_rivals[index as usize])
+    } else {
+        return;
+    };
+    if let Some(rival) = c.rivals.iter_mut().find(|r| i32::from(r.id) == id)
+        && let Some(def) = t.rivals.iter().find(|r| r.id == rival.id)
+    {
+        let points = award.wrapping_mul(vars.get((2, 90))) / 100;
+        rival.points = rival.points.saturating_add(points).clamp(0, def.cap);
+    }
+}
+
+/// Freeze the three pools before withdrawals so rivals cannot return to the same site.
 pub fn run_rival_action_week(
-    buildings: &mut [BuildSlot],
-    week: i32,
-    unlock_23: bool,
+    c: &mut CampaignState,
+    t: &Tables,
+    vars: &mut Vars,
     rng: &mut Random,
 ) -> RivalWeekOutcome {
+    let week = c.week as i32;
+    let unlock_23 = vars.get((4, 90)) != 0;
+    let difficulty = rival_difficulty(vars);
     let mut occupied: Vec<usize> = Vec::new();
-    let mut pool_visited_clean: Vec<u32> = Vec::new();
-    let mut pool_visited_vigil: Vec<u32> = Vec::new();
-    let mut pool_unvisited: Vec<u32> = Vec::new();
-    let mut active_count = 0;
+    let mut pool_calm: Vec<u32> = Vec::new();
+    let mut pool_alert: Vec<u32> = Vec::new();
+    let mut pool_empty: Vec<u32> = Vec::new();
 
-    for (idx, b) in buildings.iter_mut().enumerate() {
+    for (idx, b) in c.buildings.iter_mut().enumerate() {
         if !b.is_open() {
             continue;
         }
@@ -172,54 +288,47 @@ pub fn run_rival_action_week(
             if b.rival_id > 0 {
                 b.rival_id = -1;
             }
-            active_count += 1;
         } else {
             if b.id == 23 && !unlock_23 {
                 continue;
             }
-            if b.visited > 0 {
+            if b.placed_count.is_none() && !c.trea_slots.is_empty() {
+                b.recount(&c.trea_slots);
+            }
+            if b.placed_count.unwrap_or(b.info_max) > 0 {
                 if b.vigilance == 0 {
-                    pool_visited_clean.push(idx as u32);
+                    pool_calm.push(idx as u32);
                 } else {
-                    pool_visited_vigil.push(idx as u32);
+                    pool_alert.push(idx as u32);
                 }
             } else {
-                pool_unvisited.push(idx as u32);
+                pool_empty.push(idx as u32);
             }
         }
     }
 
+    let active_count = occupied.len() as i32;
     let mut withdrawn = 0;
     for idx in occupied {
-        let b = &mut buildings[idx];
-        b.sabotage = 0;
-        let should_withdraw = if b.rival_start_week <= week - 4 {
-            // Long-staying rival: rolls action or 20% withdraw (base 0 difficulty)
-            if rng.aoi_random_percent(25, 100) {
-                true
-            } else if rng.aoi_random_percent(20, 100) {
-                b.vigilance = (b.vigilance + 4).clamp(0, 7);
-                false
-            } else {
-                rng.aoi_random_percent(20, 100)
+        let b = &mut c.buildings[idx];
+        let sabotaged = std::mem::take(&mut b.sabotage) != 0;
+        let long_stay = b.rival_start_week <= week - 4;
+        if !sabotaged && long_stay && rng.aoi_random_percent((25 + difficulty / 2).min(90), 100) {
+            rival_theft(c, t, idx, 200, vars, rng);
+        } else if !sabotaged {
+            if long_stay && rng.aoi_random_percent((20 + difficulty).min(90), 100) {
+                b.add_vigilance(4);
             }
-        } else {
-            rng.aoi_random_percent(20, 100)
-        };
-        if should_withdraw {
-            b.rival_id = 0;
-            b.rival_start_week = 0;
-            b.sabotage = 0;
-            withdrawn += 1;
+            if !rng.aoi_random_percent(20, 100) {
+                continue;
+            }
         }
+        c.buildings[idx].clear_rival();
+        withdrawn += 1;
     }
 
     let mut remaining = withdrawn;
-    for pool in [
-        &mut pool_visited_clean,
-        &mut pool_visited_vigil,
-        &mut pool_unvisited,
-    ] {
+    for pool in [&mut pool_calm, &mut pool_alert, &mut pool_empty] {
         if remaining <= 0 || pool.is_empty() {
             continue;
         }
@@ -228,14 +337,10 @@ pub fn run_rival_action_week(
             if remaining <= 0 {
                 break;
             }
-            let b = &mut buildings[slot_idx as usize];
-            if b.is_open() {
-                if b.rival_id == 0 {
-                    b.rival_start_week = week;
-                    b.sabotage = 0;
-                }
-                b.rival_id = -1;
-            }
+            let b = &mut c.buildings[slot_idx as usize];
+            b.rival_start_week = week;
+            b.sabotage = 0;
+            b.rival_id = -1;
             remaining -= 1;
         }
     }
@@ -589,6 +694,13 @@ pub struct TreaSlot {
 }
 
 impl TreaSlot {
+    pub(crate) fn rival_target(&self, t: &Tables, building: i32) -> bool {
+        self.state == 1
+            && self.build_id == building
+            && !t.protected_treasures.contains(&self.tid)
+            && t.treasures.iter().any(|tr| tr.id == self.tid)
+    }
+
     pub(crate) fn placed_in(&self, room: &super::tables::RoomDef) -> bool {
         // Slots store (row, column), while route positions use (column, row).
         let cell = (self.gy, self.gx);
@@ -911,7 +1023,7 @@ mod tests {
             vec![
                 BuildSlot {
                     id: 3,
-                    visited: 1,
+                    info_max: 1,
                     open_week: 0,
                     vigilance: 1,
                     rival_id: -1,
@@ -920,7 +1032,7 @@ mod tests {
                 },
                 BuildSlot {
                     id: 13,
-                    visited: 1,
+                    info_max: 1,
                     open_week: 0,
                     vigilance: 0,
                     rival_id: 0,
@@ -929,7 +1041,7 @@ mod tests {
                 },
                 BuildSlot {
                     id: 15,
-                    visited: 1,
+                    info_max: 1,
                     open_week: 0,
                     vigilance: 2,
                     rival_id: 0,
@@ -947,7 +1059,7 @@ mod tests {
                 },
                 BuildSlot {
                     id: 10,
-                    visited: 1,
+                    info_max: 1,
                     open_week: 0,
                     vigilance: 0,
                     rival_id: -1,
@@ -956,7 +1068,7 @@ mod tests {
                 },
                 BuildSlot {
                     id: 11,
-                    visited: 1,
+                    info_max: 1,
                     open_week: 0,
                     vigilance: 0,
                     rival_id: -1,
@@ -999,9 +1111,15 @@ mod tests {
             ),
         ];
         for (seed, exp_w, exp_next_mt, exp_slots) in cases {
-            let mut b = make_buildings();
+            let mut c = CampaignState {
+                buildings: make_buildings(),
+                week: 10,
+                ..Default::default()
+            };
             let mut rng = Random::new(seed);
-            let out = run_rival_action_week(&mut b, 10, false, &mut rng);
+            let out =
+                run_rival_action_week(&mut c, &Tables::default(), &mut Vars::default(), &mut rng);
+            let b = c.buildings;
             assert_eq!(out.withdrawn_count, exp_w, "seed={seed}");
             assert_eq!(out.active_count, 3, "seed={seed}");
             let got: Vec<(i32, i32)> = b.iter().map(|s| (s.rival_id, s.rival_start_week)).collect();
