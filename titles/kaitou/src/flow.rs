@@ -2785,6 +2785,87 @@ mod tests {
     }
 
     #[test]
+    fn natural_gallery_flags_survive_reopen_and_replay_is_isolated() -> Result<()> {
+        use aoi_core::session::GameSession;
+        let dir = tempfile::tempdir()?;
+        let open = || -> Result<GameSession> {
+            let mut r = Run::new(Screen::Title);
+            install_campaign(&mut r, op(0, Opcode::Calc, vec![Arg::Text("FG5=1".into())]));
+            r.data.tables.weeks.truncate(1);
+            r.data.tables.weeks[0].actionable = false;
+            r.script(vec![
+                op(0, Opcode::Calc, vec![Arg::Text("FG6=1".into())]),
+                op(1, Opcode::Cr, vec![]),
+            ]);
+            for flag in [5, 5, 6] {
+                r.data.tables.ex_evnts_b.push(ExEvntDef {
+                    title: format!("Scene {flag}"),
+                    flag,
+                    archive: "demo".into(),
+                    entry: 0,
+                    thumb: "*".into(),
+                });
+            }
+            GameSession::new(
+                Box::new(r.data),
+                Profile::open(dir.path())?,
+                Default::default(),
+                Default::default(),
+            )
+        };
+        let send = |s: &mut GameSession, target: &str, item: Option<&str>| {
+            let step = s.dispatch(SemanticAction {
+                target: target.into(),
+                item_id: item.map(str::to_owned),
+                ..Default::default()
+            });
+            assert!(step.diag.accepted, "{target}: {}", step.diag.reason);
+            step.view.projection
+        };
+        let mut s = open()?;
+        send(&mut s, "logo:skip", None);
+        assert_eq!(send(&mut s, "route:new_game", None).screen_id, "MessageWnd");
+        assert_eq!(send(&mut s, "advance", None).screen_id, "Title");
+        drop(s);
+        let before = Profile::open(dir.path())?.global;
+        assert_eq!(before.vars[&((68 << 16) | 5)], 1);
+        let mut s = open()?;
+        for target in ["logo:skip", "open:extra", "extra:evnt_b"] {
+            send(&mut s, target, None);
+        }
+        let page = s.observe().projection;
+        assert_eq!(
+            page.lists["event_page"]
+                .iter()
+                .map(|row| row.enabled)
+                .collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        assert!(
+            !s.dispatch(SemanticAction {
+                target: "extra:evnt_play".into(),
+                item_id: Some("evnt_2".into()),
+                ..Default::default()
+            })
+            .diag
+            .accepted
+        );
+        assert_eq!(
+            send(&mut s, "extra:evnt_play", Some("evnt_1")).screen_id,
+            "MessageWnd"
+        );
+        let restored = send(&mut s, "advance", None);
+        assert_eq!(restored.screen_id, "ExtraEvnt");
+        assert_eq!(restored.values, page.values);
+        assert!(!restored.lists["event_page"][2].enabled);
+        assert_eq!(
+            serde_json::to_value(Profile::open(dir.path())?.global)?,
+            serde_json::to_value(before)?
+        );
+        Ok(())
+    }
+
+    #[test]
     fn weekly_outcomes_do_not_unlock_gallery() -> Result<()> {
         use super::super::tables::ExCgDef;
         for outcome in [1, 2, 3, 4] {
@@ -2809,7 +2890,7 @@ mod tests {
             r.p.title_state["screen"] = json!("Title");
             assert!(!r.view().available_actions.contains("open:extra"));
             r.profile.global.unlocked.insert("extra".into());
-            r.profile.global.vars.insert(0, 1);
+            r.profile.global.vars.insert(68 << 16, 1);
             for flag in [0, 5] {
                 r.data.tables.ex_cgs.push(ExCgDef {
                     file: format!("image{flag}"),
@@ -2831,7 +2912,7 @@ mod tests {
                     .all(|i| !i.enabled && i.thumbnail.is_none())
             );
             assert!(r.send("extra:cg_view", Value::Null, Some("cg_0")).is_err());
-            r.profile.global.vars.insert(5, 1);
+            r.profile.global.vars.insert((68 << 16) | 5, 1);
             assert!(r.view().lists["cg_page"][1].enabled);
             r.click("extra:back");
             r.click("extra:evnt");
@@ -2844,7 +2925,7 @@ mod tests {
                 r.send("extra:evnt_play", Value::Null, Some("evnt_0"))
                     .is_err()
             );
-            r.profile.global.vars.insert(6, 1);
+            r.profile.global.vars.insert((68 << 16) | 6, 1);
             let v = r.view();
             assert!(!v.lists["event_page"][0].enabled);
             assert!(v.lists["event_page"][1].thumbnail.is_some());

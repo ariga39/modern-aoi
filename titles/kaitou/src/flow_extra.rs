@@ -17,7 +17,7 @@ fn unlocked(profile: &Profile, file: &str, flag: u16) -> bool {
         && profile
             .global
             .vars
-            .get(&u32::from(flag))
+            .get(&((68 << 16) | u32::from(flag)))
             .copied()
             .unwrap_or_default()
             != 0)
