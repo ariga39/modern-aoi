@@ -705,7 +705,7 @@ fn selected_option_cells_stay_selected() -> Result<()> {
     use aoi_core::blueprint::{CropMode, NodeKind};
     for (screen, count) in [("OptionWnd", 4), ("OptionText", 17)] {
         let mut checked = 0;
-        for node in screens::blueprint(screen)?.nodes {
+        for node in screens::blueprint(screen, &Default::default())?.nodes {
             if let NodeKind::SpriteButton {
                 crop:
                     CropMode::ButtonStates {
@@ -725,6 +725,465 @@ fn selected_option_cells_stay_selected() -> Result<()> {
             }
         }
         assert_eq!(checked, count);
+    }
+    Ok(())
+}
+
+fn records(schema: &str, rows: &[&[(usize, &str)]]) -> Table {
+    let mut bytes = vec![];
+    let mut pool = vec![];
+    for row in rows {
+        for (j, kind) in schema.bytes().enumerate() {
+            let cell = row.iter().find(|(col, _)| *col == j).map(|(_, s)| *s);
+            let n = if kind == b'S' {
+                let off = pool.len() as u32;
+                pool.extend(
+                    cell.unwrap_or("*")
+                        .encode_utf16()
+                        .chain([0])
+                        .flat_map(|n| (!n).to_le_bytes()),
+                );
+                off
+            } else {
+                cell.unwrap_or("0").parse::<i32>().unwrap() as u32
+            };
+            bytes.extend((!n).to_le_bytes());
+        }
+    }
+    pool.resize(pool.len().max(1).next_multiple_of(4), 255);
+    bytes.extend(pool);
+    bytes.extend(schema.bytes().map(|b| if b == b'S' { 255 } else { 1 }));
+    bytes.extend((schema.len() as u32).to_le_bytes());
+    bytes.extend(((schema.len() * rows.len()) as u32).to_le_bytes());
+    Table::parse(&bytes).unwrap()
+}
+fn campaign_fixture(root: &Path) -> Result<Data> {
+    let mut data = Data::load(&fixture(root)?)?;
+    let mut insert = |name: &str, rows: &[&[(usize, &str)]]| {
+        let schema = tables::CAMPAIGN.iter().find(|(n, _)| *n == name).unwrap().1;
+        data.tables.insert(name.into(), records(schema, rows));
+    };
+    insert(
+        "weapon.obj",
+        &[
+            &[(0, "2"), (1, "Blade"), (2, "1"), (7, "1"), (19, "5")],
+            &[
+                (0, "3"),
+                (1, "Edge"),
+                (2, "1"),
+                (8, "2"),
+                (9, "21"),
+                (12, "Ore"),
+                (13, "3"),
+                (16, "5"),
+                (19, "4"),
+            ],
+        ],
+    );
+    insert(
+        "material.obj",
+        &[&[(0, "4"), (1, "Ore"), (6, "10"), (7, "1")]],
+    );
+    insert(
+        "skill.obj",
+        &[&[
+            (0, "5"),
+            (1, "Guard"),
+            (6, "21"),
+            (9, "21"),
+            (12, "6"),
+            (14, "3"),
+            (83, "1"),
+        ]],
+    );
+    insert(
+        "item.obj",
+        &[&[
+            (0, "6"),
+            (1, "Tonic"),
+            (3, "1"),
+            (8, "21"),
+            (14, "2"),
+            (18, "9"),
+            (25, "1"),
+            (26, "2"),
+            (27, "10"),
+        ]],
+    );
+    insert("unit.obj", &[&[(0, "7"), (1, "Scout")]]);
+    insert("succeed.obj", &[&[(0, "F88")]]);
+    insert(
+        "training.obj",
+        &[&[(0, "8"), (1, "Practice"), (3, "11"), (11, "1"), (15, "4")]],
+    );
+    insert(
+        "quest.obj",
+        &[&[
+            (0, "Test"),
+            (1, "10"),
+            (2, "890"),
+            (3, "1"),
+            (4, "3"),
+            (5, "92"),
+            (6, "891"),
+            (7, "15"),
+            (8, "Task"),
+            (21, "91"),
+        ]],
+    );
+    insert("evntlist.obj", &[&[(1, "101"), (8, "21"), (19, "2")]]);
+    insert(
+        "numdata.obj",
+        &[
+            &[
+                (0, "100"),
+                (2, "10000"),
+                (3, "10"),
+                (4, "9"),
+                (5, "9"),
+                (7, "99"),
+                (8, "99"),
+            ],
+            &[(0, "150"), (2, "4"), (3, "2"), (4, "4")],
+            &[(0, "210"), (2, "1")],
+        ],
+    );
+    data.tables.insert(
+        "calendar.obj".into(),
+        records(
+            "IIIIIIIIIIIIIIIIIIIIIIII",
+            &[
+                &[(0, "1"), (1, "1"), (2, "4"), (3, "1")],
+                &[(0, "2"), (1, "1"), (2, "4"), (3, "2")],
+                &[(0, "3"), (1, "1"), (2, "4"), (3, "3")],
+            ],
+        ),
+    );
+    data.tables.insert(
+        "dungeon.obj".into(),
+        records(
+            "ISSIIIIIIISSIIIIIS",
+            &[&[(0, "9"), (1, "Cave"), (3, "1"), (4, "15"), (5, "1")]],
+        ),
+    );
+    data.tables.insert(
+        "dn_0001.obj".into(),
+        records(
+            "ISIIIIIIIIIIIIIIII",
+            &[&[(0, "1000"), (2, "2"), (3, "3")], &[(0, "3"), (4, "42")]],
+        ),
+    );
+    data.media
+        .files
+        .insert("adv_c01.agf".into(), "chipb".into());
+    Ok(data)
+}
+
+#[test]
+fn strategic_commands() -> Result<()> {
+    use Value::{Integer as N, Omitted as O, Text as T, Variable as V};
+    let root = tempfile::tempdir()?;
+    let d = campaign_fixture(root.path())?;
+    let mut vm = Vm::default();
+    let mut state = json!({});
+    let run = |vm: &mut Vm, s: &mut serde_json::Value, byte, args| {
+        d.execute_vm(&command(byte, args), vm, s, &mut vec![])
+    };
+    vm.vars.set((2, 5), 2);
+    vm.vars.set((4, 88), 1);
+    for (b, args) in [
+        (0x83, vec![N(1)]),
+        (0x86, vec![N(1), N(2), N(3)]),
+        (0x87, vec![T("Room".into())]),
+        (0x8b, vec![T("Blade".into()), N(10)]),
+        (0x8d, vec![N(2), O]),
+        (0x8c, vec![N(2)]),
+        (0x8a, vec![N(2), V(400), V(401)]),
+        (0x95, vec![N(6), N(2)]),
+        (0x96, vec![N(6), O]),
+        (0x94, vec![N(6), V(402), V(403), V(404)]),
+        (0x9f, vec![N(4), N(15)]),
+        (0x9f, vec![N(4), N(-3)]),
+        (0x9e, vec![T("Ore".into()), V(405)]),
+        (0xa9, vec![N(5), N(3)]),
+        (0xaa, vec![N(5), O]),
+        (0xa8, vec![N(5), V(406), V(407)]),
+        (0xb2, vec![N(7), N(2), N(4), N(1), V(408)]),
+        (0xb3, vec![N(7), V(409), O]),
+        (0xb4, vec![V(408)]),
+        (0xb3, vec![N(7), V(410), O]),
+        (0xd0, vec![N(2), N(4), O, O, O, O]),
+        (0xe4, vec![N(30), N(20), O]),
+        (0xe5, vec![N(6), O, O]),
+        (0x84, vec![]),
+    ] {
+        run(&mut vm, &mut state, b, args)?;
+    }
+    assert_eq!(
+        (400..411).map(|j| vm.vars.get((2, j))).collect::<Vec<_>>(),
+        [3, 5, 2, 2, 3, 7, 2, 3, 1, 1, -1]
+    );
+    assert_eq!(vm.vars.get((2, 34)), 1);
+    assert_eq!(vm.vars.get((2, 226)), 3723);
+    run(&mut vm, &mut state, 0x86, vec![N(23), O, O])?;
+    assert_eq!(vm.vars.get((2, 30)), 2);
+    assert_eq!(vm.vars.get((2, 34)), 2);
+    assert_eq!(vm.vars.get((2, 223)), 0);
+    assert_eq!(vm.vars.get((2, 103)), 20);
+    assert_eq!(state["office_bg"], "room.agf");
+    assert_eq!(state["player_picture"], json!([6, 0, 1]));
+    assert_eq!(state["campaign"]["warp"], json!([2, 4, 0, 0, -1, 7]));
+    assert_eq!(state["campaign"]["materials"]["4"]["received"], 15);
+    let mut fresh = Vm::default();
+    let mut saved = json!({"carryover":state["saved_carryover"]});
+    assert!(matches!(
+        run(&mut fresh, &mut saved, 0x88, vec![])?,
+        Some(Boundary::Custom(_))
+    ));
+    run(&mut fresh, &mut saved, 0x85, vec![N(50), O, O, O, O, O, O])?;
+    assert_eq!(saved["campaign"]["weapons"]["2"]["level"], 2);
+    assert_eq!(saved["campaign"]["materials"]["4"]["count"], 3);
+    assert_eq!(fresh.vars.get((4, 88)), 1);
+    Ok(())
+}
+
+#[test]
+fn event_counts_preserve_spare_slots_and_rank_hidden_rows() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut data = campaign_fixture(tmp.path())?;
+    let schema = tables::CAMPAIGN
+        .iter()
+        .find(|(n, _)| *n == "evntlist.obj")
+        .unwrap()
+        .1;
+    data.tables.insert(
+        "evntlist.obj".into(),
+        records(
+            schema,
+            &[
+                &[(0, "A"), (1, "101"), (8, "41"), (19, "1")],
+                &[(0, "A"), (1, "102"), (13, "41")],
+                &[(0, "B"), (1, "201"), (18, "41")],
+                &[(0, "B"), (1, "202"), (6, "past"), (7, "3")],
+                &[(0, "B"), (1, "203"), (8, "41"), (19, "2")],
+                &[(0, "B"), (1, "204"), (2, "-1"), (8, "41"), (19, "2")],
+                &[(0, "B"), (1, "205"), (8, "41"), (19, "1")],
+                &[(0, "B"), (1, "206"), (2, "-1"), (18, "41")],
+                &[(0, "G"), (1, "701"), (13, "41"), (18, "41")],
+                &[(0, "H"), (1, "801"), (8, "41"), (18, "41")],
+            ],
+        ),
+    );
+    let mut p = Progress::default();
+    p.vm.vars.set((4, 5), 1);
+    p.vm.vars.set((4, 41), 1);
+    p.title_state["global_events"] = json!({"past.box/3":{"complete":true}});
+    for k in 750..790 {
+        p.vm.vars.set((2, k), 99);
+    }
+    data.event_counts(&mut p);
+    for (base, expected) in [
+        (750, [2, 1, 0, 101, 99]),
+        (755, [4, 2, 1, 204, 99]),
+        (760, [0, 0, 0, 0, 99]),
+        (780, [1, 0, 1, 0, 99]),
+        (785, [1, 1, 0, 801, 99]),
+    ] {
+        assert_eq!(
+            std::array::from_fn(|k| p.vm.vars.get((2, base + k as u16))),
+            expected,
+            "C{base}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn carryover_apply_restores_globals_independently_of_minimap() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut data = campaign_fixture(tmp.path())?;
+    data.tables.insert(
+        "succeed.obj".into(),
+        records("S", &[&[(0, "CG7")], &[(0, "FG8")], &[(0, "F88")]]),
+    );
+    let mut code = vec![
+        command(0x88, vec![]),
+        op(Opcode::Text, vec![Value::Text("Resume".into())]),
+        op(Opcode::Cr, vec![]),
+        op(Opcode::Exit, vec![]),
+    ];
+    for (pc, i) in code.iter_mut().enumerate() {
+        i.pc = pc;
+        i.end_pc = pc + 1;
+    }
+    data.program.get_mut("init.box").unwrap()[0].code = code;
+    let mut vm = Vm::default();
+    vm.vars.set((0x42, 7), 37);
+    vm.vars.set((0x44, 8), 1);
+    vm.vars.set((4, 88), 1);
+    let mut saved = json!({});
+    data.save_carryover(&mut vm, &mut saved)?;
+    let policy = StreamerPolicy::default();
+    for minimap in [0, 1] {
+        let dir = tempfile::tempdir()?;
+        let mut profile = Profile::open(dir.path())?;
+        profile.global.title_global["carryover"] = saved["saved_carryover"].clone();
+        profile.global.vars = vm.vars.global.clone();
+        let mut p = Progress::default();
+        let action = |target: &str, item: Option<&str>| SemanticAction {
+            target: target.into(),
+            item_id: item.map(str::to_owned),
+            ..Default::default()
+        };
+        data.act(&mut p, &mut profile, &policy, &action("title:start", None))?;
+        assert!(matches!(&p.boundary, Boundary::Custom(s) if s=="Carryover"));
+        if minimap == 0 {
+            data.act(
+                &mut p,
+                &mut profile,
+                &policy,
+                &action("manage", Some("option:6")),
+            )?;
+        }
+        profile.global.vars.insert((0x42 << 16) | 7, 2);
+        profile.global.vars.remove(&((0x44 << 16) | 8));
+        profile.global.vars.insert((0x42 << 16) | 9, 73);
+        data.act(
+            &mut p,
+            &mut profile,
+            &policy,
+            &action("manage", Some("apply")),
+        )?;
+        assert!(matches!(p.boundary, Boundary::Line(_)));
+        assert_eq!(p.vm.vars.get((4, 6)), minimap);
+        assert_eq!(p.vm.vars.get((4, 88)), 1);
+        let cold = Profile::open(dir.path())?;
+        for (tag, id, expected) in [(0x42, 7, 37), (0x44, 8, 1), (0x42, 9, 73)] {
+            let key = (u32::from(tag) << 16) | u32::from(id);
+            assert_eq!(p.vm.vars.get((tag, id)), expected);
+            assert_eq!(profile.global.vars.get(&key), Some(&expected));
+            assert_eq!(cold.global.vars.get(&key), Some(&expected));
+        }
+    }
+    Ok(())
+}
+
+fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
+    use Value::{Integer as N, Omitted as O, Text as T, Variable as V};
+    let mut d = campaign_fixture(root)?;
+    let mut init = vec![op(Opcode::Evntset, vec![N(0), T("0m0.box".into())])];
+    for flag in [11, 12, 13, 15, 20, 21, 22, 23, 91] {
+        let mut set = op(Opcode::Set, vec![V(flag), N(1)]);
+        set.operands[0].tag = 4;
+        init.push(set);
+    }
+    init.extend([
+        op(Opcode::Set, vec![V(890), N(1)]),
+        command(0x8b, vec![N(2), N(2)]),
+        command(0x8d, vec![N(2), O]),
+        command(0x8c, vec![N(2)]),
+        command(0x9f, vec![N(4), N(6)]),
+        command(0xc6, vec![]),
+        op(Opcode::Exit, vec![]),
+    ]);
+    for (file, mut code) in [
+        ("init.box", init),
+        (
+            "0m0.box",
+            vec![command(0xc6, vec![]), op(Opcode::Exit, vec![])],
+        ),
+    ] {
+        for (pc, i) in code.iter_mut().enumerate() {
+            i.pc = pc;
+            i.end_pc = pc + 1;
+        }
+        d.program.get_mut(file).unwrap()[0].code = code;
+    }
+    let mut profile = Profile::open(profile)?;
+    profile.global.vars.insert((0x44 << 16) | 10, 1);
+    GameSession::new(Box::new(d), profile, Default::default(), Default::default())
+}
+
+#[test]
+fn office_day_cold_reload() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut expected = None;
+    for _ in 0..2 {
+        let profile = tempfile::tempdir()?;
+        let open = || office_session(tmp.path(), profile.path());
+        let mut s = open()?;
+        send(&mut s, "logo:skip", 0, "Title");
+        send(&mut s, "title:start", 0, "Office");
+        for (page, id, next) in [
+            ("Smith", "craft:3", "Office"),
+            ("Training", "train:8", "Office"),
+            ("Learn", "learn:5", "Learn"),
+            ("Skills", "skill:5", "Skills"),
+            ("Items", "craft:6", "Office"),
+            ("Equipment", "item:6", "Equipment"),
+            ("Party", "quests", "Quests"),
+            ("Quests", "check", "Quests"),
+        ] {
+            if page != "Quests" {
+                send(&mut s, page, 0, page);
+            }
+            let step = s.dispatch(SemanticAction {
+                target: "manage".into(),
+                item_id: Some(id.into()),
+                ..Default::default()
+            });
+            assert!(step.diag.accepted, "{page}: {}", step.diag.reason);
+            assert_eq!(step.view.projection.screen_id, next);
+            if next != "Office" && id != "quests" {
+                send(&mut s, "back", 0, "Office");
+            }
+        }
+        for (j, screen) in ["Office", "Dungeon"].into_iter().enumerate() {
+            if j == 1 {
+                send(&mut s, "Map", 0, "Map");
+                send(&mut s, "enter:1", 0, screen);
+            }
+            let save = |s: &mut GameSession, slot: u8| -> Result<serde_json::Value> {
+                send(s, "open:save", 0, "Save");
+                send(s, &format!("slot:{slot}"), 0, "Save");
+                let step = s.dispatch(SemanticAction {
+                    target: "save:confirm".into(),
+                    value: json!("Test"),
+                    ..Default::default()
+                });
+                assert!(step.diag.accepted, "{}", step.diag.reason);
+                Ok(json!(
+                    Profile::open(profile.path())?.load(slot)?.unwrap().progress
+                ))
+            };
+            let before = save(&mut s, 0)?;
+            drop(s);
+            s = open()?;
+            send(&mut s, "logo:skip", 0, "Title");
+            send(&mut s, "title:load", 0, "Load");
+            send(&mut s, "slot:0", 0, screen);
+            assert_eq!(save(&mut s, 1)?, before);
+            let c = &before["title_state"]["campaign"];
+            assert_eq!(c["equipped"], 2);
+            assert_eq!(c["weapons"]["3"]["level"], 1);
+            assert_eq!(c["materials"]["4"]["count"], 3);
+            assert_eq!(c["training"]["8"], 1);
+            assert_eq!(c["abilities"][0]["Skill"], 5);
+            assert_eq!(c["pack"][1]["Item"], 6);
+            let vars = &before["vm"]["vars"]["scenario"];
+            assert_eq!(vars[(131072 + 30).to_string()], 4);
+            assert_eq!(vars[(131072 + 753).to_string()], 101);
+            assert_eq!(vars[(131072 + 50).to_string()], 13);
+            assert_eq!(vars[(131072 + 891).to_string()], 1);
+            if j == 1 {
+                assert_eq!(vars[(131072 + 210).to_string()], 42);
+                assert_eq!(c["visits"]["9"], 1);
+                if let Some(ref old) = expected {
+                    assert_eq!(&before, old);
+                }
+                expected = Some(before);
+            }
+        }
     }
     Ok(())
 }

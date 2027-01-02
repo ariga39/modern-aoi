@@ -39,14 +39,25 @@ pub fn load(m: &Mount) -> io::Result<BTreeMap<String, Table>> {
             .map_err(|e| Error::new(InvalidData, format!("{n}: {e}")))?;
         tables.insert(n.to_owned(), table);
     }
-    for (name, schema) in [
-        ("calendar.obj", "IIIIIIIIIIIIIIIIIIIIIIII"),
-        ("dungeon.obj", "ISSIIIIIIISSIIIIIS"),
-        ("evntbox.obj", "SSI"),
-        ("excg.obj", "SIII"),
-        ("exevnta.obj", "SIIISISISS"),
-        ("exevntb.obj", "SIIISISISS"),
-    ] {
+    for (name, schema) in CAMPAIGN
+        .iter()
+        .copied()
+        .filter(|(name, _)| tables.contains_key(*name))
+        .chain(
+            tables
+                .keys()
+                .filter(|n| n.starts_with("dn_"))
+                .map(|n| (n.as_str(), "ISIIIIIIIIIIIIIIII")),
+        )
+        .chain([
+            ("calendar.obj", "IIIIIIIIIIIIIIIIIIIIIIII"),
+            ("dungeon.obj", "ISSIIIIIIISSIIIIIS"),
+            ("evntbox.obj", "SSI"),
+            ("excg.obj", "SIII"),
+            ("exevnta.obj", "SIIISISISS"),
+            ("exevntb.obj", "SIIISISISS"),
+        ])
+    {
         let row = tables
             .get(name)
             .and_then(|t| t.rows().next())
@@ -62,3 +73,33 @@ pub fn load(m: &Mount) -> io::Result<BTreeMap<String, Table>> {
     }
     Ok(tables)
 }
+
+pub(super) const CAMPAIGN: &[(&str, &str)] = &[
+    ("numdata.obj", "ISIIIIIIIIIIIIIIII"),
+    ("strdata.obj", "ISS"),
+    ("succeed.obj", "S"),
+    (
+        "unit.obj",
+        "ISSISIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIISSSIISIISIISIIIISISISIISISISIS",
+    ),
+    (
+        "weapon.obj",
+        "ISISIIIIIIISSISIISIISIISIISISISSIIIIIISIIIISSIISIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIISSIIIIIIIISIIIIIISS",
+    ),
+    (
+        "item.obj",
+        "ISIIIISIIISIIIIISIIIISISIIIISSIISSIIIIIIIISIIIIIISS",
+    ),
+    ("material.obj", "ISSIIIIIS"),
+    (
+        "skill.obj",
+        "ISSISSISIISIIIIIISIIIIIIIIISIIIIIIIISSIIIIIIIIIIIIIIIISSSSIIIISIIIISISSIIIISIIIIIISISIIIIIIIISS",
+    ),
+    ("smith.obj", "SISISISISIS"),
+    (
+        "training.obj",
+        "ISIIIIIISISIIIIIIIIIIISISIIIIIIIIIIIIIISISIIIIIIIIIIIIIISISIIIS",
+    ),
+    ("quest.obj", "SIIIIIIISSSSIIISISISII"),
+    ("evntlist.obj", "SIISSSSIISSSIISSSIIIS"),
+];
