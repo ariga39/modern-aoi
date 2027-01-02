@@ -142,6 +142,7 @@ pub fn blueprint(id: &str, catalog: &super::media::Catalog) -> Result<ScreenBlue
                     ("skill", 424),
                     ("item", 628),
                     ("wait", 832),
+                    ("next", 1036),
                 ] {
                     let id = format!("board_{action}");
                     let target = format!("board:{action}");

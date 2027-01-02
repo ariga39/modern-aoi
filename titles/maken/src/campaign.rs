@@ -294,7 +294,7 @@ impl Data {
                 if let Ok(slot) = u16::try_from(v.number(&a[0])?) {
                     c.units.remove(&slot);
                     state["units_changed"] = json!(true);
-                    for key in ["unit_positions", "actors", "deferred_units"] {
+                    for key in ["unit_positions", "actors", "deferred_units", "phase_masks"] {
                         if let Some(map) = state[key].as_object_mut() {
                             map.remove(&slot.to_string());
                         }

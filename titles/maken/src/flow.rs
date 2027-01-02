@@ -170,9 +170,17 @@ impl Data {
                             v.values.insert("board_log".into(), json!(err.to_string()));
                             vec![]
                         });
+                        if commands.iter().filter(|cmd| cmd.target == "skill").count() > 1 {
+                            a.insert("board:next".into());
+                            v.values.insert("board:next".into(), json!(true));
+                            v.values
+                                .insert("board_next_label".into(), json!("Next skill"));
+                        }
                         for cmd in commands {
                             let target = format!("board:{}", cmd.target);
-                            a.insert(target.clone());
+                            if !a.insert(target.clone()) {
+                                continue;
+                            }
                             v.values.insert(target, json!(true));
                             v.values
                                 .insert(format!("board_{}_label", cmd.target), json!(cmd.label));
@@ -616,6 +624,14 @@ impl Data {
                     p.vm.vars.set((2, 240), 1);
                 }
                 run = (command && self.invoke_slot(p, 14)?) || self.resume_room(p)?;
+            }
+            "board:next" if screen(p) == "Dungeon" => {
+                p.transient["skill_index"] = json!(
+                    p.transient["skill_index"]
+                        .as_u64()
+                        .unwrap_or_default()
+                        .wrapping_add(1)
+                );
             }
             "board:wait" if screen(p) == "Dungeon" => run = self.wait_turn(p)?,
             "board:attack" | "board:skill" | "board:item" if screen(p) == "Dungeon" => {
@@ -1250,6 +1266,10 @@ impl Data {
                         p.title_state["room_phase"] = json!("leave");
                         continue;
                     }
+                    let player_action = p.title_state["battle"]["hits"].is_array();
+                    if self.resolve_hits(p)? || (player_action && self.poison_leader(p)?) {
+                        continue;
+                    }
                     self.clear_recovery(p);
                     let recovery =
                         serde_json::from_value(p.title_state["battle"]["recovery"].take())?;
@@ -1269,6 +1289,7 @@ impl Data {
                         "actors",
                         "battle",
                         "deferred_units",
+                        "phase_masks",
                         "units_changed",
                         "visited_rooms",
                     ] {

@@ -3,6 +3,7 @@ use aoi_core::blueprint::MediaId;
 #[derive(Default)]
 pub(super) struct Catalog {
     pub files: BTreeMap<String, String>,
+    pub frames: BTreeMap<String, aoi_assets::spani::FrameList>,
     pub origins: BTreeMap<String, [f32; 2]>,
     pub music: BTreeMap<i32, String>,
     pub thumbnails: std::collections::BTreeSet<String>,
@@ -22,6 +23,33 @@ impl Catalog {
                     .files
                     .entry(name.to_owned())
                     .or_insert_with(|| archive.into());
+            }
+        }
+        for (entry, archive) in &catalog.files {
+            if entry.starts_with(['u', 'w'])
+                && entry.ends_with(".agf")
+                && m.origin("unit", entry).is_some()
+            {
+                let (prefix, len) = m.read_prefix(archive, entry, 128)?;
+                let h = aoi_assets::agf::header_prefix(&prefix, len)?;
+                let [w, height] = h.cell.map(|n| n as usize);
+                let [x, y] = h.frame;
+                let bad = || Error::new(InvalidData, "invalid unit grid");
+                if w == 0
+                    || height == 0
+                    || x > h.width
+                    || y > h.height
+                    || !x.is_multiple_of(w)
+                    || !y.is_multiple_of(height)
+                {
+                    return Err(bad());
+                }
+                let cols = (x / w).try_into().map_err(|_| bad())?;
+                let rows = (y / height).try_into().map_err(|_| bad())?;
+                catalog.frames.insert(
+                    entry.clone(),
+                    aoi_assets::spani::FrameList::grid(cols, rows)?,
+                );
             }
         }
         for (a, n) in m.entries() {

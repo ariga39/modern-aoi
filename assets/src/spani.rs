@@ -6,6 +6,17 @@ use std::io::Result;
 pub struct FrameList(Vec<u32>);
 
 impl FrameList {
+    /// Sheets without an explicit frame list play in row-major order.
+    pub fn grid(columns: u16, rows: u16) -> Result<Self> {
+        let count = columns.checked_mul(rows).ok_or_else(invalid)?;
+        check(count > 0)?;
+        Ok(Self((0..u32::from(count)).collect()))
+    }
+
+    pub fn frames(&self) -> &[u32] {
+        &self.0
+    }
+
     pub fn parse(bytes: &[u8], cells: u32) -> Result<Self> {
         let mut frames = Vec::new();
         for token in bytes
