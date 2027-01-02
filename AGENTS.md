@@ -36,6 +36,14 @@ with terms incompatible with the project license, including conflicting GPL or A
 
 ## Architecture boundaries
 
+Keep each standalone title's top-level `flow.rs` focused on coordinating actions.
+Put game rules in the title modules that own them and keep them testable without Godot.
+Parse external action strings and repeated JSON fields once at the boundary into typed Rust values.
+Keep registration in `aoi-core` and `aoi-gdext` independent of concrete title state types.
+
+Reuse views and loaded saves when they are still valid. Use slot summaries for lists
+and validate the full save on restore. Stage save changes and roll them back on failed actions.
+
 Inspect the actual game binaries and engine DLLs directly instead of guessing from runtime logs.
 `Never commit` only governs what is tracked in git, never what may be inspected or analyzed locally.
 Do not invent extra restrictions beyond applicable international copyright and anti-circumvention law.
