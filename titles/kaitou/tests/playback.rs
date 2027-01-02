@@ -162,7 +162,10 @@ fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
             p.check("raid:move");
         }
     }
-    assert_eq!(p.live.campaign().raid.unwrap().collected_treasures, [7]);
+    let carrying = p.live.campaign();
+    assert_eq!(carrying.raid.unwrap().collected_treasures, [7]);
+    assert!(carrying.trea_slots[0].is_held());
+    assert!(carrying.loot_counts.is_empty());
     if alarm {
         p.step("raid:select_card", RAID);
         p.step("raid:execute", RAID);
@@ -190,6 +193,7 @@ fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
     assert_eq!(c.carryover_points, if arrested { 0 } else { 3 });
     assert_eq!(c.season_points, c.total_points);
     assert_eq!(c.trea_slots[0].state, if arrested { 0 } else { 2 });
+    assert_eq!(c.trea_slots[0].build_id, 0);
     assert_eq!(c.loot_counts.get(&7).copied(), (!arrested).then_some(1));
     assert_eq!(
         c.total_points,

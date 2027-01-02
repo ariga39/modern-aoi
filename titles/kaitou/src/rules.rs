@@ -589,6 +589,15 @@ pub struct TreaSlot {
 }
 
 impl TreaSlot {
+    pub(crate) fn placed_in(&self, room: &super::tables::RoomDef) -> bool {
+        // Slots store (row, column), while route positions use (column, row).
+        let cell = (self.gy, self.gx);
+        self.state == 1
+            && self.build_id == room.build_id
+            && self.floor == room.floor
+            && (cell == (room.gx, room.gy) || room.other_positions.contains(&cell))
+    }
+
     /// Held in current campaign iff `state == 2 && build_id == 0`.
     pub fn is_held(&self) -> bool {
         self.state == 2 && self.build_id == 0

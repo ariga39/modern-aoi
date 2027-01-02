@@ -692,22 +692,18 @@ pub(super) fn resolve_play(
         r.combo_count += i32::from(!combos.triggered_ids.is_empty());
         r.room_points += points;
         r.cleared_rooms.push(room.id);
-        advance(r, t, room);
-        if r.finished || r.room_clears % 3 == 0 {
-            let available: Vec<_> = c
+        // Pickup priority is keyed by building, so matching slots tie and the last wins.
+        if room.treasure_capacity > 0
+            && let Some(slot) = c
                 .trea_slots
-                .iter()
-                .filter(|tr| {
-                    tr.state == 1
-                        && tr.build_id == r.build_id
-                        && !r.collected_treasures.contains(&tr.tid)
-                })
-                .collect();
-            if !available.is_empty() {
-                r.collected_treasures
-                    .push(available[rng.aoi_random(0, available.len() as u32 - 1) as usize].tid);
-            }
+                .iter_mut()
+                .rfind(|slot| slot.placed_in(room) && !r.collected_treasures.contains(&slot.tid))
+        {
+            slot.state = 2;
+            slot.build_id = 0;
+            r.collected_treasures.push(slot.tid);
         }
+        advance(r, t, room);
         r.last_outcome = RaidOutcome::Cleared {
             power: total_power,
             target,
@@ -839,8 +835,9 @@ fn result_times(
 
 fn confiscate(r: &mut RaidState, slots: &mut [super::rules::TreaSlot]) {
     for slot in slots {
-        if r.collected_treasures.contains(&slot.tid) && !slot.is_held() {
+        if r.collected_treasures.contains(&slot.tid) {
             slot.state = 0;
+            slot.build_id = 0;
         }
     }
     r.collected_treasures.clear();
@@ -1311,9 +1308,139 @@ mod raid_tests {
             .collect();
     }
 
+    fn placed(tid: i32, row: i32, column: i32) -> crate::rules::TreaSlot {
+        crate::rules::TreaSlot {
+            tid,
+            state: 1,
+            build_id: 1,
+            floor: 1,
+            gx: row,
+            gy: column,
+        }
+    }
+
+    #[test]
+    fn pickup_requires_a_placed_slot_at_the_cleared_cell() {
+        for (row, column) in [(4, 2), (5, 3)] {
+            for ids in [[9, 2], [2, 9]] {
+                let (mut c, mut t, mut rng) = fixture();
+                let room = &mut t.rooms[0];
+                room.gx = 2;
+                room.gy = 4;
+                room.other_positions.push((3, 5));
+                room.treasure_capacity = 2;
+                c.trea_slots = vec![
+                    placed(ids[0], row, column),
+                    placed(ids[1], row, column),
+                    placed(3, column, row),
+                    placed(4, row, column),
+                    placed(5, row, column),
+                    placed(6, row, column),
+                ];
+                c.trea_slots[3].floor = 2;
+                c.trea_slots[4].state = 2;
+                c.trea_slots[5].build_id = 2;
+                let mut expected = c.trea_slots.clone();
+                expected[1].state = 2;
+                expected[1].build_id = 0;
+                assert!(execute_play(&mut c, &t, &mut rng).unwrap());
+                assert_eq!(c.raid.as_ref().unwrap().collected_treasures, [ids[1]]);
+                assert_eq!(c.trea_slots, expected);
+                assert!(c.loot_counts.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn resumed_raid_skips_an_already_collected_placement() {
+        let (mut c, mut t, mut rng) = fixture();
+        t.rooms[0].treasure_capacity = 1;
+        // Older checkpoints deferred the slot change until settlement.
+        c.trea_slots.push(placed(7, 0, 0));
+        c.raid.as_mut().unwrap().collected_treasures.push(7);
+        assert!(execute_play(&mut c, &t, &mut rng).unwrap());
+        assert_eq!(c.raid.as_ref().unwrap().collected_treasures, [7]);
+        settle_raid(&mut c, &t);
+        assert!(c.trea_slots[0].is_held());
+        assert_eq!(c.loot_counts[&7], 1);
+    }
+
+    #[test]
+    fn empty_rooms_never_draw_from_other_sites_even_on_exit() {
+        let (mut c, mut t, mut rng) = fixture();
+        t.rooms = (101..=103)
+            .map(|id| RoomDef {
+                id,
+                build_id: 1,
+                floor: 1,
+                gx: id - 100,
+                gy: 4,
+                ..Default::default()
+            })
+            .collect();
+        c.trea_slots = vec![placed(7, 4, 7), placed(8, 4, 3)];
+        let before = c.trea_slots.clone();
+        for id in 101..=103 {
+            select(&mut c, 1);
+            assert_eq!(execute_play(&mut c, &t, &mut rng).unwrap(), id == 103);
+            assert!(c.raid.as_ref().unwrap().collected_treasures.is_empty());
+        }
+        assert_eq!(c.trea_slots, before);
+    }
+
+    #[test]
+    fn floor_one_retreat_and_top_floor_exit() {
+        let (mut c, mut t, mut rng) = fixture();
+        t.rooms = [
+            (2301, 1),
+            (2303, 1),
+            (2306, 1),
+            (2309, 1),
+            (2312, 2),
+            (2324, 3),
+            (2341, 4),
+        ]
+        .into_iter()
+        .map(|(id, floor)| RoomDef {
+            id,
+            build_id: 23,
+            floor,
+            gx: 2,
+            gy: 4,
+            treasure_capacity: i32::from(id == 2341),
+            ..Default::default()
+        })
+        .collect();
+        let mut slot = placed(100, 4, 2);
+        slot.build_id = 23;
+        slot.floor = 4;
+        c.trea_slots.push(slot);
+        for clears in [3, 7, 7] {
+            start_raid(&mut c, &t, 23, &mut rng).unwrap();
+            for i in 1..=clears {
+                select(&mut c, 1);
+                assert_eq!(execute_play(&mut c, &t, &mut rng).unwrap(), i == 7);
+                if i < 7 || c.loot_held.contains(&100) {
+                    assert!(c.raid.as_ref().unwrap().collected_treasures.is_empty());
+                } else {
+                    assert_eq!(c.raid.as_ref().unwrap().collected_treasures, [100]);
+                }
+            }
+            if clears == 3 {
+                assert_eq!(c.raid.as_ref().unwrap().floor, 1);
+                retreat_raid(&mut c).unwrap();
+            }
+            settle_raid(&mut c, &t);
+            assert_eq!(c.loot_counts.get(&100).copied(), (clears == 7).then_some(1));
+        }
+    }
+
     #[test]
     fn default_move_backtracks_without_replaying_cleared_rooms() {
         let (mut c, mut t, mut rng) = fixture();
+        t.rooms[0].treasure_capacity = 2;
+        t.rooms[0].gx = 3;
+        c.trea_slots = vec![placed(7, 0, 3), placed(8, 0, 3)];
         for id in [41, 42] {
             t.rooms.push(RoomDef {
                 id,
@@ -1342,7 +1469,10 @@ mod raid_tests {
         }
         select(&mut c, 1);
         assert!(execute_play(&mut c, &t, &mut rng).unwrap());
-        assert_eq!(c.raid.unwrap().cleared_rooms, [40, 41, 42]);
+        let raid = c.raid.unwrap();
+        assert_eq!(raid.cleared_rooms, [40, 41, 42]);
+        assert_eq!(raid.collected_treasures, [8]);
+        assert_eq!(c.trea_slots[0].state, 1);
     }
 
     #[test]
@@ -1764,6 +1894,7 @@ mod settlement {
             build_id: 1,
             floor: 1,
             base_diff: 1,
+            treasure_capacity: 1,
             ..Default::default()
         });
         t.room_types.push(RoomTypeDef {
