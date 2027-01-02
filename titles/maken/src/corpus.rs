@@ -44,6 +44,20 @@ pub const CONFIG: TitleConfig<Data> = TitleConfig {
 };
 
 fn verify_mount(m: &Mount) -> Result<()> {
+    let maps = super::battle_map::load(m, &super::media::Catalog::load(m)?)?;
+    let mut missing = 0;
+    for board in maps.values() {
+        missing += usize::from(board.background.is_none());
+        for image in board.background.iter().chain([&board.raster]) {
+            let (prefix, size) = m.read_prefix(&image.archive, &image.entry, 128)?;
+            aoi_assets::agf::header_prefix(&prefix, size)?;
+        }
+    }
+    let templates = usize::from(m.origin("bmdata", "bm_def.txt").is_some());
+    println!(
+        "Battle maps: {} numbered, {templates} templates, {missing} absent backgrounds",
+        maps.len()
+    );
     for id in ["ev", "voice"] {
         println!(
             "{id}: entries={}",
@@ -84,9 +98,7 @@ fn verify_mount(m: &Mount) -> Result<()> {
         let file = format!("{}.agf", n.trim_end_matches(".txt"));
         let (prefix, size) = m.read_prefix(a, &file, 128)?;
         let header = aoi_assets::agf::header_prefix(&prefix, size)?;
-        let [w, h] = [56, 60].map(|offset| {
-            f32::from_le_bytes(prefix[offset..offset + 4].try_into().unwrap()) as usize
-        });
+        let [w, h] = header.cell.map(|v| v as usize);
         if w == 0 || h == 0 || !header.width.is_multiple_of(w) || !header.height.is_multiple_of(h) {
             return Err("invalid animation grid".into());
         }

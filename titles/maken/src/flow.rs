@@ -5,14 +5,14 @@ use aoi_core::{
 };
 use campaign::{CampaignState, Slot, int, name as label};
 use screens::{EXTRA, OFFICE, TABS};
-fn number(p: &Progress, index: u16) -> i32 {
+pub(super) fn number(p: &Progress, index: u16) -> i32 {
     p.vm.vars
         .scenario
         .get(&(2 << 16 | u32::from(index)))
         .copied()
         .unwrap_or(0)
 }
-fn enabled(p: &Progress, index: i32) -> bool {
+pub(super) fn enabled(p: &Progress, index: i32) -> bool {
     (0..5000).contains(&index)
         && p.vm
             .vars
@@ -124,7 +124,28 @@ impl Data {
                 ]
             }
             "Office" | "Dungeon" => {
-                if !policy.active
+                let confirming = p.transient["return_prompt"].is_string();
+                if name == "Dungeon"
+                    && let Some(board) = self.board_view(p)
+                {
+                    v.values.insert("board".into(), board);
+                    if !confirming {
+                        a.insert("board:select".into());
+                    }
+                    for (action, show, label) in [
+                        ("return", enabled(p, 44) && !confirming, "Return to town"),
+                        ("confirm", confirming, "Confirm return"),
+                        ("cancel", confirming, "Cancel"),
+                    ] {
+                        let target = format!("board:{action}");
+                        v.values.insert(target.clone(), json!(show));
+                        if show {
+                            a.insert(target);
+                            v.values
+                                .insert(format!("board_{action}_label"), json!(label));
+                        }
+                    }
+                } else if !policy.active
                     && let Some(m) =
                         self.media
                             .sprite(p.title_state["office_bg"].as_str().unwrap_or(
@@ -158,7 +179,11 @@ impl Data {
                     }
                     a.insert("open:log".into());
                 }
-                &["open:save", "open:load", "open:option"]
+                if confirming {
+                    &[]
+                } else {
+                    &["open:save", "open:load", "open:option"]
+                }
             }
             "Map" => {
                 for n in 1..=12 {
@@ -522,6 +547,26 @@ impl Data {
         let mut audio = vec![];
         let mut run = false;
         match target {
+            "board:cancel" => p.transient = json!(null),
+            "board:return" if screen(p) == "Dungeon" && enabled(p, 44) => {
+                p.transient = json!({"return_prompt":"command"});
+            }
+            "board:confirm" if screen(p) == "Dungeon" => {
+                let command = p.transient["return_prompt"]
+                    .as_str()
+                    .ok_or("missing return prompt")?
+                    == "command";
+                p.transient = json!(null);
+                p.title_state["room_phase"] = json!("leave");
+                if command {
+                    p.vm.vars.set((2, 240), 1);
+                }
+                run = (command && self.invoke_slot(p, 14)?) || self.resume_room(p)?;
+            }
+            "board:select" if screen(p) == "Dungeon" => {
+                let pos = serde_json::from_value(action.value.clone())?;
+                run = self.select_tile(p, pos)?;
+            }
             "logo:skip" | "tick" if screen(p) == "Logo" => {
                 if target == "tick" {
                     p.elapsed = p
@@ -548,6 +593,8 @@ impl Data {
                 };
                 reset(p, route);
                 if route == "Start" {
+                    p.vm.vars.set((4, 0), 1);
+                    p.vm.vars.set((4, 1), 1);
                     p.title_state["carryover"] = profile.global.title_global["carryover"].clone();
                     p.vm.vars.set((2, 303), 1);
                     if self.by_id("numdata.obj", 210).is_some() {
@@ -891,6 +938,22 @@ impl Data {
 
 impl Data {
     fn invoke_slot(&self, p: &mut Progress, slot: i32) -> Result<bool> {
+        if matches!(slot, 10..=16 | 18 | 19) && number(p, 5) == 2 {
+            p.vm.vars.set((2, 242), slot);
+            let actor = [
+                number(p, 214),
+                1,
+                0,
+                number(p, 211),
+                number(p, 212),
+                number(p, 213),
+                i32::from(number(p, 100) > 0),
+                number(p, 102),
+            ];
+            for (i, n) in actor.into_iter().enumerate() {
+                p.vm.vars.set((2, 260 + i as u16), n);
+            }
+        }
         let started = script_rt::prepare_event_slot(
             &self.program,
             p,
@@ -906,6 +969,9 @@ impl Data {
         Ok(started)
     }
     fn next_office_event(&self, p: &mut Progress) -> Result<bool> {
+        if !p.title_state["room_phase"].is_null() {
+            return self.resume_room(p);
+        }
         if let Some(id) = p.title_state["enter"].take().as_i64() {
             let dungeon = self
                 .by_id("dungeon.obj", id as i32)
@@ -915,6 +981,8 @@ impl Data {
                 (290, int(dungeon, 14)),
                 (291, int(dungeon, 15)),
                 (5, 2),
+                (240, 0),
+                (228, 0),
                 (202, 0),
                 (233, int(dungeon, 7)),
             ] {
@@ -934,7 +1002,8 @@ impl Data {
                 .by_id("dungeon.obj", number(p, 200))
                 .ok_or("invalid dungeon")?;
             self.enter_dungeon(p, dungeon)?;
-            return Ok(false);
+            p.title_state["room_phase"] = json!("enter");
+            return self.resume_room(p);
         }
         if let Some(id) = p.title_state["training_result"].take().as_i64() {
             let r = self
@@ -984,6 +1053,139 @@ impl Data {
         }
         Ok(false)
     }
+    pub(super) fn finish_move(&self, p: &mut Progress, goal: i32, event: i32) -> Result<bool> {
+        p.title_state["room_phase"] = json!("move");
+        p.title_state["room_goal"] = json!(goal);
+        if event != 0 {
+            p.vm.vars.set((2, 241), event);
+            if self.invoke_slot(p, 15)? {
+                return Ok(true);
+            }
+        }
+        self.resume_room(p)
+    }
+
+    fn adjacent_room(&self, p: &Progress) -> Option<[i32; 3]> {
+        let (dx, dy) = match number(p, 205) {
+            0 => (0, -1),
+            1 => (1, 0),
+            2 => (0, 1),
+            3 => (-1, 0),
+            _ => return None,
+        };
+        let x = number(p, 203).checked_add(dx)?;
+        let y = number(p, 204).checked_add(dy)?;
+        if !(0..16).contains(&x) || !(0..16).contains(&y) {
+            return None;
+        }
+        let table = format!("dn_{:04}.obj", number(p, 201));
+        let room = int(self.by_id(&table, y)?, 2 + x as usize);
+        (room >= 0).then_some([x, y, room])
+    }
+
+    // Save the continuation before starting a script. A line or dialog may
+    // suspend the slot, including across a cold load.
+    fn resume_room(&self, p: &mut Progress) -> Result<bool> {
+        loop {
+            let (next, slot) = match p.title_state["room_phase"].take().as_str() {
+                Some("move") => {
+                    self.place_units(p)?;
+                    let goal: i32 = serde_json::from_value(p.title_state["room_goal"].take())?;
+                    if enabled(p, 50) {
+                        p.vm.vars.set((2, 205), number(p, 285));
+                    } else if goal > 0 {
+                        p.vm.vars.set((2, 205), goal - 1);
+                    } else {
+                        break;
+                    }
+                    if !enabled(p, 50) && self.adjacent_room(p).is_none() {
+                        if enabled(p, 44) {
+                            p.transient = json!({"return_prompt":"exit"});
+                            p.checkpoint = Some("Dungeon".into());
+                            return Ok(false);
+                        }
+                        break;
+                    }
+                    ("travel", 18)
+                }
+                Some("travel") => {
+                    if !enabled(p, 50) {
+                        let [x, y, room] = self.adjacent_room(p).ok_or("missing adjacent room")?;
+                        for (key, value) in [
+                            (203, x),
+                            (204, y),
+                            (210, room),
+                            (230, 0),
+                            (231, 0),
+                            (211, -1),
+                            (212, -1),
+                            (213, -1),
+                        ] {
+                            p.vm.vars.set((2, key), value);
+                        }
+                    }
+                    let dungeon = self
+                        .by_id("dungeon.obj", number(p, 200))
+                        .ok_or("invalid dungeon")?;
+                    self.load_room(p, dungeon)?;
+                    p.vm.vars.set((2, 228), number(p, 228).wrapping_add(1));
+                    p.title_state["room_phase"] = json!("enter");
+                    continue;
+                }
+                Some("enter") => {
+                    p.title_state["actors"] = json!(null);
+                    p.vm.vars.set((4, 56), 0);
+                    for key in 273..=275 {
+                        p.vm.vars.set((2, key), 0);
+                    }
+                    self.place_units(p)?;
+                    ("place", 11)
+                }
+                Some("place") => {
+                    self.place_units(p)?;
+                    ("ready", 12)
+                }
+                Some("leave") => ("settle", 18),
+                Some("settle") => ("office", 19),
+                Some("office") => {
+                    let mut c = CampaignState::read(&p.title_state)?;
+                    c.units.retain(|&slot, _| slot == 0);
+                    c.store(&mut p.title_state);
+                    for key in [
+                        "unit_positions",
+                        "actors",
+                        "deferred_units",
+                        "units_changed",
+                        "visited_rooms",
+                    ] {
+                        p.title_state[key] = json!(null);
+                    }
+                    let index = number(p, 141).clamp(0, 15) as usize;
+                    p.vm.vars.set((2, 303), self.parameter(132, index));
+                    p.vm.vars.set((2, 5), 1);
+                    p.vm.vars.set((2, 219), 0);
+                    p.vm.vars.set((4, 55), 0);
+                    p.transient = json!(null);
+                    p.checkpoint = Some("Office".into());
+                    self.event_counts(p);
+                    return Ok(false);
+                }
+                Some("ready") => {
+                    self.place_units(p)?;
+                    break;
+                }
+                _ => return Err("invalid dungeon continuation".into()),
+            };
+            p.title_state["room_phase"] = json!(next);
+            if self.invoke_slot(p, slot)? {
+                return Ok(true);
+            }
+        }
+        p.transient = json!(null);
+        p.checkpoint = Some("Dungeon".into());
+        Ok(false)
+    }
+
     fn location(&self, p: &Progress, n: i32) -> Option<&[aoi_assets::obj::Cell]> {
         self.tables
             .get("dungeon.obj")?
@@ -991,6 +1193,39 @@ impl Data {
             .find(|r| int(r, 5) == n && enabled(p, int(r, 4)))
     }
     fn enter_dungeon(&self, p: &mut Progress, r: &[aoi_assets::obj::Cell]) -> Result<()> {
+        self.load_room(p, r)?;
+        self.initialize_leader(p)?;
+        for (k, n) in [(238, int(r, 12)), (239, int(r, 13))] {
+            p.vm.vars.set((2, k), n);
+        }
+        let mut c = CampaignState::read(&p.title_state)?;
+        c.units.insert(0, 1);
+        self.seed_dungeon(p, &mut c)?;
+        let count = c.visits.entry(int(r, 0)).or_default();
+        *count = count.saturating_add(1);
+        c.store(&mut p.title_state);
+        Ok(())
+    }
+    fn load_room(&self, p: &mut Progress, r: &[aoi_assets::obj::Cell]) -> Result<()> {
+        if enabled(p, 50) {
+            let previous = number(p, 213);
+            for (key, source) in [
+                (203, 280),
+                (204, 281),
+                (211, 282),
+                (212, 283),
+                (213, 284),
+                (205, 285),
+            ] {
+                p.vm.vars.set((2, key), number(p, source));
+            }
+            if number(p, 205) == 7 && number(p, 213) == -1 {
+                p.vm.vars.set((2, 213), previous);
+            }
+            p.vm.vars.set((2, 210), -1);
+            p.vm.vars.set((4, 50), 0);
+            p.title_state["campaign"]["warp"] = json!(null);
+        }
         let selected = |key, default| match number(p, key) {
             -1 => default,
             n => n,
@@ -1022,13 +1257,7 @@ impl Data {
         ] {
             p.vm.vars.set((2, k), n);
         }
-        let mut c = CampaignState::read(&p.title_state)?;
-        let count = c.visits.entry(int(r, 0)).or_default();
-        *count = count.saturating_add(1);
-        c.store(&mut p.title_state);
-        p.transient = json!(null);
-        p.checkpoint = Some("Dungeon".into());
-        Ok(())
+        self.enter_board(p)
     }
     fn management(&self, p: &Progress, panel: &str) -> Vec<ListItem> {
         let Ok(c) = CampaignState::read(&p.title_state) else {

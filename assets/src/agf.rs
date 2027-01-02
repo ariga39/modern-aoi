@@ -8,6 +8,7 @@ use std::{
 };
 
 pub struct Raster {
+    pub cell: [f32; 2],
     pub version: usize,
     pub width: usize,
     pub height: usize,
@@ -78,6 +79,7 @@ fn buffer(w: usize, h: usize) -> Result<Vec<u8>> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Header {
+    pub cell: [f32; 2],
     pub version: usize,
     pub width: usize,
     pub height: usize,
@@ -98,6 +100,7 @@ pub fn header_prefix(b: &[u8], total_len: usize) -> Result<Header> {
     };
     check(start >= 24 + size(b, 24) && start <= total_len)?;
     Ok(Header {
+        cell: [56, 60].map(|offset| f32::from_bits(size(b, offset) as u32)),
         version,
         width: w,
         height: h,
@@ -117,6 +120,7 @@ pub fn header(b: &[u8]) -> Result<Header> {
 /// Decode the stored plane. Use visit to resolve external reference images.
 pub fn decode(b: &[u8]) -> Result<Raster> {
     let Header {
+        cell,
         version,
         width: w,
         height: h,
@@ -170,6 +174,7 @@ pub fn decode(b: &[u8]) -> Result<Raster> {
         expand(data, &mut bgra)?
     }
     Ok(Raster {
+        cell,
         reference,
         version,
         width: w,

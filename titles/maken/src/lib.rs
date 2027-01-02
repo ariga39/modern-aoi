@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod battle;
+mod battle_map;
 mod campaign;
 mod corpus;
 mod extras;
@@ -32,6 +34,7 @@ use std::{
 };
 
 pub struct Data {
+    maps: BTreeMap<i32, battle_map::Board>,
     program: Program,
     events: aoi_core::adapter::NamedEvents,
     media: media::Catalog,
@@ -60,8 +63,11 @@ impl Data {
                         if op.opcode == Opcode::Evnt
                             && op.operands[0].indirect.is_empty()
                             && matches!(op.operands[0].value, Value::Integer(-1))
-                            && let Value::Text(name) = &op.operands[1].value
                         {
+                            let Value::Text(name) = &op.operands[1].value else {
+                                op.opcode = Opcode::Host(host::NAMED_EVENT);
+                                continue;
+                            };
                             let (file, index) = events
                                 .get(&name.to_lowercase())
                                 .ok_or_else(|| Error::new(InvalidData, "unknown named event"))?;
@@ -132,13 +138,15 @@ impl Data {
             })
             .map(|(archive, file)| format!("{archive}/{file}"))
             .collect();
+        let media = media::Catalog::load(m)?;
         Ok(Self {
+            maps: battle_map::load(m, &media)?,
             sensitive_art,
             cg_flags,
             program,
             events,
             tables,
-            media: media::Catalog::load(m)?,
+            media,
         })
     }
 }

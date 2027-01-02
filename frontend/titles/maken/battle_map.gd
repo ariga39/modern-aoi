@@ -1,0 +1,137 @@
+extends Control
+
+var loader: BlueprintLoader
+var state: Dictionary = {}
+var images: Dictionary = {}
+var camera: Vector2
+var bounds: Vector2
+var origin: Vector2
+var generation: int = -1
+var elapsed: float = 0.0
+var frame: int = 0
+
+func _process(delta: float) -> void:
+	if state.is_empty() or state["player"] == null:
+		return
+	elapsed += delta
+	var next: int = floori(elapsed * 60.0 / 4.0)
+	if frame != next:
+		frame = next
+		queue_redraw()
+
+func _init() -> void:
+	clip_contents = true
+	mouse_filter = MOUSE_FILTER_STOP
+
+static func _point(value: Variant) -> Vector2:
+	var pair: Array = BlueprintData.array(value)
+	return Vector2(BlueprintData.number(pair[0]), BlueprintData.number(pair[1]))
+
+static func _origin(image: Dictionary) -> Vector2:
+	return Vector2(BlueprintData.number(image["origin_x"]), BlueprintData.number(image["origin_y"]))
+
+func _image(media: Dictionary) -> Dictionary:
+	var key: String = str(media["archive"]) + "/" + str(media["entry"])
+	if not images.has(key):
+		images[key] = loader.bridge.load_transient_sprite(str(media["archive"]), str(media["entry"]))
+	return images[key]
+
+func bind(source: BlueprintLoader, data: Dictionary) -> void:
+	loader = source
+	size = source.size
+	if state.get("id") != data["id"] or generation != source.generation:
+		images.clear()
+		generation = source.generation
+		var raster: Dictionary = _image(BlueprintData.dict(data["raster"]))
+		if not raster.has("texture"):
+			state.clear()
+			queue_redraw()
+			return
+		origin = _origin(raster)
+		bounds = (AoiSprite.logical(raster) - size).max(Vector2.ZERO)
+		camera = (bounds / 2.0).floor()
+	state = data
+	queue_redraw()
+
+func _gui_input(event: InputEvent) -> void:
+	if state.is_empty():
+		return
+	if event is InputEventMouseMotion:
+		var motion: InputEventMouseMotion = event as InputEventMouseMotion
+		if motion.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
+			_pan(-motion.relative)
+	elif event is InputEventMouseButton and event.is_pressed():
+		var button: InputEventMouseButton = event as InputEventMouseButton
+		match button.button_index:
+			MOUSE_BUTTON_LEFT:
+				if not BlueprintData.array(loader.view["available_actions"]).has("board:select"):
+					return
+				var point: Vector2 = (button.position + camera - origin).floor()
+				loader.send("board:select", [int(point.x), int(point.y)])
+			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+				var axis: Vector2 = Vector2.RIGHT if button.shift_pressed else Vector2.DOWN
+				_pan(axis * (-58 if button.button_index == MOUSE_BUTTON_WHEEL_UP else 58))
+
+func _pan(delta: Vector2) -> void:
+	camera = (camera + delta).round().clamp(Vector2.ZERO, bounds)
+	queue_redraw()
+
+func _paint(media: Variant, point: Vector2, anchored: bool = true, animated: bool = false, alpha: float = 1.0) -> void:
+	if media == null:
+		return
+	var data: Dictionary = _image(BlueprintData.dict(media))
+	if not data.has("texture"):
+		return
+	var pos: Vector2 = point - _origin(data) if anchored else point
+	var logical: Vector2 = AoiSprite.logical(data)
+	var cell: Vector2 = Vector2(BlueprintData.number(data["cell_w"]), BlueprintData.number(data["cell_h"]))
+	if cell.x <= 0 or cell.y <= 0 or cell.x > logical.x or cell.y > logical.y:
+		return
+	var grid: Vector2i = Vector2i(logical / cell)
+	var index: int = frame % (grid.x * grid.y) if animated else 0
+	var dest: Rect2 = Rect2(pos, cell)
+	var texture: Texture2D = data["texture"]
+	var scale_factor: Vector2 = texture.get_size() / Vector2(BlueprintData.number(data["logical_w"]), BlueprintData.number(data["logical_h"]))
+	var region: Rect2 = Rect2(Vector2(index % grid.x, floori(float(index) / grid.x)) * cell * scale_factor, cell * scale_factor)
+	draw_texture_rect_region(texture, dest, region, Color(1, 1, 1, alpha))
+
+func _draw() -> void:
+	if state.is_empty():
+		return
+	_paint(state["background"], Vector2.ZERO, false)
+	_paint(state["raster"], -camera, false)
+	var offset: Vector2 = origin - camera
+	for tile: Dictionary in BlueprintData.array(state["tiles"]):
+		var pos: Vector2 = offset + _point(tile["pos"])
+		if state["player"] != null and state["selected"] == state["player"] and tile["cost"] != null:
+			_paint(state["highlight"], pos)
+		if state["selected"] == tile["index"]:
+			_paint(state["target"], pos)
+	for sprite: Dictionary in BlueprintData.array(state["sprites"]):
+		for layer: Dictionary in BlueprintData.array(sprite["layers"]):
+			_paint(layer, offset + _point(sprite["pos"]), true, BlueprintData.flag(sprite["animated"]))
+	_draw_minimap()
+
+func _draw_minimap() -> void:
+	var rooms: Array = state["rooms"]
+	if rooms.is_empty():
+		return
+	var extent: Rect2 = Rect2(_point(rooms[0]), Vector2.ZERO)
+	for room: Array in rooms:
+		extent = extent.expand(_point(room))
+	var center: Vector2 = size - Vector2(190, 102)
+	var transform: Transform2D = Transform2D(PI / 4.0, Vector2.ZERO).scaled(Vector2(2, 1))
+	var offset: Vector2 = center - transform * ((extent.get_center() + Vector2(0.5, 0.5)) * 16)
+	draw_set_transform_matrix(Transform2D(transform.x, transform.y, offset))
+	for room: Array in rooms:
+		var walls: int = int(BlueprintData.number(room[2]))
+		if walls < 0:
+			continue
+		var alpha: float = BlueprintData.number(room[3]) / 255.0
+		var pos: Vector2 = _point(room) * 16
+		_paint(state["floor"], pos, false, false, alpha)
+		for i: int in 4:
+			if (walls & (1 << i)) != 0:
+				_paint(state["walls"][i], pos, false, false, alpha)
+	draw_set_transform_matrix(Transform2D.IDENTITY)
+	_paint(state["marker"], center + transform * ((_point(state["room"]) - extent.get_center()) * 16) - Vector2(8, 8), false)

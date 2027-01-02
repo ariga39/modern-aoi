@@ -24,7 +24,7 @@ When original saves are detected, choose **Import Original Saves** in **F1** set
 
 ### Maken preview
 
-The office opens after the first day event. Open Status to view materials and quests. The story unlocks training, smithing and item creation. No separate shop has been confirmed. You can save in the office or at the dungeon entrance. Play stops before the tactical map.
+The office opens after the first day event. Open Status to view materials and quests. The story unlocks training, smithing and item creation. No separate shop has been confirmed. You can move across tactical maps, travel between rooms and save in the office or dungeon. Tactical combat, enemy AI and battle settlement are still in progress.
 
 ## Compatibility
 
