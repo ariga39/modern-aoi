@@ -87,15 +87,76 @@ const MANUAL_HEALS: [&str; 2] = [HEAL, "異常回復"];
 pub(super) fn attack_attribute(skill: &[Cell], unit: &[Cell]) -> Option<usize> {
     let tag = name(skill, 55);
     let tag = if tag == "*" { name(unit, 61) } else { tag };
-    ATTRIBUTES.iter().position(|&attr| attr == tag)
+    attribute(tag)
 }
 
-pub(super) fn melee_hits(skill: &[Cell]) -> Option<usize> {
-    if name(skill, 69) != SINGLE || !(58..=61).all(|col| int(skill, col) == 1) {
-        return None;
-    }
-    let effect = name(skill, 37);
-    ATTACKS.iter().position(|&tag| tag == effect).map(|i| i + 1)
+pub(super) fn attribute(tag: &str) -> Option<usize> {
+    let base = tag.split('|').next()?;
+    ATTRIBUTES.iter().position(|&attr| attr == base)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Shape {
+    Single,
+    Diamond,
+    Square,
+    Cross,
+    Diagonal,
+    Eight,
+    Fan,
+    Five,
+    Line(i32),
+}
+
+pub(super) fn shape(s: &[Cell]) -> Option<Shape> {
+    use Shape::*;
+    const SHAPES: &[(&str, Shape)] = &[
+        (SINGLE, Single),
+        ("範囲", Diamond),
+        ("斜め範囲", Square),
+        ("十字", Cross),
+        ("バツ", Diagonal),
+        ("八方", Eight),
+        ("三方斜め", Fan),
+        ("五方", Five),
+        ("直線", Line(0)),
+        ("直３", Line(1)),
+        ("直５", Line(2)),
+    ];
+    SHAPES
+        .iter()
+        .find(|(tag, _)| *tag == name(s, 69))
+        .map(|x| x.1)
+}
+
+pub(super) fn attack_hits(s: &[Cell]) -> Option<usize> {
+    let effect = name(s, 37);
+    ATTACKS
+        .iter()
+        .position(|&tag| tag == effect)
+        .map(|i| i + 1)
+        .or_else(|| (!statuses(s).is_empty() && name(s, 4) == ATTACKS[0]).then_some(1))
+}
+
+pub(super) fn statuses(s: &[Cell]) -> &'static [usize] {
+    const TAGS: &[(&str, &[usize])] = &[
+        ("毒", &[0]),
+        ("攻撃減少", &[1]),
+        ("耐性減少", &[2]),
+        ("速度減少", &[3]),
+        ("炎傷", &[4]),
+        ("凍傷", &[5]),
+        ("雷傷", &[6]),
+        ("ノックバック", &[7]),
+        ("各種減少", &[1, 2, 3]),
+    ];
+    TAGS.iter()
+        .find(|(tag, _)| *tag == name(s, 37))
+        .map_or(&[], |r| r.1)
+}
+
+pub(super) fn cures(s: &[Cell]) -> bool {
+    name(s, 37) == MANUAL_HEALS[1]
 }
 
 pub(super) fn manual_self_heal(skill: &[Cell]) -> bool {
@@ -132,3 +193,47 @@ pub(super) const CAMPAIGN: &[(&str, &str)] = &[
     ("quest.obj", "SIIIIIIISSSSIIISISISII"),
     ("evntlist.obj", "SIISSSSIISSSIISSSIIIS"),
 ];
+
+const COUNTER: &str = "反撃";
+pub(super) fn is_counter(s: &[Cell]) -> bool {
+    name(s, 37) == COUNTER
+}
+
+pub(super) fn weapon_rate(s: &[Cell], w: &[Cell]) -> Option<i32> {
+    const WEAPONS: [&str; 8] = ["魔剣", "長剣", "大剣", "鎚鉾", "斧", "槍", "槍斧", "弓"];
+    let idx = WEAPONS.iter().position(|&tag| tag == name(w, 3))?;
+    Some(int(s, 18 + idx)).filter(|&rate| rate > 0)
+}
+
+pub(super) fn counter_rate(
+    s: &[Cell],
+    incoming: &[Cell],
+    weapon: Option<&[Cell]>,
+    mask: i32,
+) -> Option<i32> {
+    const TYPES: [&str; 2] = ["近接", "遠隔"];
+    if name(s, 37) != COUNTER {
+        return None;
+    }
+    let bit = TYPES.iter().position(|&t| t == name(incoming, 5))?;
+    if mask != 0 && mask & (1 << bit) == 0 {
+        return None;
+    }
+    if let Some(w) = weapon {
+        weapon_rate(s, w)
+    } else {
+        Some(100)
+    }
+}
+
+pub(super) fn buff(s: &[Cell]) -> Option<usize> {
+    const BUFFS: [&str; 4] = ["攻撃増加", "耐性増加", "速度増加", "次攻撃増加"];
+    const OWN: &str = "自";
+    if name(s, 56) != OWN {
+        return None;
+    }
+    BUFFS
+        .iter()
+        .position(|&tag| tag == name(s, 37))
+        .map(|i| 11 + i)
+}

@@ -822,6 +822,7 @@ fn campaign_fixture(root: &Path) -> Result<Data> {
                 (6, "1"),
                 (8, "1"),
                 (9, "1"),
+                (20, "1"),
                 (24, "12"),
             ],
             &[(0, "1"), (1, "Leader"), (8, "1"), (9, "1")],
@@ -863,6 +864,7 @@ fn campaign_fixture(root: &Path) -> Result<Data> {
             ],
             &[(0, "150"), (2, "4"), (3, "2"), (4, "4")],
             &[(0, "210"), (2, "1")],
+            &[(0, "600"), (2, "10")],
             &[(0, "230"), (3, "5"), (10, "80")],
             &[(0, "262"), (3, "5"), (10, "3")],
         ],
@@ -1096,13 +1098,29 @@ enum Encounter {
     Exploration,
     Single,
     Pair,
+    Sweep,
+    Tactics,
+    Reinforcement,
+    Push,
+    Weaken,
+    Counter,
+    Deferred,
 }
 
 fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<GameSession> {
     use Value::{Integer as N, Omitted as O, Text as T, Variable as V};
     let combat = encounter != Encounter::Exploration;
-    let pair = encounter == Encounter::Pair;
-    let copies = if pair { "2" } else { "1" };
+    let pair = matches!(
+        encounter,
+        Encounter::Pair | Encounter::Sweep | Encounter::Deferred
+    );
+    let copies = if encounter == Encounter::Deferred {
+        "0"
+    } else if pair {
+        "2"
+    } else {
+        "1"
+    };
     let mut d = campaign_fixture(root)?;
     d.tables.insert(
         "dn_0001.obj".into(),
@@ -1182,9 +1200,16 @@ fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<
     let mount = (CONFIG.mount)(root)?;
     d.media = media::Catalog::load(&mount)?;
     d.media.files.insert("adv_c01.agf".into(), "chipb".into());
+    for suffix in ["a", "b", "c", "f"] {
+        let entry = format!("u001a0{suffix}.agf");
+        d.media.files.insert(entry.clone(), "unit".into());
+        d.media
+            .frames
+            .insert(entry, aoi_assets::spani::FrameList::parse(b"2 1 1", 3)?);
+    }
     d.maps = battle_map::load(&mount, &d.media)?;
     if combat {
-        combat_tables(&mut d);
+        combat_tables(&mut d, encounter);
     }
     d.program.get_mut("pro.box").unwrap()[0].code =
         std::mem::take(&mut d.program.get_mut("0m0.box").unwrap()[0].code);
@@ -1220,6 +1245,9 @@ fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<
             let mut unlock = op(Opcode::Set, vec![V(99), N(1)]);
             unlock.operands[0].tag = 4;
             code.push(unlock);
+            if encounter == Encounter::Reinforcement {
+                code.push(command(0xb2, vec![N(7), V(203), V(204), N(5), V(716)]));
+            }
         }
         if slot == 19 {
             code.push(command(0x9f, vec![N(4), N(1)]));
@@ -1585,17 +1613,21 @@ fn combat_table_tags_are_exact_and_column_specific() {
         .enumerate()
     {
         skill[37] = Text(tag.into());
-        assert_eq!(tables::melee_hits(&skill), Some(index + 1));
+        assert_eq!(tables::attack_hits(&skill), Some(index + 1));
     }
     skill[69] = Text("範囲".into());
-    assert_eq!(tables::melee_hits(&skill), None);
+    assert!(matches!(
+        tables::shape(&skill),
+        Some(tables::Shape::Diamond)
+    ));
+    assert_eq!(tables::attack_hits(&skill), Some(5));
     skill[69] = Text("単体".into());
     skill[4] = Text("回復".into());
     skill[5] = Text("本人".into());
     for tag in ["回復", "異常回復"] {
         skill[37] = Text(tag.into());
         assert!(tables::manual_self_heal(&skill));
-        assert_eq!(tables::melee_hits(&skill), None);
+        assert_eq!(tables::attack_hits(&skill), None);
     }
     skill[37] = Text("自動異常回復".into());
     assert!(!tables::manual_self_heal(&skill));
@@ -1604,7 +1636,7 @@ fn combat_table_tags_are_exact_and_column_specific() {
     assert!(!tables::manual_self_heal(&skill));
 }
 
-fn combat_tables(d: &mut Data) {
+fn combat_tables(d: &mut Data, encounter: Encounter) {
     let mut put = |table: &str, rows: &[&[(usize, &str)]]| {
         let schema = tables::CAMPAIGN
             .iter()
@@ -1624,10 +1656,36 @@ fn combat_tables(d: &mut Data) {
                 (8, "1"),
                 (9, "1"),
                 (11, "10"),
+                (20, "1"),
+                (
+                    14,
+                    if matches!(encounter, Encounter::Tactics | Encounter::Reinforcement) {
+                        "90"
+                    } else {
+                        "0"
+                    },
+                ),
+                (
+                    66,
+                    if matches!(encounter, Encounter::Tactics | Encounter::Reinforcement) {
+                        "Venom"
+                    } else {
+                        "*"
+                    },
+                ),
+                (67, "1"),
+                (68, "100"),
                 (24, "12"),
                 (25, "4"),
                 (26, "4"),
-                (27, "200"),
+                (
+                    27,
+                    if encounter == Encounter::Push {
+                        "500"
+                    } else {
+                        "200"
+                    },
+                ),
                 (28, "100"),
                 (29, "1"),
                 (63, "Strike"),
@@ -1647,6 +1705,8 @@ fn combat_tables(d: &mut Data) {
                 (0, "2"),
                 (1, "Blade"),
                 (2, "1"),
+                (3, "長剣"),
+                (5, "100"),
                 (19, "5"),
                 (44, "Strike"),
                 (45, "1"),
@@ -1675,6 +1735,7 @@ fn combat_tables(d: &mut Data) {
     let basic = [
         (0, "9"),
         (1, "Strike"),
+        (5, "近接"),
         (12, "2"),
         (37, "攻撃"),
         (38, "100"),
@@ -1699,17 +1760,55 @@ fn combat_tables(d: &mut Data) {
     let mut skill = basic;
     skill[0] = (0, "5");
     skill[1] = (1, "Swing");
-    skill[3] = (37, "２回攻撃");
+    skill[4] = (37, "２回攻撃");
     for (col, value) in &mut skill {
         if matches!(*col, 32 | 34) {
             *value = "999";
         }
     }
+    let mut venom = basic.to_vec();
+    venom[0] = (0, "12");
+    venom[1] = (1, "Venom");
+    venom[4] = (37, "毒");
+    venom.extend([(4, "攻撃"), (42, "100"), (43, "2")]);
+    let mut sweep = skill.to_vec();
+    sweep.push((19, "100"));
+    if matches!(encounter, Encounter::Push | Encounter::Weaken) {
+        sweep[4] = (
+            37,
+            if encounter == Encounter::Push {
+                "ノックバック"
+            } else {
+                "各種減少"
+            },
+        );
+        sweep.extend([
+            (4, "攻撃"),
+            (42, "100"),
+            (
+                43,
+                if encounter == Encounter::Push {
+                    "1"
+                } else {
+                    "60"
+                },
+            ),
+        ]);
+    }
+    if encounter == Encounter::Counter {
+        sweep[4] = (37, "反撃");
+        sweep.push((43, "100"));
+    }
+    if encounter == Encounter::Sweep {
+        sweep.retain(|(i, _)| !(58..=61).contains(i) && *i != 69);
+        sweep.extend([(69, "範囲"), (71, "1"), (72, "1"), (73, "1"), (74, "1")]);
+    }
     put(
         "skill.obj",
         &[
             &basic,
-            &skill,
+            &sweep,
+            &venom,
             &[
                 (0, "8"),
                 (1, "Heal"),
@@ -1741,6 +1840,7 @@ fn combat_tables(d: &mut Data) {
             &[(0, "23"), (4, "3"), (5, "2")],
             &[(0, "150"), (2, "4"), (3, "2"), (4, "4")],
             &[(0, "210"), (2, "1")],
+            &[(0, "600"), (2, "10")],
             &[(0, "230")],
             &[(0, "260"), (3, "5"), (10, "200")],
             &[(0, "261"), (3, "5"), (10, "100")],
@@ -2039,3 +2139,171 @@ fn defeat_uses_exit_events_once() -> Result<()> {
 
 #[path = "../tests/m4/mod.rs"]
 mod m4;
+
+#[test]
+fn combat_area_dispatches_each_kill_and_recovers_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), profile.path(), Encounter::Sweep)?;
+    select(&mut game, 113);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let p = checkpoint(&mut game, profile.path())?;
+    for (key, n) in [(270, 0), (273, 2), (718, 2), (719, 1), (279, 1)] {
+        assert_eq!(flow::number(&p, key), n, "C{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_ai_scores_poison_and_resumes_windup() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let open = || dungeon_session(root.path(), profile.path(), Encounter::Tactics);
+    let mut game = start_encounter(root.path(), profile.path(), Encounter::Tactics)?;
+    for _ in 0..2 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let p = checkpoint(&mut game, profile.path())?;
+    assert_eq!(p.title_state["actors"]["1"]["pending"], 66);
+    drop(game);
+    let mut game = open()?;
+    send(&mut game, "logo:skip", 0, "Title");
+    send(&mut game, "title:load", 0, "Load");
+    send(&mut game, "slot:0", 0, "Dungeon");
+    send(&mut game, "board:wait", 0, "Dungeon");
+    let p = checkpoint(&mut game, profile.path())?;
+    assert_eq!(p.title_state["battle"]["effects"]["0"], 2);
+    send(&mut game, "board:item", 0, "Dungeon");
+    let p = checkpoint(&mut game, profile.path())?;
+    assert!(p.title_state["battle"]["effects"]["0"].is_null());
+    Ok(())
+}
+
+#[test]
+fn combat_counter_charges_and_does_not_recurse() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), profile.path(), Encounter::Counter)?;
+    for _ in 0..3 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    let p = checkpoint(&mut game, profile.path())?;
+    assert_eq!(flow::number(&p, 100), 36);
+    assert_eq!(p.title_state["actors"]["1"]["hp"], 6);
+    Ok(())
+}
+
+#[test]
+fn combat_heal_limit_spans_rooms_until_next_dungeon() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = dungeon_session(root.path(), profile.path(), Encounter::Single)?;
+    send(&mut game, "logo:skip", 0, "Title");
+    send(&mut game, "title:start", 0, "Office");
+    send(&mut game, "Map", 0, "Map");
+    send(&mut game, "enter:1", 0, "Dungeon");
+    send(&mut game, "board:item", 0, "Dungeon");
+    select(&mut game, 98);
+    let view = select(&mut game, 98);
+    assert!(!view.available_actions.contains("board:item"));
+    let p = checkpoint(&mut game, profile.path())?;
+    assert_eq!(flow::number(&p, 210), 43);
+    assert_eq!(p.title_state["battle"]["used"]["6"], 1);
+    send(&mut game, "board:return", 0, "Dungeon");
+    send(&mut game, "board:confirm", 0, "Office");
+    send(&mut game, "Map", 0, "Map");
+    let view = send(&mut game, "enter:1", 0, "Dungeon");
+    assert!(view.available_actions.contains("board:item"));
+    Ok(())
+}
+
+#[test]
+fn combat_deferred_deployment_consumes_marker_group_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), profile.path(), Encounter::Deferred)?;
+    let p = checkpoint(&mut game, profile.path())?;
+    assert_eq!(flow::number(&p, 270), 2);
+    assert!(
+        p.title_state["deferred_units"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    let mut tiles: Vec<_> = p.title_state["actors"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|a| a["tile"].as_u64().unwrap())
+        .collect();
+    tiles.sort();
+    assert_eq!(tiles, [113, 127]);
+    Ok(())
+}
+
+#[test]
+fn combat_motion_and_cold_reload() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = combat_start(root.path(), profile.path())?;
+    select(&mut game, 113);
+    let live = send(&mut game, "board:attack", 0, "Dungeon");
+    let sprites = &live.values["board"]["sprites"];
+    assert!(
+        sprites
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["motion"][0]["entry"] == "u001a0f.agf"
+                && s["motion"][0]["frames"] == json!([2, 1, 1]))
+    );
+    checkpoint(&mut game, profile.path())?;
+    drop(game);
+    let mut game = dungeon_session(root.path(), profile.path(), Encounter::Single)?;
+    send(&mut game, "logo:skip", 0, "Title");
+    send(&mut game, "title:load", 0, "Load");
+    let loaded = send(&mut game, "slot:0", 0, "Dungeon");
+    assert_eq!(loaded.values["board"]["sprites"], *sprites);
+    Ok(())
+}
+
+#[test]
+fn combat_displacement_and_combined_debuff() -> Result<()> {
+    for encounter in [Encounter::Push, Encounter::Weaken] {
+        let root = tempfile::tempdir()?;
+        let profile = tempfile::tempdir()?;
+        let mut game = start_encounter(root.path(), profile.path(), encounter)?;
+        select(&mut game, 113);
+        send(&mut game, "board:skill", 0, "Dungeon");
+        let p = checkpoint(&mut game, profile.path())?;
+        let actor = &p.title_state["actors"]["1"];
+        if encounter == Encounter::Push {
+            assert_eq!(actor["tile"], 114);
+            assert!(actor["effects"]["7"].is_null());
+        } else {
+            assert_eq!(actor["effects"], json!({"1":59,"2":59,"3":59}));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_kill_script_deploys_reinforcement_before_recovery() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), profile.path(), Encounter::Reinforcement)?;
+    for _ in 0..3 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    select(&mut game, 113);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let p = checkpoint(&mut game, profile.path())?;
+    for (key, n) in [(270, 1), (273, 1), (279, 0), (718, 1)] {
+        assert_eq!(flow::number(&p, key), n, "C{key}");
+    }
+    let actor = &p.title_state["actors"][flow::number(&p, 716).to_string()];
+    assert_eq!(actor["tile"], 114);
+    assert_eq!(actor["hp"], 12);
+    assert_eq!(p.title_state["battle"]["effects"]["0"], 1);
+    Ok(())
+}

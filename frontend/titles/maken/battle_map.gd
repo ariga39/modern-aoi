@@ -3,6 +3,8 @@ extends Control
 var loader: BlueprintLoader
 var state: Dictionary = {}
 var images: Dictionary = {}
+var starts: Dictionary = {}
+var visible_images: Dictionary = {}
 var camera: Vector2
 var bounds: Vector2
 var origin: Vector2
@@ -32,6 +34,7 @@ static func _origin(image: Dictionary) -> Vector2:
 
 func _image(media: Dictionary) -> Dictionary:
 	var key: String = str(media["archive"]) + "/" + str(media["entry"])
+	visible_images[key] = true
 	if not images.has(key):
 		images[key] = loader.bridge.load_transient_sprite(str(media["archive"]), str(media["entry"]))
 	return images[key]
@@ -41,6 +44,7 @@ func bind(source: BlueprintLoader, data: Dictionary) -> void:
 	size = source.size
 	if state.get("id") != data["id"] or generation != source.generation:
 		images.clear()
+		starts.clear()
 		generation = source.generation
 		var raster: Dictionary = _image(BlueprintData.dict(data["raster"]))
 		if not raster.has("texture"):
@@ -50,6 +54,15 @@ func bind(source: BlueprintLoader, data: Dictionary) -> void:
 		origin = _origin(raster)
 		bounds = (AoiSprite.logical(raster) - size).max(Vector2.ZERO)
 		camera = (bounds / 2.0).floor()
+	var active: Dictionary = {}
+	for sprite: Dictionary in BlueprintData.array(data["sprites"]):
+		if not sprite.has("slot"):
+			continue
+		var slot: String = str(sprite["slot"])
+		var serial: int = int(BlueprintData.number(sprite["serial"]))
+		var previous: Vector2i = starts.get(slot, Vector2i(-1, 0))
+		active[slot] = previous if previous.x == serial else Vector2i(serial, frame)
+	starts = active
 	state = data
 	queue_redraw()
 
@@ -76,7 +89,7 @@ func _pan(delta: Vector2) -> void:
 	camera = (camera + delta).round().clamp(Vector2.ZERO, bounds)
 	queue_redraw()
 
-func _paint(media: Variant, point: Vector2, anchored: bool = true, animated: bool = false, alpha: float = 1.0) -> void:
+func _paint(media: Variant, point: Vector2, anchored: bool = true, step: int = 0, alpha: float = 1.0) -> void:
 	if media == null:
 		return
 	var data: Dictionary = _image(BlueprintData.dict(media))
@@ -88,7 +101,13 @@ func _paint(media: Variant, point: Vector2, anchored: bool = true, animated: boo
 	if cell.x <= 0 or cell.y <= 0 or cell.x > logical.x or cell.y > logical.y:
 		return
 	var grid: Vector2i = Vector2i(logical / cell)
-	var index: int = frame % (grid.x * grid.y) if animated else 0
+	var index: int = 0
+	var frames: Variant = BlueprintData.dict(media).get("frames")
+	if frames != null:
+		var order: Array = BlueprintData.array(frames)
+		index = int(BlueprintData.number(order[step % order.size()]))
+		if index < 0 or index >= grid.x * grid.y:
+			return
 	var dest: Rect2 = Rect2(pos, cell)
 	var texture: Texture2D = data["texture"]
 	var scale_factor: Vector2 = texture.get_size() / Vector2(BlueprintData.number(data["logical_w"]), BlueprintData.number(data["logical_h"]))
@@ -98,6 +117,7 @@ func _paint(media: Variant, point: Vector2, anchored: bool = true, animated: boo
 func _draw() -> void:
 	if state.is_empty():
 		return
+	visible_images.clear()
 	_paint(state["background"], Vector2.ZERO, false)
 	_paint(state["raster"], -camera, false)
 	var offset: Vector2 = origin - camera
@@ -108,9 +128,21 @@ func _draw() -> void:
 		if state["selected"] == tile["index"]:
 			_paint(state["target"], pos)
 	for sprite: Dictionary in BlueprintData.array(state["sprites"]):
-		for layer: Dictionary in BlueprintData.array(sprite["layers"]):
-			_paint(layer, offset + _point(sprite["pos"]), true, BlueprintData.flag(sprite["animated"]))
+		var layers: Array = BlueprintData.array(sprite["layers"])
+		var step: int = frame
+		if sprite.has("slot"):
+			var timing: Vector2i = starts[str(sprite["slot"])]
+			var motion: Array = BlueprintData.array(sprite["motion"])
+			var age: int = frame - timing.y
+			if not motion.is_empty() and motion[0]["frames"] != null and age < BlueprintData.array(motion[0]["frames"]).size():
+				layers = motion
+				step = age
+		for layer: Dictionary in layers:
+			_paint(layer, offset + _point(sprite["pos"]), true, step)
 	_draw_minimap()
+	for key: String in images.keys():
+		if not visible_images.has(key):
+			var _removed: bool = images.erase(key)
 
 func _draw_minimap() -> void:
 	var rooms: Array = state["rooms"]
@@ -129,9 +161,9 @@ func _draw_minimap() -> void:
 			continue
 		var alpha: float = BlueprintData.number(room[3]) / 255.0
 		var pos: Vector2 = _point(room) * 16
-		_paint(state["floor"], pos, false, false, alpha)
+		_paint(state["floor"], pos, false, 0, alpha)
 		for i: int in 4:
 			if (walls & (1 << i)) != 0:
-				_paint(state["walls"][i], pos, false, false, alpha)
+				_paint(state["walls"][i], pos, false, 0, alpha)
 	draw_set_transform_matrix(Transform2D.IDENTITY)
 	_paint(state["marker"], center + transform * ((_point(state["room"]) - extent.get_center()) * 16) - Vector2(8, 8), false)
