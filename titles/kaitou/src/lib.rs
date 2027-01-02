@@ -165,11 +165,18 @@ impl Data {
             }
             let p = &mut s.progress;
             let mut state = flow::validated_state(&p.title_state)?;
-            if state.campaign.migrate_skill_cards(&self.tables)? {
+            let skills_changed = state.campaign.migrate_skill_cards(&self.tables)?;
+            let boosts_changed = p.title_state["campaign"]["raid"]
+                .get("hand_boosts")
+                .is_none()
+                && state.campaign.migrate_hand_boosts(&self.tables);
+            if skills_changed {
                 p.title_state["campaign"]["deck"] = serde_json::to_value(state.campaign.deck)?;
-                if let Some(raid) = state.campaign.raid {
-                    p.title_state["campaign"]["raid"] = serde_json::to_value(raid)?;
-                }
+            }
+            if (skills_changed || boosts_changed)
+                && let Some(raid) = state.campaign.raid
+            {
+                p.title_state["campaign"]["raid"] = serde_json::to_value(raid)?;
             }
             if p.route == "new_game"
                 && matches!(p.boundary, aoi_core::vm::runtime::Boundary::Line(_))

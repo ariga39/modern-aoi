@@ -1,9 +1,9 @@
 use super::{
     campaign::{CampaignState, DeckCard, PlayedTurn, RaidOutcome, RaidState},
     rules::{
-        ActPointInput, BuildSlot, CardCond, CardEffectId, ComboCardView, ResComboCond, TargetCard,
-        TargetRoom, choice_check, compute_act_point, eval_card_combo_eff, eval_card_combo_type,
-        eval_res_combo_eff, trea_data_create,
+        ActPointInput, BuildSlot, CardCond, CardEffectId, ComboCardView, Difficulty, ResComboCond,
+        TargetCard, TargetRoom, act_point_parts, choice_check, eval_card_combo_eff,
+        eval_card_combo_type, eval_res_combo_eff, trea_data_create,
     },
     tables::{ResComboDef, RoomDef, RoomTypeDef, Tables},
 };
@@ -210,20 +210,25 @@ pub(super) fn obstacle<'a>(room: &RoomDef, t: &'a Tables) -> Option<&'a RoomType
 }
 
 #[derive(Default)]
-struct Effects {
+struct Effects<'a> {
     disabled: bool,
     extra_power: i32,
     diff: i32,
     encounter: i32,
-    active: Vec<(usize, CardEffectId, i32, TargetCard)>,
+    active: Vec<(usize, &'a crate::tables::CardDef)>,
 }
 
-fn effects(r: &RaidState, t: &Tables, room: &RoomDef) -> Effects {
+fn effects<'a>(r: &RaidState, t: &'a Tables, room: &RoomDef) -> Effects<'a> {
     let category = obstacle(room, t).map_or(0, |rt| rt.category_id);
     category_effects(r, t, room, category)
 }
 
-fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) -> Effects {
+fn category_effects<'a>(
+    r: &RaidState,
+    t: &'a Tables,
+    room: &RoomDef,
+    category: i32,
+) -> Effects<'a> {
     use CardEffectId::*;
     let mut result = Effects {
         encounter: room.enc_rate,
@@ -231,6 +236,7 @@ fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) ->
     };
     let mut selected = 0;
     let mut held = BTreeSet::new();
+    let mut difficulty_groups = BTreeMap::new();
     let mut used = BTreeSet::new();
     for card in &r.hand {
         let playing = r.selected_cards.contains(&card.instance_id);
@@ -239,9 +245,7 @@ fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) ->
         let Some(def) = t.cards.iter().find(|d| d.id == card.card_id) else {
             continue;
         };
-        if matches!(def.target_room, TargetRoom::Cat(id) if id != category)
-            || (def.cond == CardCond::HasOther && r.selected_cards.len() < 2)
-        {
+        if matches!(def.target_room, TargetRoom::Cat(id) if id != category) {
             continue;
         }
         let effect = def.effect;
@@ -252,13 +256,23 @@ fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) ->
                 .filter(|x| r.selected_cards.contains(&x.instance_id) == selected)
                 .count()
         };
+        if effect == HoldAddNoExtra && !playing {
+            result.extra_power += param;
+        }
+        if effect == Hold3AddDiff && !playing {
+            let group = if def.skill_flag == -1 {
+                (false, def.attr)
+            } else {
+                (true, def.id)
+            };
+            let count = difficulty_groups.entry(group).or_insert(0);
+            *count += 1;
+            if *count == 3 {
+                result.diff += param;
+            }
+        }
         if held.insert(card.card_id) {
             match effect {
-                HoldAddNoExtra => {
-                    result.extra_power += param;
-                    result.disabled = true;
-                }
-                Hold3AddDiff if count_selected(false) >= 3 => result.diff += param,
                 Hold3AddEnc if copies().count() >= 3 => result.encounter += param,
                 Hold3DivEnc if copies().count() >= 3 => result.encounter /= param.max(1),
                 _ => {}
@@ -268,7 +282,7 @@ fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) ->
             continue;
         }
         match effect {
-            DisableExtraMod => result.disabled = true,
+            DisableExtraMod | HoldAddNoExtra => result.disabled = true,
             Use3Draw | Use3Return | Use3Salvage | Use3Power
                 if count_selected(true) < 3 || !used.insert(card.card_id) =>
             {
@@ -277,15 +291,22 @@ fn category_effects(r: &RaidState, t: &Tables, room: &RoomDef, category: i32) ->
             Use2SetVal if count_selected(true) < 2 => continue,
             _ => {}
         }
-        result.active.push((index, effect, param, def.target_card));
+        result.active.push((index, def));
     }
     result.encounter = result.encounter.clamp(0, 100);
     result
 }
 
 pub fn target_difficulty(c: &CampaignState, r: &RaidState, t: &Tables) -> i32 {
+    preview_difficulty(c, r, t).total()
+}
+
+pub(super) fn preview_difficulty(c: &CampaignState, r: &RaidState, t: &Tables) -> Difficulty {
     let Some(room) = current_room(r, t) else {
-        return 1;
+        return Difficulty {
+            base: 1,
+            ..Default::default()
+        };
     };
     difficulty(c, r, t, obstacle(room, t), room, &effects(r, t, room))
 }
@@ -297,8 +318,8 @@ fn difficulty(
     rt: Option<&RoomTypeDef>,
     room: &RoomDef,
     fx: &Effects,
-) -> i32 {
-    let base = room.base_diff.max(1);
+) -> Difficulty {
+    let base = room.base_diff;
     let rt_mod = rt.map_or(0, |rt| rt.diff_base);
     let b = c.buildings.iter().find(|b| b.id == r.build_id);
     let vigil = b.map(|s| s.vigilance).unwrap_or(0);
@@ -316,7 +337,7 @@ fn difficulty(
             base.saturating_add(c.raid_diff_mod).clamp(0, 30)
         }
     };
-    let mut value = compute_act_point(&ActPointInput {
+    let mut parts = act_point_parts(&ActPointInput {
         room_base_diff: base,
         obstacle_diff: rt_mod,
         act_extra_diff: 0,
@@ -326,18 +347,26 @@ fn difficulty(
         alarms: r.alarms_triggered,
         alarm_base: t.alarm_difficulty.0,
         alarm_step: t.alarm_difficulty.1,
-        rival_diff: if fx.disabled { 0 } else { rival_diff },
+        rival_diff,
         forced_override: r.difficulty_override,
-    }) + fx.diff;
-    for (_, effect, p, _) in &fx.active {
-        value = match effect {
-            CardEffectId::SetDiff => *p,
-            CardEffectId::DoubleDiff => value * 2,
-            CardEffectId::DivDiff => value / (*p).max(1),
-            _ => value,
+    });
+    if fx.disabled {
+        parts = Difficulty {
+            base: parts.base,
+            ..Default::default()
         };
     }
-    value.max(1)
+    parts.held = fx.diff;
+    for (_, def) in &fx.active {
+        parts.base = match def.effect {
+            CardEffectId::SetDiff => def.effect_param,
+            CardEffectId::DoubleDiff => parts.base * 2,
+            CardEffectId::DivDiff => parts.base / def.effect_param.max(1),
+            _ => parts.base,
+        };
+    }
+    parts.base = parts.base.max(0);
+    parts
 }
 
 fn to_combo_view(dc: &DeckCard, t: &Tables) -> ComboCardView {
@@ -421,23 +450,34 @@ fn effective_cards(
     fx: &Effects,
 ) -> Vec<ComboCardView> {
     use CardEffectId::*;
-    let mut cards: Vec<_> = r
+    let selected = r
         .hand
         .iter()
-        .filter(|c| r.selected_cards.contains(&c.instance_id))
-        .map(|c| to_combo_view(c, t))
-        .collect();
+        .filter(|c| r.selected_cards.contains(&c.instance_id));
+    // Value-setting effects replace the base, leaving hand boosts intact.
+    let (mut cards, boosts): (Vec<_>, Vec<_>) = selected
+        .map(|card| {
+            let mut view = to_combo_view(card, t);
+            let boost = r
+                .hand_boosts
+                .get(&card.instance_id)
+                .copied()
+                .unwrap_or_default();
+            view.power -= boost;
+            (view, boost)
+        })
+        .unzip();
     let n = cards.len() as i32;
-    for (index, effect, param, target) in &fx.active {
-        let p = *param;
+    for (index, def) in &fx.active {
+        let p = def.effect_param;
         let uses = r
             .use_counts
             .get(&cards[*index].card_id)
             .copied()
-            .unwrap_or(0)
-            + 1;
+            .unwrap_or(0);
+        let count = n - i32::from(def.cond == CardCond::HasOther);
         for (i, c) in cards.iter_mut().enumerate() {
-            if !match target {
+            if !match def.target_card {
                 TargetCard::Other => i != *index,
                 TargetCard::All => true,
                 TargetCard::This => i == *index,
@@ -445,20 +485,21 @@ fn effective_cards(
             } {
                 continue;
             }
-            c.power = match effect {
+            c.power = match def.effect {
                 DoubleVal => c.power * 2,
                 AddVal => c.power + p,
                 SetVal | Use2SetVal | SetValDiscard => p,
-                AddCountVal => c.power + n * p.max(1),
-                SetCountVal => n * p.max(1),
+                AddCountVal => c.power + count * p,
+                SetCountVal => count * p,
                 DivDiscardSetVal => r.discard.len() as i32 / p.max(1),
                 DivDeckSetVal => r.deck.len() as i32 / p.max(1),
-                ValUseCount => uses * p.max(1),
+                ValUseCount => p + uses,
                 _ => c.power,
             };
         }
     }
-    for card in &mut cards {
+    for (card, boost) in cards.iter_mut().zip(boosts) {
+        card.power += boost;
         if (1..=5).contains(&card.attr) && rt.is_some_and(|x| x.stat_affinity == card.attr) {
             card.power += 1;
         }
@@ -478,15 +519,42 @@ fn power(r: &RaidState, t: &Tables, rt: Option<&RoomTypeDef>, fx: &Effects) -> (
     )
 }
 
+impl RaidState {
+    fn boost_hand(&mut self, mut roll: impl FnMut() -> i32) {
+        for card in &mut self.hand {
+            let amount = roll();
+            card.power += amount;
+            *self
+                .hand_boosts
+                .entry(card.instance_id.clone())
+                .or_default() += amount;
+        }
+    }
+
+    fn leave_hand(&mut self, mut card: DeckCard) -> DeckCard {
+        if let Some(boost) = self.hand_boosts.remove(&card.instance_id) {
+            card.power -= boost;
+        }
+        card
+    }
+
+    fn take_hand(&mut self) -> Vec<DeckCard> {
+        std::mem::take(&mut self.hand)
+            .into_iter()
+            .map(|card| self.leave_hand(card))
+            .collect()
+    }
+}
+
 fn apply_piles(r: &mut RaidState, fx: &Effects, rng: &mut Random) {
     use CardEffectId::*;
-    for (_, effect, p, _) in &fx.active {
-        let amount = (*p).max(1);
-        match effect {
+    for (_, def) in &fx.active {
+        let amount = def.effect_param.max(1);
+        match def.effect {
             Use3Draw => r.bonus_draw_next += amount as usize,
             Use3Return | Use3Salvage => {
                 for _ in 0..r.discard.len().min(amount as usize) {
-                    if *effect == Use3Return {
+                    if def.effect == Use3Return {
                         let i = rng.aoi_random(0, r.discard.len() as u32 - 1) as usize;
                         r.deck.push(r.discard.swap_remove(i));
                     } else {
@@ -494,20 +562,77 @@ fn apply_piles(r: &mut RaidState, fx: &Effects, rng: &mut Random) {
                     }
                 }
             }
-            Use3Power => {
-                r.hand_power_boost += amount;
-                for c in &mut r.hand {
-                    c.power += amount;
-                }
-            }
+            Use3Power => r.boost_hand(|| amount),
             SetValDiscard => {
                 if let Some(card) = r.hand.pop() {
+                    let card = r.leave_hand(card);
                     r.discard.push(card);
                 }
             }
-            SwapHandDiscard => std::mem::swap(&mut r.hand, &mut r.discard),
+            SwapHandDiscard => {
+                let outgoing = r.take_hand();
+                r.hand = std::mem::replace(&mut r.discard, outgoing);
+            }
             SwapDeckDiscard => std::mem::swap(&mut r.deck, &mut r.discard),
             _ => {}
+        }
+    }
+}
+
+const HAND_LIMIT: usize = 12;
+
+fn is_skill(card: &DeckCard) -> bool {
+    crate::tables::skill_index(card.card_id).is_some()
+}
+
+// Each unlocked normal stat contributes one candidate per power through its
+// level. Skill types contribute once, even when disabled in deck control.
+fn preparation_pool<'a>(
+    owned: &'a [DeckCard],
+    levels: &'a [usize],
+    skill: bool,
+) -> impl Iterator<Item = (i32, i32)> + 'a {
+    crate::tables::STAT_CARDS
+        .into_iter()
+        .enumerate()
+        .filter_map(move |(i, id)| {
+            if (i >= 10) != skill {
+                return None;
+            }
+            let source = owned.iter().find(|c| c.card_id == id)?;
+            let powers = if skill {
+                source.power..=source.power
+            } else {
+                1..=levels[i] as i32
+            };
+            Some(powers.map(move |power| (id, power)))
+        })
+        .flatten()
+}
+
+pub(super) fn can_prepare(c: &CampaignState, idx: usize) -> bool {
+    let Some(r) = &c.raid else { return false };
+    if r.finished || c.prepara_stock.get(idx).copied().unwrap_or(0) <= 0 {
+        return false;
+    }
+    match idx {
+        0..=3 => preparation_pool(&c.deck, &c.levels, idx == 0)
+            .next()
+            .is_some(),
+        4 => !r.hand.is_empty(),
+        5 => !r.discard.is_empty(),
+        6 => r.hand.len() < HAND_LIMIT && r.deck.iter().any(is_skill),
+        7 => r.hand.len() < HAND_LIMIT && !r.deck.is_empty(),
+        8 => !r.hand.is_empty() && !r.deck.is_empty(),
+        _ => false,
+    }
+}
+
+fn shuffle_pile(deck: &mut [DeckCard], rng: &mut Random) {
+    for _ in 0..5 {
+        for i in 0..deck.len().saturating_sub(1) {
+            let j = rng.aoi_random(i as u32, deck.len() as u32 - 1) as usize;
+            deck.swap(i, j);
         }
     }
 }
@@ -517,80 +642,63 @@ pub fn apply_prepara_charge(
     prep_idx: usize,
     rng: &mut Random,
 ) -> Result<String, String> {
-    if prep_idx >= 9 || c.prepara_stock.get(prep_idx).copied().unwrap_or(0) <= 0 {
-        return Err("no preparation charge".into());
+    if !can_prepare(c, prep_idx) {
+        return Err("preparation unavailable".into());
     }
-    let Some(r) = c.raid.as_mut() else {
-        return Err("not in raid".into());
-    };
+    let r = c.raid.as_mut().unwrap();
     c.prepara_stock[prep_idx] -= 1;
     r.prepara_used += 1;
     match prep_idx {
-        0 => {
-            // Skill+ : add a skill card to hand
-            r.hand.push(DeckCard {
-                instance_id: format!("prep_sk_{}", r.prepara_used),
-                card_id: crate::tables::STAT_CARDS[10],
-                power: 3,
-                enabled: true,
-            });
-            Ok("Added skill card".into())
-        }
-        1..=3 => {
-            // +3 / +5 / +10 cards to deck
-            let add_n = [3, 5, 10][prep_idx - 1];
-            for i in 0..add_n {
-                let cid = (rng.aoi_random(1, 10)) as i32;
-                let pwr = (rng.aoi_random(1, 4)) as i32;
+        0..=3 => {
+            let pool: Vec<_> = preparation_pool(&c.deck, &c.levels, prep_idx == 0).collect();
+            let count = [1, 3, 5, 10][prep_idx];
+            for i in 0..count {
+                let (card_id, power) = pool[rng.aoi_random(0, pool.len() as u32 - 1) as usize];
                 r.deck.push(DeckCard {
-                    instance_id: format!("prep_add_{}_{i}", r.prepara_used),
-                    card_id: cid,
-                    power: pwr,
+                    instance_id: format!("prep:{}_{i}", r.prepara_used),
                     enabled: true,
+                    card_id,
+                    power,
                 });
             }
-            Ok(format!("Added {add_n} cards to deck"))
+            shuffle_pile(&mut r.deck, rng);
+            Ok(format!("Added {count} to deck"))
         }
         4 => {
-            // Card Power+
-            r.power_bonus += 3;
-            Ok("Card power +3 for next action".into())
+            r.boost_hand(|| rng.aoi_random_signed(1, 2));
+            Ok("Boosted hand".into())
         }
         5 => {
-            // Return discard to deck and shuffle
-            r.deck.append(&mut r.discard);
-            let mut order: Vec<u32> = (0..r.deck.len() as u32).collect();
-            rng.aoi_card_shuffle(&mut order, -1);
-            r.deck = order
-                .into_iter()
-                .map(|i| r.deck[i as usize].clone())
-                .collect();
-            Ok("Returned discard pile to deck".into())
-        }
-        6 | 7 => {
-            // Skill draw / Card draw (up to 2)
-            let mut drawn = 0;
-            for _ in 0..2 {
-                if let Some(card) = r.deck.pop() {
-                    r.hand.push(card);
-                    drawn += 1;
-                }
+            let count = r.discard.len().min(3);
+            for _ in 0..count {
+                let i = rng.aoi_random(0, r.discard.len() as u32 - 1) as usize;
+                r.deck.push(r.discard.remove(i));
             }
-            Ok(format!("Drew {drawn} cards"))
+            shuffle_pile(&mut r.deck, rng);
+            Ok(format!("Returned {count} to deck"))
+        }
+        6 => {
+            shuffle_pile(&mut r.deck, rng);
+            let i = r.deck.iter().position(is_skill).unwrap();
+            r.hand.push(r.deck.remove(i));
+            shuffle_pile(&mut r.deck, rng);
+            Ok("Drew a skill".into())
+        }
+        7 => {
+            let count = 2.min(HAND_LIMIT - r.hand.len()).min(r.deck.len());
+            r.hand.extend(r.deck.drain(r.deck.len() - count..).rev());
+            Ok(format!("Drew {count} cards"))
         }
         8 => {
-            // Full hand mulligan
-            let cnt = r.hand.len().max(1);
-            r.discard.append(&mut r.hand);
+            let count = r.hand.len();
+            let outgoing = r.take_hand();
+            r.deck.extend(outgoing);
             r.selected_cards.clear();
-            for _ in 0..cnt {
-                if let Some(card) = r.deck.pop() {
-                    r.hand.push(card);
-                }
-            }
+            shuffle_pile(&mut r.deck, rng);
+            r.hand.extend(r.deck.drain(r.deck.len() - count..).rev());
             Ok("Exchanged hand".into())
         }
-        _ => Err("invalid preparation".into()),
+        _ => unreachable!(),
     }
 }
 
@@ -644,7 +752,7 @@ pub(super) fn resolve_play(
         fx = category_effects(r, t, room, guard.category_id);
     }
     let rt = guard.or_else(|| obstacle(room, t));
-    let target = difficulty(c, r, t, rt, room, &fx);
+    let target = difficulty(c, r, t, rt, room, &fx).total();
     let (total_power, combos) = power(r, t, rt, &fx);
     let r = c.raid.as_mut().unwrap();
     let (played, kept): (Vec<_>, _) = std::mem::take(&mut r.hand)
@@ -661,7 +769,10 @@ pub(super) fn resolve_play(
         *r.use_counts.entry(card.card_id).or_default() += 1;
     }
     apply_piles(r, &fx, rng);
-    r.discard.extend(played.iter().cloned());
+    for card in &played {
+        let card = r.leave_hand(card.clone());
+        r.discard.push(card);
+    }
     r.power_bonus = 0;
     r.difficulty_override = None;
     for &id in &combos.triggered_ids {
@@ -734,7 +845,7 @@ pub(super) fn resolve_play(
         }
     }
     if !r.arrested {
-        let limit = 7 + std::mem::take(&mut r.bonus_draw_next);
+        let limit = (7 + std::mem::take(&mut r.bonus_draw_next)).min(HAND_LIMIT);
         while r.hand.len() < limit && !r.deck.is_empty() {
             r.hand.push(r.deck.pop().unwrap());
         }
@@ -1076,8 +1187,8 @@ mod tests {
         })
         .collect();
         let ev = eval_card_combos(&refs, 3, &t);
-        assert_eq!(ev.triggered_ids, [101, 102, 103, 104, 105]);
-        assert_eq!((ev.power_bonus, ev.point_bonus), (15, 10));
+        assert_eq!(ev.triggered_ids, [101, 102, 103, 104]);
+        assert_eq!((ev.power_bonus, ev.point_bonus), (12, 8));
     }
 
     proptest::proptest! {
@@ -1338,6 +1449,456 @@ mod raid_tests {
             .collect();
     }
 
+    #[test]
+    fn skill_values_count_prior_uses_and_other_instances() {
+        for (id, prior, selected, expected) in [
+            (24, 0, 1, 4),
+            (24, 1, 1, 5),
+            (29, 0, 1, 0),
+            (29, 0, 2, 2),
+            (29, 0, 3, 4),
+        ] {
+            let (mut c, mut t, mut rng) = fixture();
+            select(&mut c, selected);
+            let r = c.raid.as_mut().unwrap();
+            r.hand[0].card_id = id;
+            r.hand[0].power = if id == 24 { 4 } else { 0 };
+            r.use_counts.insert(id, prior);
+            let (effect, effect_param, cond) = if id == 24 {
+                (CardEffectId::ValUseCount, 4, CardCond::None)
+            } else {
+                (CardEffectId::SetCountVal, 2, CardCond::HasOther)
+            };
+            t.cards.push(CardDef {
+                id,
+                effect,
+                effect_param,
+                cond,
+                target_card: TargetCard::This,
+                fixed_power: r.hand[0].power,
+                ..Default::default()
+            });
+            assert_eq!(hand_powers(r, &t, false)[0], expected);
+            execute_play(&mut c, &t, &mut rng).unwrap();
+            assert_eq!(c.raid.unwrap().use_counts[&id], prior + 1);
+        }
+    }
+
+    #[test]
+    fn held_and_played_effects_match_hud_and_judgment() {
+        for (id, played, alarms, delta, expected, power) in [
+            (25, false, 1, 0, 10, 5),
+            (25, true, 1, 0, 2, 4),
+            (27, true, 1, -3, 5, 3),
+            (27, true, 0, -9, 0, 3),
+        ] {
+            let (mut c, mut t, mut rng) = fixture();
+            c.buildings[0].vigilance = 3;
+            c.buildings[0].rival_id = -1;
+            t.alarm_difficulty = (2, 1);
+            t.cards[0].effect = CardEffectId::Hold3AddDiff;
+            t.cards[0].effect_param = delta;
+            t.cards.push(CardDef {
+                id,
+                effect: if id == 25 {
+                    CardEffectId::HoldAddNoExtra
+                } else {
+                    CardEffectId::SetDiff
+                },
+                effect_param: i32::from(id == 25),
+                target_room: if id == 27 {
+                    TargetRoom::Cat(3)
+                } else {
+                    TargetRoom::All
+                },
+                ..Default::default()
+            });
+            let r = c.raid.as_mut().unwrap();
+            r.alarms_triggered = alarms;
+            r.hand[usize::from(!played)].card_id = id;
+            if id == 25 {
+                r.hand[2].card_id = id;
+            }
+            let data = Data {
+                tables: t,
+                ..Default::default()
+            };
+            let mut st = KaitouState {
+                campaign: c,
+                screen: crate::state::Screen::InfiltrationWnd,
+                ..Default::default()
+            };
+            let mut hud = aoi_core::session::TitleProjection::default();
+            flow_raid::populate_projection(&data, &st, false, &Default::default(), &mut hud);
+            assert_eq!(hud.values["difficulty"], expected);
+            assert_eq!(hud.values["power"], power);
+            if delta != 0 {
+                assert_eq!(hud.values["held_adjustment"], delta.to_string());
+                assert_eq!(hud.variants["obstacle_row_0"], "");
+            }
+            if id == 25 && played {
+                for i in 1..4 {
+                    assert_eq!(hud.variants[&format!("obstacle_row_{i}")], "");
+                }
+            }
+            if !played {
+                for (i, value) in [2, 4, 2, 2].into_iter().enumerate() {
+                    assert_eq!(hud.values[&format!("obstacle_{i}")], value);
+                }
+            }
+            execute_play(&mut st.campaign, &data.tables, &mut rng).unwrap();
+            match st.campaign.raid.unwrap().last_outcome {
+                RaidOutcome::Cleared { target, power: p }
+                | RaidOutcome::Blocked {
+                    target, power: p, ..
+                } => assert_eq!((target, p), (expected, power)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn combo_minimum_counts_normal_cards_and_both_powers_are_required() {
+        for (owners, powers, kind, min, expected) in [
+            (
+                [1, 1, 2, 2],
+                [3; 4],
+                CardComboKind::EqualActorPairs,
+                4,
+                true,
+            ),
+            (
+                [1, 1, 2, 2],
+                [1, 1, 1, 0],
+                CardComboKind::Powers1Or5,
+                3,
+                false,
+            ),
+            (
+                [1, 1, 2, 2],
+                [1, 1, 5, 0],
+                CardComboKind::Powers1Or5,
+                3,
+                true,
+            ),
+        ] {
+            let cards: Vec<_> = owners
+                .into_iter()
+                .zip(powers)
+                .take(min)
+                .map(|(owner, power)| ComboCardView {
+                    owner,
+                    power,
+                    skill_flag: -1,
+                    card_id: 1,
+                    attr: 1,
+                })
+                .collect();
+            assert_eq!(eval_card_combo_type(kind, min, &cards, 7), expected);
+        }
+    }
+
+    #[test]
+    fn preparation_rejections_are_atomic() {
+        for (case, idx) in [0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 6, 7].into_iter().enumerate() {
+            let (mut c, _, mut rng) = fixture();
+            c.prepara_stock[idx] = 1;
+            let r = c.raid.as_mut().unwrap();
+            match case {
+                1..=3 => c.deck.clear(),
+                4 | 9 => r.hand.clear(),
+                7 | 8 => r.deck.clear(),
+                10 | 11 => {
+                    r.hand.extend(r.deck.drain(..5));
+                    r.deck[0].card_id = 24;
+                }
+                _ => {}
+            }
+            assert!(!can_prepare(&c, idx));
+            let before = serde_json::to_vec(&(&c, &rng)).unwrap();
+            assert!(
+                apply_prepara_charge(&mut c, idx, &mut rng).is_err(),
+                "{case}"
+            );
+            assert_eq!(serde_json::to_vec(&(&c, &rng)).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn preparation_additions_sample_disabled_owned_cards_with_replacement() {
+        for (idx, n) in [1, 3, 5, 10].into_iter().enumerate() {
+            let (mut c, _, mut rng) = fixture();
+            c.prepara_stock[idx] = 1;
+            c.deck.truncate(1);
+            c.deck[0].enabled = false;
+            c.deck[0].card_id = if idx == 0 { 24 } else { 7 };
+            c.deck[0].power = 4;
+            c.levels[6] = 1;
+            let power = if idx == 0 { 4 } else { 1 };
+            apply_prepara_charge(&mut c, idx, &mut rng).unwrap();
+            let r = c.raid.unwrap();
+            assert_eq!((r.hand.len(), r.deck.len()), (7, 13 + n));
+            assert_eq!(
+                r.deck
+                    .iter()
+                    .filter(|x| x.card_id == c.deck[0].card_id && x.power == power && x.enabled)
+                    .count(),
+                n
+            );
+            assert_eq!(
+                r.deck
+                    .iter()
+                    .map(|x| &x.instance_id)
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                13 + n
+            );
+            assert_eq!((c.prepara_stock[idx], r.prepara_used), (0, 1));
+        }
+    }
+
+    #[test]
+    fn preparation_boost_lasts_until_each_card_leaves_hand() {
+        let (mut c, t, mut rng) = fixture();
+        c.prepara_stock[4] = 1;
+        apply_prepara_charge(&mut c, 4, &mut rng).unwrap();
+        let r = c.raid.as_ref().unwrap();
+        assert_eq!(
+            r.hand.iter().map(|x| x.power).collect::<Vec<_>>(),
+            [4, 4, 4, 5, 4, 4, 4]
+        );
+        let power = r.hand[0].power;
+        assert_eq!(selected_power_and_combos(r, &t).0, power);
+        execute_play(&mut c, &t, &mut rng).unwrap();
+        let r = c.raid.unwrap();
+        assert_eq!(r.discard[0].power, 3);
+        assert_eq!(r.hand.iter().filter(|x| x.power > 3).count(), 6);
+    }
+
+    #[test]
+    fn preparation_boost_survives_value_setting_and_expires_on_exchange() {
+        let (mut c, mut t, mut rng) = fixture();
+        t.cards[0].effect = CardEffectId::ValUseCount;
+        t.cards[0].effect_param = 4;
+        c.prepara_stock[4] = 1;
+        c.prepara_stock[8] = 1;
+        apply_prepara_charge(&mut c, 4, &mut rng).unwrap();
+        let r = c.raid.as_ref().unwrap();
+        assert_eq!(hand_powers(r, &t, false)[0], 5);
+        assert_eq!(selected_power_and_combos(r, &t).0, 5);
+        apply_prepara_charge(&mut c, 8, &mut rng).unwrap();
+        let r = c.raid.unwrap();
+        assert!(r.hand.iter().chain(&r.deck).all(|c| c.power == 3));
+    }
+
+    fn check_boost_redraw(effect: CardEffectId) {
+        let (mut c, mut t, mut rng) = fixture();
+        t.rooms[0].base_diff = 90;
+        t.cards[0].effect = CardEffectId::Use3Power;
+        c.raid.as_mut().unwrap().hand.truncate(6);
+        select(&mut c, 3);
+        execute_play(&mut c, &t, &mut rng).unwrap();
+        let r = c.raid.as_mut().unwrap();
+        r.hand.truncate(3);
+        r.deck.truncate(1);
+        r.discard.clear();
+        let kept = r.hand[1].instance_id.clone();
+        let outgoing = r.hand[2].instance_id.clone();
+        assert_eq!(r.hand[2].power, 5);
+        c.prepara_stock[4..=7].fill(2);
+        apply_prepara_charge(&mut c, 4, &mut rng).unwrap();
+        select(&mut c, 1);
+        t.cards[0].effect = effect;
+        execute_play(&mut c, &t, &mut rng).unwrap();
+        let r = c.raid.as_ref().unwrap();
+        let retained = effect == CardEffectId::SetValDiscard;
+        assert_eq!(
+            r.hand
+                .iter()
+                .any(|card| card.instance_id == kept && card.power >= 6),
+            retained
+        );
+        assert_eq!(r.hand_boosts.len(), usize::from(retained));
+        assert!(r.discard.iter().all(|card| card.power == 3));
+        assert!(r.discard.iter().any(|card| card.instance_id == outgoing));
+        apply_prepara_charge(&mut c, 5, &mut rng).unwrap();
+        apply_prepara_charge(&mut c, 7, &mut rng).unwrap();
+        if !retained {
+            apply_prepara_charge(&mut c, 7, &mut rng).unwrap();
+        }
+        let r = c.raid.as_mut().unwrap();
+        let redrawn = r
+            .hand
+            .iter()
+            .find(|card| card.instance_id == outgoing)
+            .unwrap();
+        assert_eq!(redrawn.power, 3);
+        r.selected_cards = vec![outgoing];
+        t.cards[0].effect = CardEffectId::SetVal;
+        assert_eq!(selected_power_and_combos(r, &t).0, 2);
+    }
+
+    #[test]
+    fn boost_expires_on_forced_discard() {
+        check_boost_redraw(CardEffectId::SetValDiscard);
+    }
+
+    #[test]
+    fn boost_expires_on_hand_discard_swap() {
+        check_boost_redraw(CardEffectId::SwapHandDiscard);
+    }
+
+    fn cold_reload(data: &Data, c: CampaignState, legacy: bool) -> CampaignState {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Progress {
+            boundary: aoi_core::vm::runtime::Boundary::Line(Default::default()),
+            title_state: KaitouState {
+                campaign: c,
+                ..Default::default()
+            }
+            .to_value()
+            .unwrap(),
+            ..Default::default()
+        };
+        if legacy {
+            let raid = p.title_state["campaign"]["raid"].as_object_mut().unwrap();
+            raid.remove("hand_boosts");
+            raid.insert("hand_power_boost".into(), 2.into());
+        }
+        let profile = Profile::open(dir.path()).unwrap();
+        profile.save(1, String::new(), &p).unwrap();
+        drop(profile);
+        let profile = Profile::open(dir.path()).unwrap();
+        let save = data.load_slot(&profile, 1).unwrap().unwrap();
+        KaitouState::from_progress(&save.progress).unwrap().campaign
+    }
+
+    #[test]
+    fn legacy_hand_boost_is_recovered_once_from_owned_power() {
+        let (mut c, mut t, mut rng) = fixture();
+        t.cards[0].effect = CardEffectId::SetVal;
+        let hand = &mut c.raid.as_mut().unwrap().hand;
+        hand[0].power += 2;
+        hand[1].instance_id = "prep:1_0:1".into();
+        hand[1].power = 3;
+        let data = Data {
+            tables: t,
+            ..Default::default()
+        };
+        let c = cold_reload(&data, c, true);
+        let mut c = cold_reload(&data, c, false);
+        assert_eq!(c.raid.as_ref().unwrap().hand_boosts["prep:1_0:1"], 2);
+        assert_eq!(
+            selected_power_and_combos(c.raid.as_ref().unwrap(), &data.tables).0,
+            4
+        );
+        execute_play(&mut c, &data.tables, &mut rng).unwrap();
+        assert_eq!(c.raid.unwrap().discard[0].power, 3);
+    }
+
+    #[test]
+    fn injected_boost_survives_reload_and_expires_on_play() {
+        use aoi_core::vm::runtime::VmHost;
+        let (mut c, mut t, mut rng) = fixture();
+        t.cards[0].effect = CardEffectId::SetVal;
+        c.raid.as_mut().unwrap().deck.clear();
+        let data = Data {
+            tables: t,
+            ..Default::default()
+        };
+        let mut json = KaitouState {
+            campaign: c,
+            ..Default::default()
+        }
+        .to_value()
+        .unwrap();
+        let code = [0xd0, 130, 0, 0, 0, 9, 130, 0, 0, 0, 1];
+        let op = aoi_assets::aoimy01::decode_with(&code, crate::host::opcode).unwrap();
+        data.execute(
+            &op[0],
+            &mut Default::default(),
+            &mut Default::default(),
+            &mut json,
+            &mut rng,
+        )
+        .unwrap();
+        let mut c = KaitouState::from_value(&json).unwrap().campaign;
+        let r = c.raid.as_mut().unwrap();
+        let original = r.deck[0].clone();
+        c.prepara_stock[7] = 1;
+        c.prepara_stock[4] = 1;
+        apply_prepara_charge(&mut c, 7, &mut rng).unwrap();
+        c.raid.as_mut().unwrap().selected_cards = vec![original.instance_id.clone()];
+        apply_prepara_charge(&mut c, 4, &mut rng).unwrap();
+        let mut c = cold_reload(&data, c, false);
+        let r = c.raid.as_ref().unwrap();
+        let added = r.hand.last().unwrap().power - original.power;
+        assert!((1..=2).contains(&added));
+        assert_eq!(selected_power_and_combos(r, &data.tables).0, 2 + added);
+        execute_play(&mut c, &data.tables, &mut rng).unwrap();
+        let r = c.raid.unwrap();
+        assert_eq!(r.discard[0].power, original.power);
+        assert!(matches!(r.last_outcome, RaidOutcome::Cleared { power, .. } if power == 2 + added));
+    }
+
+    #[test]
+    fn preparation_piles_return_draw_and_exchange() {
+        for (idx, extra, hand, deck, discard) in [
+            (5, 5, 7, 11, 2),
+            (5, 2, 7, 13, 0),
+            (6, 0, 8, 12, 0),
+            (7, 0, 9, 11, 0),
+            (7, 4, 12, 8, 0),
+            (8, 0, 7, 13, 0),
+        ] {
+            let (mut c, _, mut rng) = fixture();
+            c.prepara_stock[idx] = 1;
+            let r = c.raid.as_mut().unwrap();
+            if idx == 5 {
+                r.discard.extend(r.deck.drain(..extra));
+            }
+            if idx == 6 {
+                r.deck[0].card_id = 24;
+                r.deck[3].card_id = 29;
+            }
+            if idx == 7 {
+                r.hand.extend(r.deck.drain(..extra));
+            }
+            let selected = r.selected_cards.clone();
+            apply_prepara_charge(&mut c, idx, &mut rng).unwrap();
+            let r = c.raid.unwrap();
+            assert_eq!(
+                (r.hand.len(), r.deck.len(), r.discard.len()),
+                (hand, deck, discard),
+                "{idx}"
+            );
+            let ids = |cards: &[DeckCard]| {
+                cards
+                    .iter()
+                    .map(|c| c.instance_id.parse::<i32>().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            match (idx, extra) {
+                (5, 5) => {
+                    assert_eq!(ids(&r.discard), [17, 15]);
+                    assert_eq!(ids(&r.deck), [1, 7, 10, 0, 3, 14, 9, 5, 18, 19, 16]);
+                }
+                (6, _) => {
+                    assert_eq!(r.hand.last().unwrap().card_id, 29);
+                    assert_eq!(ids(&r.deck), [17, 18, 16, 7, 10, 1, 15, 0, 5, 19, 14, 3]);
+                }
+                (7, 0) => assert_eq!(ids(&r.hand[7..]), [1, 18]),
+                (8, _) => assert_eq!(ids(&r.hand), [8, 18, 11, 7, 1, 4, 9]),
+                _ => {}
+            }
+            if idx == 8 {
+                assert!(r.selected_cards.is_empty());
+            } else {
+                assert_eq!(r.selected_cards, selected);
+            }
+        }
+    }
+
     fn placed(tid: i32, row: i32, column: i32) -> crate::rules::TreaSlot {
         crate::rules::TreaSlot {
             tid,
@@ -1590,6 +2151,28 @@ mod raid_tests {
     }
 
     #[test]
+    fn held_difficulty_groups_normal_cards_by_attribute_across_owners() {
+        let (mut c, mut t, _) = fixture();
+        t.cards[0].effect = CardEffectId::Hold3AddDiff;
+        t.cards[0].effect_param = -3;
+        t.cards.push(CardDef {
+            id: 4,
+            owner: 2,
+            attr: 3,
+            skill_flag: -1,
+            effect: CardEffectId::Hold3AddDiff,
+            effect_param: -3,
+            ..Default::default()
+        });
+        let r = c.raid.as_mut().unwrap();
+        r.hand[1].card_id = 4;
+        r.hand.truncate(4);
+        assert_eq!(effects(r, &t, &t.rooms[0]).diff, -3);
+        r.hand.pop();
+        assert_eq!(effects(r, &t, &t.rooms[0]).diff, 0);
+    }
+
+    #[test]
     fn held_difficulty_excludes_selected_cards_but_encounter_counts_the_hand() {
         let (mut c, mut t, _) = fixture();
         c.raid.as_mut().unwrap().hand.truncate(4);
@@ -1620,9 +2203,9 @@ mod raid_tests {
             (CardEffectId::SetCountVal, 2),
             (CardEffectId::DivDeckSetVal, 4),
             (CardEffectId::DivDiscardSetVal, 2),
-            (CardEffectId::ValUseCount, 6),
+            (CardEffectId::ValUseCount, 4),
             (CardEffectId::Use2SetVal, 3),
-            (CardEffectId::HoldAddNoExtra, 5),
+            (CardEffectId::HoldAddNoExtra, 15),
         ] {
             t.cards[0].effect = name;
             assert_eq!(selected_power_and_combos(r, &t).0, expected, "{name:?}");
@@ -1630,9 +2213,9 @@ mod raid_tests {
         for (name, expected) in [
             (CardEffectId::Hold3AddDiff, 8),
             (CardEffectId::DisableExtraMod, 2),
-            (CardEffectId::SetDiff, 2),
-            (CardEffectId::DoubleDiff, 12),
-            (CardEffectId::DivDiff, 3),
+            (CardEffectId::SetDiff, 6),
+            (CardEffectId::DoubleDiff, 8),
+            (CardEffectId::DivDiff, 5),
             (CardEffectId::HoldAddNoExtra, 2),
         ] {
             t.cards[0].effect = name;

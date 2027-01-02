@@ -436,7 +436,7 @@ fn run_strategy(order: [u8; 5], extra: Vec<usize>) {
 }
 
 fn run_infiltration(events: [u8; 4], branch: bool, retreat: usize) {
-    let mut r = office(Scenario::Weekly);
+    let mut r = office(Scenario::Infiltration);
     r.click("office:prepara", "PreparaWnd");
     r.click("prepara:pick:0", "PreparaWnd");
     r.click("modal:confirm", MESSAGE);

@@ -18,6 +18,7 @@ use tempfile::TempDir;
 #[derive(Clone, Copy, Debug)]
 pub enum Scenario {
     Weekly,
+    Infiltration,
     Alarm,
     Finale,
     Gallery,
@@ -211,6 +212,21 @@ fn fixture(case: Scenario) -> Data {
     }
     data.scripts.insert("bo0100.box".into(), weekly);
     match case {
+        Scenario::Infiltration => {
+            for i in 1..=10 {
+                data.tables.stats.push(StatDef {
+                    name: format!("Stat {i}"),
+                    cost: [0; 6],
+                    powers: std::array::from_fn(|_| if i == 10 { vec![10] } else { vec![] }),
+                });
+            }
+            data.tables.cards.push(CardDef {
+                id: 21,
+                fixed_power: 10,
+                skill_flag: 0,
+                ..Default::default()
+            });
+        }
         Scenario::PlayerPath => install_player_path(&mut data),
         Scenario::Imported => {
             for (i, week) in data.tables.weeks.iter_mut().enumerate() {

@@ -91,7 +91,8 @@ pub struct RaidState {
     pub visited_rooms: BTreeSet<i32>,
     pub played_history: Vec<PlayedTurn>,
     pub bonus_draw_next: usize,
-    pub hand_power_boost: i32,
+    /// Temporary power already included in each hand card's displayed power.
+    pub hand_boosts: BTreeMap<String, i32>,
     pub extra_mod_disabled: bool,
     pub use_counts: BTreeMap<i32, i32>,
     pub pending_retreat_or_move: bool,
@@ -320,6 +321,34 @@ impl CampaignState {
             changed = true;
         }
         Ok(changed)
+    }
+
+    // Older slots included boosts in power without recording per-card amounts.
+    // Recover only differences with a known base, after skill ID migration.
+    pub(super) fn migrate_hand_boosts(&mut self, t: &Tables) -> bool {
+        let Some(raid) = &mut self.raid else {
+            return false;
+        };
+        for card in &raid.hand {
+            let base = self
+                .deck
+                .iter()
+                .find(|c| c.instance_id == card.instance_id && c.card_id == card.card_id)
+                .map(|c| c.power)
+                .or_else(|| t.fixed_power(card.card_id))
+                .or_else(|| {
+                    // Only the old preparation key carried a generated base.
+                    let (_, power) = card.instance_id.strip_prefix("prep:")?.split_once(':')?;
+                    power.parse().ok()
+                });
+            if let Some(base) = base
+                && card.power > base
+            {
+                raid.hand_boosts
+                    .insert(card.instance_id.clone(), card.power.saturating_sub(base));
+            }
+        }
+        !raid.hand_boosts.is_empty()
     }
 
     pub fn rebuild_deck(&mut self, t: &Tables) {

@@ -5,8 +5,8 @@ use super::{
     campaign::{RaidOutcome, RaidState},
     raid::{
         adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
-        move_room, resolve_play, retreat_raid, roll_guard, room_display_name,
-        selected_power_and_combos, settle_raid, start_raid, target_difficulty,
+        move_room, preview_difficulty, resolve_play, retreat_raid, roll_guard, room_display_name,
+        selected_power_and_combos, settle_raid, start_raid,
     },
     script_flow::{bind_target, weekly_event},
     state::{KaitouState, Screen},
@@ -312,7 +312,7 @@ pub fn populate_projection(
                     }
                 }
                 for i in 0..9 {
-                    if c.prepara_stock.get(i).copied().unwrap_or(0) > 0 {
+                    if super::raid::can_prepare(c, i) {
                         avail.insert(format!("raid:prep:{i}"));
                     }
                 }
@@ -357,7 +357,8 @@ pub fn populate_projection(
                     );
                     values.insert(format!("raid_prep_cell_{i}"), (i * 2).into());
                 }
-                let target = target_difficulty(c, r, t);
+                let breakdown = preview_difficulty(c, r, t);
+                let target = breakdown.total();
                 let (power, combos) = selected_power_and_combos(r, t);
                 let b = c.buildings.iter().find(|x| x.id == r.build_id);
                 let bdef = t.buildings.iter().find(|x| x.id == r.build_id);
@@ -496,23 +497,25 @@ pub fn populate_projection(
                     values.insert(key.into(), n.into());
                 }
                 let category = rt.map_or(1, |d| d.category_id.clamp(1, 5));
-                for (i, (bar, value)) in [
-                    (
-                        category,
-                        current_room(r, t).map_or(0, |room| room.base_diff.max(1))
-                            + rt.map_or(0, |d| d.diff_base),
-                    ),
-                    (5, b.map_or(0, |s| s.vigilance)),
-                    (5, r.alarms_triggered),
-                    (
-                        5,
-                        b.and_then(|s| t.rivals.iter().find(|d| i32::from(d.id) == s.rival_id))
-                            .map_or(0, |d| d.difficulty),
-                    ),
+                values.insert(
+                    "held_adjustment".into(),
+                    if breakdown.held == 0 {
+                        String::new()
+                    } else {
+                        format!("{:+}", breakdown.held)
+                    }
+                    .into(),
+                );
+                for (i, value) in [
+                    breakdown.base,
+                    breakdown.vigilance,
+                    breakdown.alarm,
+                    breakdown.rival,
                 ]
                 .into_iter()
                 .enumerate()
                 {
+                    let bar = if i == 0 { category } else { 5 };
                     v.insert(
                         format!("obstacle_row_{i}"),
                         if value > 0 { "on" } else { "" }.into(),

@@ -215,6 +215,7 @@ pub(super) fn raid(scene: &mut SceneBuilder, data: &Data) {
     let mut room_hud = vec![
         sheet(B, "act_e00", 355, 14, "raid:toggle_map", (1, 1)),
         text("room_name", [444, 24, 160, 29]),
+        text("held_adjustment", [685, 194, 70, 24]),
         sprite(B, "act_e01", 539, 66, 3),
         sprite(B, "act_j00", 549, 316, 4),
         digits(B, "act_h01", (29, 31), 719, 317, "difficulty"),
@@ -810,6 +811,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut profile = Profile::open(dir.path()).unwrap();
         let bp = blueprints::screen_with_data("InfiltrationWnd", &data).unwrap();
+        st.campaign.prepara_stock[..9].fill(1);
+        let available = view(&data, &st).available_actions;
+        for i in 0..9 {
+            assert_eq!(available.contains(&format!("raid:prep:{i}")), i == 4);
+        }
+        let card = st.campaign.raid.as_ref().unwrap().hand[0].clone();
+        st.campaign.levels[0] = 1;
+        st.campaign.deck = vec![
+            card.clone(),
+            DeckCard {
+                instance_id: "skill".into(),
+                card_id: 24,
+                enabled: false,
+                ..card
+            },
+        ];
         for i in 0..5 {
             let action = format!("raid:prep:{i}");
             let button = bp.nodes.iter().find(|node| {
