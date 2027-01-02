@@ -148,6 +148,7 @@ fn fixture(case: Scenario) -> Data {
         gy: 2,
     });
     t.treasures.push(TreasureDef {
+        desc: String::new(),
         id: 7,
         name: "Gem".into(),
         category: "Stone".into(),

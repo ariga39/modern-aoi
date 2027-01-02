@@ -2,7 +2,7 @@ use super::{
     Data,
     bp_office::{B, BUILD, media},
     bp_raid::{HAND, RESULTS},
-    campaign::RaidState,
+    campaign::{RaidOutcome, RaidState},
     flow_office::card_chip_entry,
     raid::{
         adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
@@ -17,6 +17,7 @@ use aoi_core::{
     blueprint::MediaId,
     profile::{Profile, Progress},
     session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
+    text::Translations,
 };
 
 struct CutinMotion {
@@ -114,13 +115,78 @@ fn unrelated_unit_commands_are_not_map_frames() {
     assert!(st.ui.unit_motion.frame.is_none());
 }
 
+fn judgment(outcome: &RaidOutcome, tr: &Translations) -> String {
+    let zh = !tr.is_empty();
+    match outcome {
+        RaidOutcome::Started => if zh { "开始潜入" } else { "潜入開始" }.into(),
+        RaidOutcome::Cleared { power, target } => {
+            format!("突破成功 ({power} >= {target})")
+        }
+        RaidOutcome::Blocked {
+            power,
+            target,
+            penalty,
+        } => {
+            let label = if zh { "突破失败" } else { "突破失敗" };
+            let reason = penalty
+                .as_deref()
+                .map_or(if zh { "警报" } else { "警報" }, |p| {
+                    tr.label("roomtype.obj", p)
+                });
+            format!("{label} ({power} < {target})：{reason}")
+        }
+        RaidOutcome::Exhausted => if zh {
+            "牌库耗尽，被捕"
+        } else {
+            "山札切れで逮捕"
+        }
+        .into(),
+        RaidOutcome::Retreated => if zh {
+            "安全撤退"
+        } else {
+            "無事に撤退"
+        }
+        .into(),
+        RaidOutcome::Unknown => String::new(),
+    }
+}
+
+#[test]
+fn older_raid_snapshots_restore_structured_judgments() {
+    let mut st = KaitouState::default();
+    st.campaign.raid = Some(RaidState::default());
+    let mut saved = st.to_value().unwrap();
+    saved["campaign"]["raid"]["last_outcome"] = "Cleared (3 >= 2)".into();
+    saved["ui"]["result_last_outcome"] = "Deck exhausted - arrested!".into();
+    let restored = KaitouState::from_value(&saved).unwrap();
+    assert!(matches!(
+        restored.ui.result_last_outcome,
+        RaidOutcome::Exhausted
+    ));
+    assert!(matches!(
+        restored.campaign.raid.unwrap().last_outcome,
+        RaidOutcome::Cleared {
+            power: 3,
+            target: 2
+        }
+    ));
+    saved["ui"]["result_last_outcome"] = "Blocked (1 < 3): Alert".into();
+    let restored = KaitouState::from_value(&saved).unwrap();
+    let tr = Translations::parse("context\tsource\ttarget\nroomtype.obj\tAlert\t警戒").unwrap();
+    assert_eq!(
+        judgment(&restored.ui.result_last_outcome, &tr),
+        "突破失败 (1 < 3)：警戒"
+    );
+}
+
 pub(super) fn building_hud(
     data: &Data,
     c: &super::campaign::CampaignState,
     id: i32,
-    zh: bool,
+    translations: &Translations,
     p: &mut TitleProjection,
 ) {
+    let zh = !translations.is_empty();
     let def = data.tables.buildings.iter().find(|d| d.id == id);
     let slot = c.buildings.iter().find(|s| s.id == id);
     let info = slot.map_or(0, |s| s.info);
@@ -167,7 +233,7 @@ pub(super) fn building_hud(
         "rival".into(),
         rival
             .filter(|_| info > 0)
-            .map_or(unknown, |r| &r.name)
+            .map_or(unknown, |r| translations.label("ranking.obj", &r.name))
             .into(),
     );
 }
@@ -192,7 +258,7 @@ pub fn populate_projection(
     if st.screen == Screen::InfiltrationWnd
         && let Some(r) = &st.campaign.raid
     {
-        building_hud(data, &st.campaign, r.build_id, zh, proj);
+        building_hud(data, &st.campaign, r.build_id, translations, proj);
     }
     let avail = &mut proj.available_actions;
     let values = &mut proj.values;
@@ -299,29 +365,43 @@ pub fn populate_projection(
                 let rooms = building_rooms(t, r.build_id);
                 let (info, info_max) = b.map_or((0, 0), |s| (s.info, s.info_max));
                 let rm_name = current_room(r, t)
-                    .map(|rm| room_display_name(rm, info, info_max))
-                    .unwrap_or_else(|| "脱出".into());
-                values.insert("room_name".into(), rm_name.clone().into());
+                    .map(|rm| translations.label("room.obj", room_display_name(rm, info, info_max)))
+                    .unwrap_or("脱出");
+                values.insert("room_name".into(), rm_name.into());
                 let combo_str = if combos.triggered_names.is_empty() {
                     String::new()
                 } else {
-                    format!("\nコンボ: {}", combos.triggered_names.join("+"))
+                    let names = combos
+                        .triggered_names
+                        .iter()
+                        .map(|name| translations.label("cardcmbo.obj", name))
+                        .collect::<Vec<_>>();
+                    format!(
+                        "\n{}: {}",
+                        if zh { "连击" } else { "コンボ" },
+                        names.join("+")
+                    )
+                };
+                let (deck, loot, target_label, strength, difficulty) = if zh {
+                    ("牌库", "财宝", "目标", "战力", "难度")
+                } else {
+                    ("山札", "財宝", "目標", "戦力", "難度")
                 };
                 let info_txt = format!(
-                    "{}\n{}/{}: {}\n山札:{} 財宝:{}\n{}{}",
-                    bdef.map(|x| x.name.as_str()).unwrap_or("Target"),
+                    "{}\n{}/{}: {}\n{deck}:{} {loot}:{}\n{}{}",
+                    bdef.map_or(target_label, |x| translations.label("build.obj", &x.name)),
                     (r.room_index + 1).min(rooms.len()),
                     rooms.len(),
                     rm_name,
                     r.deck.len(),
                     r.collected_treasures.len(),
-                    r.last_outcome,
+                    judgment(&r.last_outcome, translations),
                     combo_str
                 );
                 values.insert("raid_info".into(), info_txt.into());
                 values.insert(
                     "raid_diff_text".into(),
-                    format!("戦力 {power} / 難度 {target}").into(),
+                    format!("{strength} {power} / {difficulty} {target}").into(),
                 );
                 let map = c.route_view_visible || r.pending_retreat_or_move;
                 let powers = super::raid::hand_powers(r, t, map);
@@ -462,14 +542,22 @@ pub fn populate_projection(
                 {
                     values.insert("selected_item".into(), format!("room_{}", room.id).into());
                 }
-                project_rooms(data, r, map, (info, info_max), &st.ui.unit_motion, proj);
+                project_rooms(
+                    data,
+                    r,
+                    map,
+                    (info, info_max),
+                    &st.ui.unit_motion,
+                    translations,
+                    proj,
+                );
             }
         }
         Screen::BuildResult => {
             proj.variants
                 .insert("outcome".into(), st.ui.outcome.clamp(1, 4).to_string());
             let ui = &st.ui;
-            let exhausted = ui.result_last_outcome == "Deck exhausted - arrested!";
+            let exhausted = matches!(ui.result_last_outcome, RaidOutcome::Exhausted);
             let status = match (ui.outcome, zh) {
                 (1, true) if exhausted => "手牌和牌库耗尽，被捕，行动失败。",
                 (1, false) if exhausted => "手札と山札が尽きて逮捕。潜入失敗。",
@@ -496,19 +584,29 @@ pub fn populate_projection(
                     "警戒度上昇。"
                 });
             }
-            if !exhausted && !ui.result_last_outcome.is_empty() && ui.outcome != 2 {
+            let detail = judgment(&ui.result_last_outcome, translations);
+            if !exhausted && !detail.is_empty() && ui.outcome != 2 {
                 changes.push_str(if zh {
                     "\n最后判定："
                 } else {
                     "\n最終判定："
                 });
-                changes.push_str(&ui.result_last_outcome);
+                changes.push_str(&detail);
             }
             values.insert("result_changes".into(), changes.into());
             for (i, gain) in ui.result_xp_gains.iter().enumerate() {
-                let name = t.stat_label(i).map_or_else(
-                    || format!("Stat {}", i + 1),
-                    |name| translations.label("status.obj", name).to_owned(),
+                let name = t.stats.get(i).map_or_else(
+                    || format!("能力 {}", i + 1),
+                    |stat| {
+                        // The source cell includes its actor marker. Only shorten
+                        // untranslated paired names for the shared result column.
+                        let label = translations.label("status.obj", &stat.name);
+                        if label == stat.name {
+                            t.stat_label(i).unwrap_or(label).to_owned()
+                        } else {
+                            label.to_owned()
+                        }
+                    },
                 );
                 values.insert(format!("result_xp_name_{i}"), name.into());
                 let key = format!("result_xp_vis_{i}");
@@ -540,7 +638,10 @@ pub fn populate_projection(
                 proj.variants
                     .insert(key.clone(), if tr.is_some() { "on" } else { "off" }.into());
                 if let Some(tr) = tr {
-                    values.insert(format!("treasure_{i}"), tr.name.clone().into());
+                    values.insert(
+                        format!("treasure_{i}"),
+                        translations.label("treasure.obj", &tr.name).into(),
+                    );
                     values.insert(key.clone(), tr.points.into());
                     let thumb = media(BUILD, &format!("tre_a{:03}", tr.id));
                     proj.tracks.insert(key, thumb);
@@ -598,6 +699,7 @@ fn project_rooms(
     map: bool,
     (info, info_max): (i32, i32),
     unit: &super::state::SpActPlayer,
+    translations: &Translations,
     proj: &mut TitleProjection,
 ) {
     let t = &data.tables;
@@ -659,7 +761,7 @@ fn project_rooms(
             let mut row = ListItem::new(
                 format!("room_{id}"),
                 "room",
-                room_display_name(room, info, info_max),
+                translations.label("room.obj", room_display_name(room, info, info_max)),
             );
             row.thumbnail = Some(media(BUILD, &format!("rmap{:03}", room.sprite_id)));
             proj.lists.insert(format!("move_{id}"), vec![row]);
@@ -1047,6 +1149,7 @@ fn concurrent_raid_audio_resumes_on_each_track() {
         false,
         (0, 0),
         &restored.ui.unit_motion,
+        &Translations::default(),
         &mut projection,
     );
     assert_eq!(projection.tracks["actor_0"].entry, "unitx1.agf");

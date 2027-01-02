@@ -551,7 +551,7 @@ mod tests {
         }
         data.tables.buildings.push(crate::tables::BuildingDef {
             id: 1,
-            name: String::new(),
+            name: "Site".into(),
             short_name: String::new(),
             sprite_id: 0,
             rank: 1,
@@ -582,6 +582,21 @@ mod tests {
         .unwrap();
         assert!(st.campaign.route_view_visible);
         let p = view(&data, &st);
+        assert!(
+            p.values["raid_info"]
+                .as_str()
+                .unwrap()
+                .starts_with("Site\n")
+        );
+        let mut localized = TitleProjection::default();
+        let tr = Translations::parse("context\tsource\ttarget\nbuild.obj\tSite\t目标建筑").unwrap();
+        crate::flow_raid::populate_projection(&data, &st, false, &tr, &mut localized);
+        assert!(
+            localized.values["raid_info"]
+                .as_str()
+                .unwrap()
+                .starts_with("目标建筑\n")
+        );
         assert_eq!(p.variants["raid_view"], "map");
         assert_eq!(p.tracks["unit_41"].entry, "mu00a0.agf");
         assert_eq!(p.values["raid_year"], 2);
@@ -650,7 +665,7 @@ mod tests {
             (
                 Translations::default(),
                 "脱出成功",
-                ["Strength", "Stat 2", "Stat 3", "Stat 4", "Stat 5"],
+                ["Strength", "能力 2", "能力 3", "能力 4", "能力 5"],
                 [
                     "活動中獲得Ｐ",
                     "アクションコンボ",
@@ -664,7 +679,7 @@ mod tests {
                 Translations::parse("context\tsource\ttarget\nstatus.obj\tStrength\tPower")
                     .unwrap(),
                 "成功脱出",
-                ["Power", "Stat 2", "Stat 3", "Stat 4", "Stat 5"],
+                ["Power", "能力 2", "能力 3", "能力 4", "能力 5"],
                 [
                     "活动获得P",
                     "动作连击",
@@ -688,6 +703,12 @@ mod tests {
                     .unwrap()
                     .contains(status)
             );
+            assert!(
+                p.values["result_changes"]
+                    .as_str()
+                    .unwrap()
+                    .contains("突破成功 (")
+            );
             assert_eq!(p.values["result_xp_gain_2"], "  1");
             for (i, name) in names.iter().enumerate() {
                 assert_eq!(p.values[&format!("result_xp_name_{i}")], *name);
@@ -695,6 +716,57 @@ mod tests {
             for (i, label) in labels.iter().enumerate() {
                 assert_eq!(p.values[&format!("label_{i}")], *label);
             }
+        }
+    }
+
+    #[test]
+    fn blocked_judgment_and_table_labels_follow_the_active_language() {
+        use crate::campaign::RaidOutcome;
+        use aoi_core::text::Translations;
+        let (mut data, mut st) = fixture();
+        data.tables.rooms[0].name_unknown = "Hall".into();
+        data.tables.rooms[1].name_unknown = "Annex".into();
+        for name in ["ASkill", "", "", "", "", "BSkill"] {
+            data.tables.stats.push(crate::tables::StatDef {
+                name: name.into(),
+                cost: [0; 6],
+                powers: Default::default(),
+            });
+        }
+        let result = RaidOutcome::Blocked {
+            power: 1,
+            target: 3,
+            penalty: Some("Alert".into()),
+        };
+        st.campaign.raid.as_mut().unwrap().last_outcome = result.clone();
+        st.ui.result_last_outcome = result;
+        st.ui.outcome = 1;
+        let zh = Translations::parse("context\tsource\ttarget\nroom.obj\tHall\t大厅\nroom.obj\tAnnex\t附楼\nroomtype.obj\tAlert\t警戒\nstatus.obj\tASkill\t技能\nstatus.obj\tSkill\tWrong").unwrap();
+        for (tr, room, adjacent, detail, stat) in [
+            (
+                Translations::default(),
+                "Hall",
+                "Annex",
+                "突破失敗 (1 < 3)：Alert",
+                "Skill",
+            ),
+            (zh, "大厅", "附楼", "突破失败 (1 < 3)：警戒", "技能"),
+        ] {
+            let mut p = TitleProjection::default();
+            st.screen = Screen::InfiltrationWnd;
+            crate::flow_raid::populate_projection(&data, &st, false, &tr, &mut p);
+            assert_eq!(p.values["room_name"], room);
+            assert_eq!(p.lists["move_42"][0].label, adjacent);
+            assert!(p.values["raid_info"].as_str().unwrap().contains(detail));
+            st.screen = Screen::BuildResult;
+            crate::flow_raid::populate_projection(&data, &st, false, &tr, &mut p);
+            assert!(
+                p.values["result_changes"]
+                    .as_str()
+                    .unwrap()
+                    .contains(detail)
+            );
+            assert_eq!(p.values["result_xp_name_0"], stat);
         }
     }
 
@@ -1091,6 +1163,7 @@ mod tests {
         let (mut data, mut st) = fixture();
         st.ui.cutin = Some("acc_d03".into());
         data.tables.treasures.push(TreasureDef {
+            desc: String::new(),
             growth_points: 1,
             id: 7,
             name: "Token".into(),
@@ -1143,6 +1216,14 @@ mod tests {
                 .unwrap()
                 .contains("撤退")
         );
+        assert_eq!(p.values["treasure_0"], "Token");
+        let tr = aoi_core::text::Translations::parse(
+            "context\tsource\ttarget\ntreasure.obj\tToken\t信物",
+        )
+        .unwrap();
+        let mut translated = TitleProjection::default();
+        crate::flow_raid::populate_projection(&data, &st, false, &tr, &mut translated);
+        assert_eq!(translated.values["treasure_0"], "信物");
         assert_eq!(p.values["result_0"], 45);
         assert_eq!(p.tracks["result_0"].entry, "tre_a007.agf");
         assert!(blueprints::screen(st.screen_id()).unwrap().nodes.iter().any(|n|matches!(n,Node::SpriteButton{action_target,placement:PlacementRule::ExplicitPos{x:1096.,y:630.},..} if action_target=="raid:finish")));

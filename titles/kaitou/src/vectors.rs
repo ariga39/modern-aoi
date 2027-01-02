@@ -121,6 +121,7 @@ fn raid_host_commands_and_count_scopes() {
     use aoi_core::vm::runtime::VmHost;
     let mut data = Data::default();
     data.tables.treasures.push(TreasureDef {
+        desc: String::new(),
         growth_points: 1,
         id: 7,
         name: "Gem".into(),

@@ -221,6 +221,7 @@ pub struct TreasureSite {
 }
 
 pub struct TreasureDef {
+    pub desc: String,
     pub growth_points: i32,
     pub id: i32,
     pub name: String,
@@ -937,6 +938,7 @@ impl Tables {
         let routes = room_routes(&mut rooms, rows, &mut floor_corridors);
         let treasures = parse_table(m, "obj", "treasure.obj", |_, r| {
             Ok(TreasureDef {
+                desc: r.text(20)?,
                 growth_points: r.int(6)?,
                 id: r.int(0)?,
                 name: r.text(1)?,

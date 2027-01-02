@@ -1,5 +1,5 @@
 use super::{
-    campaign::{CampaignState, DeckCard, PlayedTurn, RaidState},
+    campaign::{CampaignState, DeckCard, PlayedTurn, RaidOutcome, RaidState},
     rules::{
         ActPointInput, BuildSlot, CardCond, CardEffectId, ComboCardView, ResComboCond, TargetCard,
         TargetRoom, choice_check, compute_act_point, eval_card_combo_eff, eval_card_combo_type,
@@ -75,7 +75,7 @@ pub fn start_raid(
         visited_rooms: BTreeSet::from([rooms[0].id]),
         deck: shuffled,
         hand,
-        last_outcome: "Raid started".into(),
+        last_outcome: RaidOutcome::Started,
         ..Default::default()
     });
     if let Some(b) = c.buildings.iter_mut().find(|b| b.id == build_id) {
@@ -89,13 +89,13 @@ pub fn current_room<'a>(r: &RaidState, t: &'a Tables) -> Option<&'a RoomDef> {
     rooms.get(r.room_index).copied()
 }
 
-pub fn room_display_name(room: &RoomDef, info_points: i32, info_max: i32) -> String {
+pub fn room_display_name(room: &RoomDef, info_points: i32, info_max: i32) -> &str {
     if room.sprite_id == 507 || (info_max > 0 && info_points >= info_max) {
-        room.name_known.clone()
+        &room.name_known
     } else if info_points > 0 {
-        room.name_mid.clone()
+        &room.name_mid
     } else {
-        room.name_unknown.clone()
+        &room.name_unknown
     }
 }
 
@@ -708,10 +708,16 @@ pub(super) fn resolve_play(
                     .push(available[rng.aoi_random(0, available.len() as u32 - 1) as usize].tid);
             }
         }
-        r.last_outcome = format!("Cleared ({total_power} >= {target})");
+        r.last_outcome = RaidOutcome::Cleared {
+            power: total_power,
+            target,
+        };
     } else {
-        let penalty = rt.map_or("Alarm", |rt| rt.penalty.as_str());
-        r.last_outcome = format!("Blocked ({total_power} < {target}): {penalty}");
+        r.last_outcome = RaidOutcome::Blocked {
+            power: total_power,
+            target,
+            penalty: rt.map(|rt| rt.penalty.clone()),
+        };
         match rt.map_or(1, |rt| rt.category_id) {
             5 => r.arrested = true,
             2 => {
@@ -735,7 +741,7 @@ pub(super) fn resolve_play(
         }
         if !r.finished && r.hand.is_empty() {
             r.arrested = true;
-            r.last_outcome = "Deck exhausted - arrested!".into();
+            r.last_outcome = RaidOutcome::Exhausted;
         }
     }
     if r.arrested {
@@ -750,7 +756,7 @@ pub fn retreat_raid(c: &mut CampaignState) -> Result<(), String> {
         return Err("not in raid".into());
     };
     r.finished = true;
-    r.last_outcome = "Retreated safely".into();
+    r.last_outcome = RaidOutcome::Retreated;
     Ok(())
 }
 
@@ -1108,6 +1114,7 @@ mod tests {
                     }).collect(),
                     treasures: (1..=6)
                         .map(|bid| TreasureDef {
+                            desc: String::new(),
                             growth_points: 1,
                             id: bid,
                             name: format!("T{bid}"),
@@ -1680,6 +1687,7 @@ fn escape_retreat_and_capture_settle_once() {
         };
         let t = Tables {
             treasures: vec![crate::tables::TreasureDef {
+                desc: String::new(),
                 growth_points: 1,
                 id: 7,
                 points: 12,
@@ -1784,6 +1792,7 @@ mod settlement {
             ..Default::default()
         });
         t.treasures.push(TreasureDef {
+            desc: String::new(),
             id: 7,
             name: "Gem".into(),
             category: "Stone".into(),

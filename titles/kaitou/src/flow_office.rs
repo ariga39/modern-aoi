@@ -10,6 +10,7 @@ use aoi_core::{
     blueprint::MediaId,
     profile::{Profile, Progress},
     session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
+    text::Translations,
 };
 
 macro_rules! action_targets {
@@ -179,6 +180,14 @@ pub(super) fn panel_values(
     }
 }
 
+// Table line breaks are presentation controls. Resolve the complete cell first.
+fn description(tr: &Translations, table: &str, source: &str) -> String {
+    aoi_core::text::spans(tr.label(table, source))
+        .into_iter()
+        .map(|s| s.text)
+        .collect()
+}
+
 fn preparation_gain(data: &Data, c: &super::campaign::CampaignState, i: usize) -> i32 {
     let level = c.levels.get(19).copied().unwrap_or_default().min(5);
     let stock = c.prepara_stock.get(i).copied().unwrap_or_default();
@@ -193,9 +202,10 @@ pub fn populate_projection(
     st: &KaitouState,
     vars: &aoi_core::vm::calc::Vars,
     modal_open: bool,
-    translations: &aoi_core::text::Translations,
+    translations: &Translations,
     proj: &mut TitleProjection,
 ) {
+    let zh = !translations.is_empty();
     let avail = &mut proj.available_actions;
     let values = &mut proj.values;
     let lists = &mut proj.lists;
@@ -328,10 +338,15 @@ pub fn populate_projection(
         | Screen::RankingWnd => {
             panel_values(c, values);
             let rank_str = values["rank_str"].as_str().unwrap_or_default();
+            let (season, rank, total, week) = if zh {
+                ("赛季", "排名", "合计", "周")
+            } else {
+                ("シーズン", "順位", "合計", "週")
+            };
             values.insert(
                 "season_summary".into(),
                 format!(
-                    "Season {} | Rank {} | Total {} P",
+                    "{season} {} | {rank} {} | {total} {} P",
                     c.season.max(1),
                     rank_str,
                     c.total_points
@@ -343,7 +358,7 @@ pub fn populate_projection(
                 values.insert(
                     "calendar_date".into(),
                     format!(
-                        "{}年 {}月 {}週",
+                        "{}年 {}月 {}{week}",
                         cur_w.year, cur_w.month, cur_w.week_of_month
                     )
                     .into(),
@@ -357,9 +372,9 @@ pub fn populate_projection(
                 let tag = if w.label.is_empty() {
                     if w.actionable { "" } else { " (休)" }
                 } else {
-                    w.label.as_str()
+                    translations.label("calend.obj", &w.label)
                 };
-                cal_lines.push(format!("{}月{}週 {}", w.month, w.week_of_month, tag));
+                cal_lines.push(format!("{}月{}{week} {}", w.month, w.week_of_month, tag));
             }
             values.insert("calendar_summary".into(), cal_lines.join("\n").into());
 
@@ -373,7 +388,12 @@ pub fn populate_projection(
                         instance_id: format!("bld_{}", d.id),
                         template_id: "building".into(),
                         thumbnail: Some(landmark_media(d.sprite_id)),
-                        label: format!("{} ({}/{})", d.name, s.info, s.info_max),
+                        label: format!(
+                            "{} ({}/{})",
+                            translations.label("build.obj", &d.name),
+                            s.info,
+                            s.info_max
+                        ),
                         enabled: true,
                         selected: false,
                     })
@@ -390,7 +410,12 @@ pub fn populate_projection(
                         instance_id: format!("bld_{}", d.id),
                         template_id: "gather".into(),
                         thumbnail: Some(landmark_media(d.sprite_id)),
-                        label: format!("{} ({}/{})", d.name, s.info, s.info_max),
+                        label: format!(
+                            "{} ({}/{})",
+                            translations.label("build.obj", &d.name),
+                            s.info,
+                            s.info_max
+                        ),
                         enabled: true,
                         selected: false,
                     })
@@ -407,7 +432,12 @@ pub fn populate_projection(
                         instance_id: format!("bld_{}", d.id),
                         template_id: "raid".into(),
                         thumbnail: Some(landmark_media(d.sprite_id)),
-                        label: format!("{} ({}/{})", d.name, s.info, s.info_max),
+                        label: format!(
+                            "{} ({}/{})",
+                            translations.label("build.obj", &d.name),
+                            s.info,
+                            s.info_max
+                        ),
                         enabled: true,
                         selected: false,
                     })
@@ -424,7 +454,7 @@ pub fn populate_projection(
                     .preparations
                     .get(st.prepara_selected)
                     .filter(|_| st.office.preparation_preview)
-                    .map(|p| translations.label("prepara.obj", &p.desc))
+                    .map(|p| description(translations, "prepara.obj", &p.desc))
                     .unwrap_or_default();
                 values.insert("pre_desc".into(), desc.into());
             }
@@ -439,13 +469,13 @@ pub fn populate_projection(
                             last_pts = pts;
                         }
                         let name = if rid == -1 {
-                            "Player".to_string()
+                            if zh { "玩家" } else { "プレイヤー" }.to_owned()
                         } else {
                             t.rivals
                                 .iter()
                                 .find(|r| i32::from(r.id) == rid)
-                                .map(|r| r.name.clone())
-                                .unwrap_or_else(|| format!("Rival #{rid}"))
+                                .map(|r| translations.label("ranking.obj", &r.name).to_owned())
+                                .unwrap_or_else(|| format!("#{rid}"))
                         };
                         rows.push(ListItem::new(
                             format!("rnk_{idx}"),
@@ -504,15 +534,21 @@ pub fn populate_projection(
             lists.insert("deck_cards".into(), rows);
         }
         Screen::StatusGrowth => {
-            let mut summary = vec![format!("持ち越しP: {} P", c.carryover_points)];
+            let carry = if zh { "继承点数" } else { "持ち越しP" };
+            let mut summary = vec![format!("{carry}: {} P", c.carryover_points)];
             for (i, s) in t.stats.iter().take(10).enumerate() {
                 let lv = c.levels.get(i).copied().unwrap_or(0);
                 let next_cost = if lv < 5 {
-                    format!("次 {}P", s.cost[lv + 1])
+                    format!("{} {}P", if zh { "下一级" } else { "次" }, s.cost[lv + 1])
                 } else {
-                    "MAX".into()
+                    if zh { "已满" } else { "最大" }.into()
                 };
-                summary.push(format!("{} Lv.{} ({})", s.name, lv, next_cost));
+                summary.push(format!(
+                    "{} Lv.{} ({})",
+                    translations.label("status.obj", &s.name),
+                    lv,
+                    next_cost
+                ));
             }
             values.insert("growth_points".into(), summary.join("\n").into());
         }
@@ -529,7 +565,11 @@ pub fn populate_projection(
                     ListItem::new(
                         format!("tr_{}", tr.id),
                         "treasure",
-                        format!("{got} {} ({} P)", tr.name, tr.points),
+                        format!(
+                            "{got} {} ({} P)",
+                            translations.label("treasure.obj", &tr.name),
+                            tr.points
+                        ),
                     )
                 })
                 .collect();
@@ -537,7 +577,7 @@ pub fn populate_projection(
         }
         _ => {}
     }
-    populate_widgets(data, st, !translations.is_empty(), proj);
+    populate_widgets(data, st, translations, proj);
     if modal_open {
         proj.available_actions.retain(|a| a.starts_with("modal:"));
     }
@@ -858,7 +898,7 @@ pub(super) fn apply_action(
                     .preparations
                     .get(idx)
                     .map(|pr| pr.name.clone())
-                    .unwrap_or_else(|| format!("Prep #{idx}"));
+                    .ok_or("unknown preparation")?;
                 st.modal = ModalState::Confirm {
                     message: pname,
                     action: format!("confirm:prepara:{idx}"),
@@ -1147,7 +1187,13 @@ fn schedule(data: &Data, st: &KaitouState) -> Vec<(usize, i32, i32)> {
     side
 }
 
-fn office_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjection) {
+fn office_widgets(
+    data: &Data,
+    st: &KaitouState,
+    translations: &Translations,
+    p: &mut TitleProjection,
+) {
+    let zh = !translations.is_empty();
     let (t, c, o) = (&data.tables, &st.campaign, &st.office);
     let (v, k, a) = (&mut p.values, &mut p.variants, &mut p.available_actions);
     let gather = st.screen == Screen::OfficeGatherMap && !o.raid;
@@ -1214,7 +1260,7 @@ fn office_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjecti
             continue;
         }
 
-        let mut item = ListItem::new(pin, "landmark", &d.name);
+        let mut item = ListItem::new(pin, "landmark", translations.label("build.obj", &d.name));
         item.thumbnail = Some(landmark_media(d.sprite_id));
         item.selected = selected;
         items.push(item);
@@ -1250,7 +1296,8 @@ fn office_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjecti
                 "preview_text".into(),
                 format!(
                     "{}\n警戒 {}\n{treasure} {count}\n{intel}",
-                    d.name, s.vigilance
+                    translations.label("build.obj", &d.name),
+                    s.vigilance
                 )
                 .into(),
             );
@@ -1327,7 +1374,13 @@ fn office_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjecti
     }
 }
 
-fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjection) {
+fn populate_widgets(
+    data: &Data,
+    st: &KaitouState,
+    translations: &Translations,
+    p: &mut TitleProjection,
+) {
+    let zh = !translations.is_empty();
     let t = &data.tables;
     let c = &st.campaign;
     let o = &st.office;
@@ -1338,18 +1391,18 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
         date(data, st, p);
     }
     if matches!(st.screen, Screen::OfficeWnd | Screen::OfficeGatherMap) {
-        office_widgets(data, st, zh, p);
+        office_widgets(data, st, translations, p);
     }
     if super::bp_office::has_backdrop(st.screen_id()) {
         let actions = std::mem::take(&mut p.available_actions);
         panel_values(c, &mut p.values);
         date(data, st, p);
-        office_widgets(data, st, zh, p);
+        office_widgets(data, st, translations, p);
         p.available_actions = actions;
     }
     if st.screen == Screen::OfficeMapView {
         let id = current_target(st, &targets(st)).unwrap_or_default();
-        super::flow_raid::building_hud(data, c, id, zh, p);
+        super::flow_raid::building_hud(data, c, id, translations, p);
     }
     let v = &mut p.values;
     let k = &mut p.variants;
@@ -1376,7 +1429,7 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
                 .into(),
             );
             if let Some(d) = t.buildings.iter().find(|d| d.id == id) {
-                let mut name = format!("{}  {floor}F", d.name);
+                let mut name = format!("{}  {floor}F", translations.label("build.obj", &d.name));
                 if levels.len() > 1 {
                     a.extend(["nav:l", "nav:r"].map(String::from));
                 }
@@ -1622,8 +1675,11 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
                     .skip(o.page * TREASURES)
                     .take(TREASURES)
                     .map(|tr| {
-                        let mut item =
-                            ListItem::new(format!("icon_{}", tr.id), "treasure", &tr.name);
+                        let mut item = ListItem::new(
+                            format!("icon_{}", tr.id),
+                            "treasure",
+                            translations.label("treasure.obj", &tr.name),
+                        );
                         item.enabled = c.loot_ever.contains(&tr.id);
                         if item.enabled {
                             item.thumbnail = Some(MediaId {
@@ -1643,7 +1699,15 @@ fn populate_widgets(data: &Data, st: &KaitouState, zh: bool, p: &mut TitleProjec
                 k.insert("category".into(), tr.rank.clamp(0, 3).to_string());
                 v.insert(
                     "treasure_text".into(),
-                    format!("{}\n{}\nRank {}", tr.name, tr.category, tr.rank).into(),
+                    format!(
+                        "{}\n{}　{} {}\n{}",
+                        translations.label("treasure.obj", &tr.name),
+                        translations.label("treasure.obj", &tr.category),
+                        if zh { "等级" } else { "ランク" },
+                        tr.rank,
+                        description(translations, "treasure.obj", &tr.desc)
+                    )
+                    .into(),
                 );
                 v.insert("treasure_points".into(), tr.points.into());
             }

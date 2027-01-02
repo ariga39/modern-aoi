@@ -1023,6 +1023,7 @@ mod tests {
         });
         for id in 1..=101 {
             t.treasures.push(TreasureDef {
+                desc: String::new(),
                 growth_points: 1,
                 id,
                 name: format!("Item {id}"),
@@ -2050,6 +2051,44 @@ mod tests {
                 .detail,
             Some(super::super::state::Detail::Card(2))
         ));
+    }
+
+    #[test]
+    fn preparation_and_treasure_details_use_complete_table_cells() {
+        let mut r = Run::new();
+        r.data.tables.preparations[1].desc = "One|Two".into();
+        r.data.tables.treasures[0].desc = "One|Two".into();
+        let zh = aoi_core::text::Translations::parse(concat!(
+            "context\tsource\ttarget\n",
+            "prepara.obj\tPrep 1\t准备甲\nprepara.obj\tOne|Two\t增加|卡片\n",
+            "treasure.obj\tItem 1\t物品甲\ntreasure.obj\tTest\t类别\n",
+            "treasure.obj\tOne|Two\t物品说明\nui\tPrep 1\tWrong"
+        ))
+        .unwrap();
+        let translated =
+            |r: &Run| flow::project_session(&r.data, &r.p, &r.profile, &Default::default(), &zh);
+        r.actions(&["office:prepara", "prepara:select:1"]);
+        assert_eq!(r.view().values["pre_desc"], "One\nTwo");
+        assert_eq!(translated(&r).values["pre_desc"], "增加\n卡片");
+        r.actions(&["prepara:exec"]);
+        assert_eq!(
+            r.view().values["popup_message"],
+            "「Prep 1」でよろしいですか？"
+        );
+        assert_eq!(
+            translated(&r).values["popup_message"],
+            "确定执行「准备甲」吗？"
+        );
+        r.actions(&["modal:cancel", "prepara:close", "office:treasures"]);
+        r.send("treasures:inspect", Some("icon_1"));
+        assert_eq!(
+            r.view().values["treasure_text"],
+            "Item 1\nTest　ランク 2\nOne\nTwo"
+        );
+        let v = translated(&r);
+        assert_eq!(v.values["treasure_text"], "物品甲\n类别　等级 2\n物品说明");
+        assert_eq!(v.lists["treasure_page"][0].label, "物品甲");
+        assert!(v.lists["treasure_rows"][0].label.contains("物品甲"));
     }
 
     #[test]
