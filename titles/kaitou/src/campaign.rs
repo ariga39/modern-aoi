@@ -312,8 +312,10 @@ impl CampaignState {
                 .and_then(|s| s.powers.get(*level))
                 .and_then(|p| p.get(j))
                 .ok_or("invalid saved skill copy")?;
+            let old_base = t.fixed_power(card.card_id).unwrap_or(*power);
+            let new_base = t.fixed_power(id).unwrap_or(*power);
+            card.power = new_base.saturating_add(card.power.saturating_sub(old_base));
             card.card_id = id;
-            card.power = t.fixed_power(id).unwrap_or(*power);
             changed = true;
         }
         Ok(changed)

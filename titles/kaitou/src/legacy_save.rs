@@ -564,7 +564,7 @@ mod tests {
         let stale = DeckCard {
             instance_id: "c_13_0".into(),
             card_id: 24,
-            power: 4,
+            power: 24,
             enabled: false,
         };
         let active = DeckCard {
@@ -573,12 +573,15 @@ mod tests {
         };
         let injected = DeckCard {
             instance_id: "injected_1".into(),
+            power: 4,
             ..active.clone()
         };
+        let mut buffed = active.clone();
+        buffed.power += 2;
         st.campaign.deck = vec![stale];
         st.campaign.raid = Some(RaidState {
             deck: vec![active.clone()],
-            hand: vec![active.clone(), injected],
+            hand: vec![buffed, injected],
             discard: vec![active.clone()],
             played_history: vec![PlayedTurn {
                 cards: vec![active],
@@ -593,15 +596,18 @@ mod tests {
         let saved = data.load_slot(&profile, 1)?.unwrap();
         let c = KaitouState::from_progress(&saved.progress)?.campaign;
         let raid = c.raid.unwrap();
-        for (card, enabled) in [
-            (&c.deck[0], false),
-            (&raid.deck[0], true),
-            (&raid.hand[0], true),
-            (&raid.discard[0], true),
-            (&raid.played_history[0].cards[0], true),
+        for (card, power, enabled) in [
+            (&c.deck[0], 26, false),
+            (&raid.deck[0], 26, true),
+            (&raid.hand[0], 28, true),
+            (&raid.discard[0], 26, true),
+            (&raid.played_history[0].cards[0], 26, true),
         ] {
             assert_eq!(card.instance_id, "c_13_0");
-            assert_eq!((card.card_id, card.power, card.enabled), (26, 26, enabled));
+            assert_eq!(
+                (card.card_id, card.power, card.enabled),
+                (26, power, enabled)
+            );
         }
         assert_eq!((raid.hand[1].card_id, raid.hand[1].power), (24, 4));
         Ok(())
@@ -643,7 +649,8 @@ mod tests {
         {
             for card in pair {
                 card.card_id = id;
-                card.power = id;
+                // Undefined legacy IDs used the stat copy's power.
+                card.power = if matches!(id, 22 | 23) { 0 } else { id };
             }
         }
         progress.title_state = st.to_value()?;
