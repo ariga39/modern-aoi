@@ -46,7 +46,7 @@ impl ListItem {
         }
     }
 }
-#[derive(Serialize, Default)]
+#[derive(Clone, Serialize, Default)]
 pub struct TitleProjection {
     pub screen_id: String,
     pub modal: Option<String>,
@@ -113,6 +113,7 @@ pub fn preview(adapter: Box<dyn TitleAdapter>) -> Result<(ScreenBlueprint, Title
 }
 
 pub struct GameSession {
+    projection: TitleProjection,
     initial_audio: Vec<AudioCmd>,
     adapter: Box<dyn TitleAdapter>,
     progress: Progress,
@@ -131,6 +132,7 @@ impl GameSession {
         adapter.classify(&mut policy);
         profile.settings.streamer = policy.active;
         let mut s = Self {
+            projection: TitleProjection::default(),
             initial_audio: Vec::new(),
             adapter,
             profile,
@@ -145,7 +147,7 @@ impl GameSession {
             s.progress = save.progress;
             script_rt::preserve_media_watermark(&mut s.progress, 0)?;
         }
-        s.validate_with(&s.progress, &s.profile)?;
+        s.projection = s.validated_projection(&s.progress, &s.profile)?;
         s.initial_audio = s.adapter.initial_audio(&s.progress, &s.profile, &s.policy);
         s.initial_audio.retain(|cmd| cmd.allowed(&s.policy));
         Ok(s)
@@ -193,13 +195,10 @@ impl GameSession {
             if !save.progress.vm.valid_for(self.adapter.program()) {
                 return Err("invalid imported script position".into());
             }
-            self.validate_with(&save.progress, &staged)?;
+            self.validated_projection(&save.progress, &staged)?;
         }
         progress.was_read |= current_read;
-        self.validate_with(&progress, &staged)?;
-        self.profile.commit(staged)?;
-        self.progress = progress;
-        self.screen_rev += 1;
+        self.commit(progress, staged)?;
         Ok((report, self.bump_visual_gen()))
     }
 
@@ -221,7 +220,7 @@ impl GameSession {
     pub fn bgm(&self, cue: &str) -> Option<String> {
         self.adapter.bgm(cue)
     }
-    fn validate_with(&self, p: &Progress, profile: &Profile) -> Result<()> {
+    fn validated_projection(&self, p: &Progress, profile: &Profile) -> Result<TitleProjection> {
         self.adapter.validate_state(&p.title_state)?;
         let proj = self
             .adapter
@@ -232,15 +231,36 @@ impl GameSession {
                 return Err("invalid instance id".into());
             }
         }
+        Ok(proj)
+    }
+
+    fn commit(&mut self, progress: Progress, staged: Profile) -> Result<()> {
+        let candidate = self.validated_projection(&progress, &staged)?;
+        let counts = |profile: &Profile| (profile.global.read.len(), profile.global.unlocked.len());
+        let before = counts(&staged);
+        self.profile.commit(staged)?;
+        self.progress = progress;
+        self.screen_rev += 1;
+        // A global flush can union additional reads or unlocks from another writer.
+        if counts(&self.profile) == before {
+            self.projection = candidate;
+        } else {
+            self.refresh_projection();
+        }
         Ok(())
     }
-    pub fn observe(&self) -> SemanticSnapshot {
-        let mut projection = self.adapter.project(
+
+    fn refresh_projection(&mut self) {
+        self.projection = self.adapter.project(
             &self.progress,
             &self.profile,
             &self.policy,
             &self.translations,
         );
+    }
+
+    pub fn observe(&self) -> SemanticSnapshot {
+        let mut projection = self.projection.clone();
         if self.policy.active || matches!(self.progress.boundary, Boundary::Line(_)) {
             match self.adapter.blueprint(&projection.screen_id) {
                 Ok(bp) => {
@@ -291,6 +311,7 @@ impl GameSession {
 
     pub fn bump_visual_gen(&mut self) -> SemanticSnapshot {
         self.policy.policy_gen += 1;
+        self.refresh_projection();
         self.observe()
     }
 
@@ -299,6 +320,7 @@ impl GameSession {
             self.profile.settings.streamer = on;
             self.initial_audio.retain(|cmd| cmd.allowed(&self.policy));
             self.screen_rev += 1;
+            self.refresh_projection();
         }
         self.observe()
     }
@@ -321,7 +343,7 @@ impl GameSession {
         {
             return Err("stale event".into());
         }
-        let v = self.observe().projection;
+        let v = &self.projection;
         if a.target == "advance" {
             script_rt::require_no_choice(&self.progress)?;
         }
@@ -343,7 +365,7 @@ impl GameSession {
                 return Err("item disabled".into());
             }
             if let Ok(bp) = self.adapter.blueprint(&v.screen_id)
-                && !crate::ui::contract::permits_item(&bp, &v, &a.target, list)
+                && !crate::ui::contract::permits_item(&bp, v, &a.target, list)
             {
                 return Err("item outside action list".into());
             }
@@ -401,10 +423,7 @@ impl GameSession {
         if p.media_request_id < self.progress.media_request_id {
             script_rt::preserve_media_watermark(&mut p, self.progress.media_request_id)?;
         }
-        self.validate_with(&p, &staged)?;
-        self.profile.commit(staged)?;
-        self.progress = p;
-        self.screen_rev += 1;
+        self.commit(p, staged)?;
         audio.retain(|cmd| cmd.allowed(&self.policy));
         Ok(audio)
     }
@@ -414,6 +433,8 @@ impl GameSession {
 mod tests {
     use super::*;
     use crate::vm::runtime::{Message, Program, Vm, VmHost};
+    use serde_json::json;
+    use std::{cell::Cell, rc::Rc};
 
     #[test]
     fn audio_regression_streamer_policy_uses_base_channel() {
@@ -440,7 +461,8 @@ mod tests {
         assert!(effect.allowed(&policy));
     }
 
-    struct TestAdapter(Program);
+    #[derive(Default)]
+    struct TestAdapter(Program, Rc<Cell<usize>>);
     impl VmHost for TestAdapter {}
     impl TitleAdapter for TestAdapter {
         fn program(&self) -> &Program {
@@ -487,9 +509,10 @@ mod tests {
             &self,
             p: &Progress,
             profile: &Profile,
-            _: &StreamerPolicy,
+            policy: &StreamerPolicy,
             _: &Translations,
         ) -> TitleProjection {
+            self.1.set(self.1.get() + 1);
             let mut v = TitleProjection {
                 screen_id: p.route.clone(),
                 available_actions: ["save", "fail", "invalid", "commit"]
@@ -499,6 +522,28 @@ mod tests {
             };
             v.available_actions
                 .extend(["select", "hover", "direct"].map(String::from));
+            v.available_actions
+                .extend(["tick", "advance", "page", "speed", "restore"].map(String::from));
+            v.values.insert("frame".into(), json!(p.elapsed));
+            v.values
+                .insert("speed".into(), json!(profile.settings.text_speed));
+            v.values
+                .insert("unlocked".into(), json!(profile.global.unlocked));
+            if p.route == "slots" {
+                let start = p.elapsed as u8 * 10;
+                for n in start..start + 10 {
+                    let label = match profile.load(n) {
+                        Ok(Some(save)) if !policy.notes_hidden() => save.note,
+                        Ok(Some(_)) => "Hidden".into(),
+                        Ok(None) => "Empty".into(),
+                        Err(_) => "Corrupt".into(),
+                    };
+                    v.lists
+                        .entry("slots".into())
+                        .or_default()
+                        .push(ListItem::new(n.to_string(), "slot", label));
+                }
+            }
             let mut disabled = ListItem::new("locked", "test", "");
             disabled.enabled = false;
             v.lists.insert(
@@ -526,8 +571,37 @@ mod tests {
             if matches!(a.target.as_str(), "direct" | "select" | "hover") {
                 return Ok(Some(vec![]));
             }
-            if a.target == "save" {
-                return Ok(None);
+            match a.target.as_str() {
+                "save" | "restore" => return Ok(None),
+                "speed" => {
+                    profile.settings.text_speed = 8;
+                    profile.settings_changed()?;
+                    return Ok(Some(vec![]));
+                }
+                "page" => {
+                    p.route = "slots".into();
+                    p.elapsed ^= 1;
+                    return Ok(Some(vec![]));
+                }
+                "tick" => {
+                    p.elapsed = (p.elapsed + 1) % 8;
+                    return Ok(Some(vec![]));
+                }
+                "advance" => {
+                    p.elapsed ^= 1;
+                    p.boundary = Boundary::Line(Message {
+                        path: "story".into(),
+                        end: 7,
+                        text: format!("Line {}", p.elapsed),
+                        ..Default::default()
+                    });
+                    return Ok(Some(vec![AudioCmd {
+                        source: None,
+                        channel: "voice".into(),
+                        cue: "sample".into(),
+                    }]));
+                }
+                _ => {}
             }
             p.route = a.target.clone();
             profile.global.unlocked.insert("item".into());
@@ -545,11 +619,195 @@ mod tests {
             Ok(Some(vec![]))
         }
     }
+    fn action(target: &str) -> SemanticAction {
+        SemanticAction {
+            target: target.into(),
+            value: json!(1),
+            ..Default::default()
+        }
+    }
+
+    fn counted(dir: &std::path::Path) -> Result<(GameSession, Rc<Cell<usize>>)> {
+        let adapter = TestAdapter::default();
+        let calls = adapter.1.clone();
+        let game = GameSession::new(
+            Box::new(adapter),
+            Profile::open(dir)?,
+            StreamerPolicy {
+                hide_notes: true,
+                ..Default::default()
+            },
+            Default::default(),
+        )?;
+        Ok((game, calls))
+    }
+
+    #[test]
+    #[ignore = "manual synthetic dispatch measurements"]
+    fn measure_projection() -> Result<()> {
+        for target in ["tick", "advance", "page"] {
+            let dir = tempfile::tempdir()?;
+            let (mut game, calls) = counted(dir.path())?;
+            for _ in 0..20 {
+                assert!(game.dispatch(action(target)).diag.accepted);
+            }
+            calls.set(0);
+            let mut times = Vec::new();
+            let mut bytes = 0;
+            for _ in 0..500 {
+                let input = action(target);
+                let start = std::time::Instant::now();
+                let step = game.dispatch(input);
+                times.push(start.elapsed());
+                assert!(step.diag.accepted);
+                bytes += json!({"view":step.view,"diag":step.diag}).to_string().len();
+            }
+            times.sort();
+            println!(
+                "{target} calls={} mean_bytes={} median={:?} p95={:?}",
+                calls.get() / 500,
+                bytes as f64 / 500.,
+                times[249],
+                times[474]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn committed_views_match_fresh_projections() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut game, calls) = counted(dir.path())?;
+        for target in ["tick", "advance", "page", "save", "speed", "restore"] {
+            calls.set(0);
+            let step = game.dispatch(action(target));
+            assert!(step.diag.accepted, "{target}: {}", step.diag.reason);
+            assert_eq!(calls.get(), 1, "{target}");
+            assert_eq!(json!(step.view), json!(game.observe()));
+            game.refresh_projection();
+            assert_eq!(json!(step.view), json!(game.observe()), "{target}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn projection_reuse() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut game, calls) = counted(dir.path())?;
+        calls.set(0);
+        let tick = game.dispatch(action("tick"));
+        assert_eq!(tick.view.projection.values["frame"], 1);
+        assert!(tick.diag.accepted && tick.audio.is_empty());
+        assert_eq!(calls.replace(0), 1);
+        for input in [
+            action("unknown"),
+            SemanticAction {
+                expected_rev: Some(1),
+                ..action("tick")
+            },
+            SemanticAction {
+                policy_gen: Some(99),
+                ..action("tick")
+            },
+            SemanticAction {
+                value: json!(0),
+                ..action("tick")
+            },
+        ] {
+            let zero = input.value == 0;
+            let step = game.dispatch(input);
+            assert_eq!(step.diag.accepted, zero);
+            assert!(step.audio.is_empty());
+            assert_eq!(json!(step.view), json!(tick.view));
+            assert_eq!(calls.get(), 0);
+        }
+        let line = game.dispatch(action("advance"));
+        assert_eq!(line.view.projection.values["body"], "Line 0");
+        assert_eq!(
+            json!(line.audio),
+            json!([{"channel":"voice","cue":"sample"}])
+        );
+        assert_eq!(calls.replace(0), 1);
+        let translated = game.set_translations(Translations::parse(
+            "context\tsource\ttarget\nstory#7\tLine 0\tTranslated",
+        )?);
+        assert_eq!(translated.projection.values["body"], "Translated");
+        assert_eq!(json!(game.observe()), json!(translated));
+        assert_eq!(calls.replace(0), 1);
+        let speed = game.dispatch(action("speed"));
+        assert_eq!(speed.view.projection.values["speed"], 8);
+        assert_eq!(json!(game.observe()), json!(speed.view));
+        assert_eq!(calls.get(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn slot_projection_tracks_saves_policy_and_external_refresh() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut game, calls) = counted(dir.path())?;
+        assert!(game.dispatch(action("advance")).diag.accepted);
+        assert!(game.dispatch(action("page")).diag.accepted);
+        let progress = json!(game.progress);
+        let saved = game.dispatch(SemanticAction {
+            value: json!("Note"),
+            ..action("save")
+        });
+        assert!(saved.diag.accepted && saved.audio.is_empty());
+        assert_eq!(saved.view.projection.lists["slots"][0].label, "Note");
+        let disk = Profile::open(dir.path())?;
+        assert_eq!(json!(disk.load(0)?.unwrap().progress), progress);
+        calls.set(0);
+        let hidden = game.set_streamer(true);
+        assert_eq!(hidden.projection.lists["slots"][0].label, "Hidden");
+        assert_eq!(json!(game.observe()), json!(hidden));
+        assert_eq!(calls.replace(0), 1);
+        let stale = game.dispatch(SemanticAction {
+            policy_gen: Some(saved.view.policy_gen),
+            ..action("restore")
+        });
+        assert!(!stale.diag.accepted && stale.audio.is_empty());
+        assert_eq!(json!(stale.view), json!(hidden));
+        assert_eq!(calls.get(), 0);
+        assert_eq!(
+            game.set_streamer(false).projection.lists["slots"][0].label,
+            "Note"
+        );
+        assert_eq!(json!(disk.load(0)?.unwrap().progress), progress);
+        std::fs::write(dir.path().join("slot_00.json"), b"{")?;
+        let corrupt = game.bump_visual_gen();
+        let slots = &corrupt.projection.lists["slots"];
+        assert_eq!(slots[0].label, "Corrupt");
+        assert_eq!(slots[1].label, "Empty");
+        let rejected = game.dispatch(action("restore"));
+        assert!(!rejected.diag.accepted && rejected.audio.is_empty());
+        assert_eq!(json!(rejected.view), json!(corrupt));
+        assert_eq!(json!(game.progress), progress);
+        Ok(())
+    }
+
+    #[test]
+    fn commit_includes_unlocks_merged_from_disk() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut game, _) = counted(dir.path())?;
+        game.progress.checkpoint = Some("hub".into());
+        let mut other = Profile::open(dir.path())?;
+        other.global.unlocked.insert("external".into());
+        other.flush()?;
+        let step = game.dispatch(action("commit"));
+        assert!(step.diag.accepted, "{}", step.diag.reason);
+        assert_eq!(
+            step.view.projection.values["unlocked"],
+            json!(["external", "item"])
+        );
+        assert_eq!(json!(game.observe()), json!(step.view));
+        Ok(())
+    }
+
     #[test]
     fn item_scope_and_availability() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut session = GameSession::new(
-            Box::new(TestAdapter(Default::default())),
+            Box::new(TestAdapter::default()),
             Profile::open(dir.path())?,
             Default::default(),
             Default::default(),
@@ -579,18 +837,10 @@ mod tests {
         let mut profile = Profile::open(dir.path())?;
         profile.flush()?;
         profile.settings_changed()?;
-        let mut session = GameSession::new(
-            Box::new(TestAdapter(Default::default())),
-            profile,
-            Default::default(),
-            Default::default(),
-        )?;
+        let (mut session, calls) = counted(dir.path())?;
         session.progress.checkpoint = Some("hub".into());
-        let action = |target: &str| SemanticAction {
-            target: target.into(),
-            ..Default::default()
-        };
         session.apply(action("save"))?;
+        let view = json!(session.observe());
         let contents = || {
             std::fs::read_dir(dir.path())
                 .unwrap()
@@ -605,7 +855,12 @@ mod tests {
             if target == "commit" {
                 std::fs::create_dir(dir.path().join("slot_03.json"))?;
             }
-            assert!(session.apply(action(target)).is_err());
+            calls.set(0);
+            let step = session.dispatch(action(target));
+            assert!(!step.diag.accepted && step.audio.is_empty());
+            assert_eq!(json!(step.view), view);
+            assert_eq!(json!(session.observe()), view);
+            assert_eq!(calls.get(), usize::from(target != "fail"));
             assert_eq!(session.screen_rev, 2);
             assert_eq!(session.progress.route, "");
             assert_eq!(
@@ -622,7 +877,7 @@ mod tests {
     fn dialogue_uses_only_captured_values_after_translation() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut session = GameSession::new(
-            Box::new(TestAdapter(Default::default())),
+            Box::new(TestAdapter::default()),
             Profile::open(dir.path())?,
             Default::default(),
             Translations::parse(
@@ -656,7 +911,7 @@ mod tests {
     fn refresh_preserves_progress() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut session = GameSession::new(
-            Box::new(TestAdapter(Default::default())),
+            Box::new(TestAdapter::default()),
             Profile::open(dir.path())?,
             Default::default(),
             Default::default(),
@@ -691,7 +946,7 @@ mod tests {
     fn snapshot_filters_adapter_text_and_skips_other_screens() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut session = GameSession::new(
-            Box::new(TestAdapter(Default::default())),
+            Box::new(TestAdapter::default()),
             Profile::open(dir.path())?,
             Default::default(),
             Default::default(),
@@ -707,10 +962,13 @@ mod tests {
             "[Hidden]"
         );
         session.progress.route = "Reader".into();
+        session.refresh_projection();
         assert_eq!(session.observe().projection.values["body"], "[Hidden]");
         session.progress.route = "NoBlueprint".into();
+        session.refresh_projection();
         assert_eq!(session.observe().projection.values["body"], "[Hidden]");
         session.progress.route = "Options".into();
+        session.refresh_projection();
         assert!(!session.observe().projection.values.contains_key("body"));
         session.progress.boundary = Boundary::Choices(vec![]);
         assert_eq!(
