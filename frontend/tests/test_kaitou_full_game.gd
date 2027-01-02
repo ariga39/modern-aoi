@@ -164,7 +164,18 @@ func _exercise() -> void:
 	if not failed:
 		print("FULL_GAME_1X_PASS" if scale_factor == 1 else "FULL_GAME_2X_PASS")
 
+func _advance_raid_dialogue() -> bool:
+	for line: int in 600:
+		if failed or _screen() != "MessageWnd":
+			return not failed
+		if not _check(_rows("choices").is_empty(), "Unexpected raid choice"):
+			return false
+		_send("advance")
+	return _check(_screen() != "MessageWnd", "Raid dialogue exceeded 600 lines")
+
 func _raid() -> void:
+	if not _advance_raid_dialogue() or not _check(_screen() == "InfiltrationWnd", "Raid launch reached " + _screen()):
+		return
 	_expect(BlueprintData.dict(loader.view["variants"])["raid_view"] == "map", "Missing route map")
 	_expect(_gate().is_empty(), "Route map geometry")
 	await _capture("raid_map", "InfiltrationWnd")
@@ -176,10 +187,11 @@ func _raid() -> void:
 	_expect(BlueprintData.dict(loader.view["variants"])["raid_view"] == "map", "Route map not restored")
 	_send("raid:prep:1")
 	_send("raid:prep:0")
+	var route: Array[String] = ["move_103", "move_108"]
 	var moved: bool = false
 	var combo: bool = false
 	for turn: int in 30:
-		if failed or _screen() != "InfiltrationWnd":
+		if not _advance_raid_dialogue() or _screen() != "InfiltrationWnd":
 			break
 		print("TURN ", turn, " room ", _values()["room"], " moves ", _actions().has("raid:move"), " hand ", _rows("raid_hand").size(), " loot ", _values()["treasures"])
 		if moved and combo and BlueprintData.integer(_values()["treasures"]) > 0:
@@ -188,14 +200,13 @@ func _raid() -> void:
 		if _actions().has("raid:move"):
 			_expect(BlueprintData.dict(loader.view["variants"])["raid_view"] == "map", "Missing move map")
 			var room: Variant = _values()["room"]
-			if moved:
-				_send("raid:execute")
-			else:
-				for key: String in BlueprintData.dict(loader.view["lists"]):
-					if key.begins_with("move_") and not _rows(key).is_empty():
-						_send("raid:move", _first(key))
-						moved = true
-						break
+			# Take the short route to the storage room, independent of dictionary order.
+			if not _check(not route.is_empty(), "No treasure on the raid route"):
+				return
+			_send("raid:move", _first(str(route.pop_front())))
+			moved = true
+			if not _advance_raid_dialogue():
+				return
 			_expect(_values()["room"] != room, "No adjacent room movement")
 			continue
 		var hand: Array = _rows("raid_hand")
@@ -227,11 +238,22 @@ func _raid() -> void:
 			if combo and BlueprintData.number(_values()["power"]) >= BlueprintData.number(_values()["difficulty"]):
 				break
 		_send("raid:execute")
+	if not _advance_raid_dialogue():
+		return
 	_expect(moved and combo, "Missing raid move or combo cut-in: %s %s" % [moved, combo])
 	await _capture("buildresult", "BuildResult")
 	if not failed:
 		_expect(not BlueprintData.dict(loader.view["tracks"]).has("cutin"), "Result cut-in leaked")
 		_expect(not _values().has("raid_result_summary"), "Debug summary leaked")
+		var score: int = 0
+		var bonus: int = 0
+		for i: int in 3:
+			if not _check(_values().has("result_score_%d" % i) and _values().has("result_combo_%d" % i), "Missing turn result"):
+				return
+			score += str(_values()["result_score_%d" % i]).to_int()
+			bonus += str(_values()["result_combo_%d" % i]).to_int()
+		_expect(score == BlueprintData.integer(_values()["points_0"]), "Turn scores disagree with subtotal")
+		_expect(bonus == BlueprintData.integer(_values()["points_1"]), "Turn bonuses disagree with subtotal")
 		var subtotal: int = 0
 		for i: int in 6:
 			if not _check(_values().has("points_%d" % i), "Missing result points"):

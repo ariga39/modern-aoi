@@ -171,13 +171,12 @@ pub struct ScreenState {
     pub bindings: [[Option<String>; 10]; 3],
     pub draft: [[Option<String>; 10]; 3],
     #[serde(default)]
-    pub result_xp_gains: [i32; 5],
+    pub result_turns: Vec<super::campaign::TurnResult>,
     pub result_room_clears: i32,
     #[serde(deserialize_with = "super::campaign::RaidOutcome::load")]
     pub result_last_outcome: super::campaign::RaidOutcome,
     pub vigilance_raised: bool,
     pub result_points: [i32; 6],
-    pub action_points: i32,
     pub result_items: Vec<i32>,
     pub result_page: usize,
     pub outcome: u8,
@@ -221,6 +220,26 @@ fn cutin_waits_for_tlplay_with_or_without_a_mode() {
         player.advance_selected(Some(&script), target, 1).unwrap();
         assert_eq!(player.frame.as_deref(), Some("spark"), "{mode}TLPLAY");
     }
+}
+
+#[test]
+fn audio_regression_flags_do_not_interrupt_the_track() {
+    let script = aoi_assets::spact::script(
+        b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 1\nTL 0 1 1\n\
+          FREE VOICE 9 3 0\nFREE WAVE bad.wav invalid\nFREE VOICE 8 99\n\
+          FREE WAVE tone.wav 2 extra\nSP 0 LOAD final.agf 0",
+    )
+    .unwrap();
+    let mut player = SpActPlayer::default();
+    let audio = player.advance_selected(Some(&script), None, 0).unwrap();
+    assert_eq!(
+        audio
+            .iter()
+            .map(|cmd| (cmd.channel.as_str(), cmd.cue.as_str()))
+            .collect::<Vec<_>>(),
+        [("voice:5", "9"), ("se:13", "tone.wav")]
+    );
+    assert_eq!(player.frame.as_deref(), Some("final"));
 }
 
 impl SpActPlayer {
@@ -269,17 +288,29 @@ impl SpActPlayer {
             }
         }
         for event in step_multi(script, &mut self.player, Tick(ticks))? {
+            let voice = matches!(event, SpActEvent::Voice { .. });
             match event {
-                SpActEvent::Voice { cue, .. } => audio.push(AudioCmd {
-                    channel: "voice".into(),
-                    source: None,
-                    cue,
-                }),
-                SpActEvent::Wave { file, .. } => audio.push(AudioCmd {
-                    channel: "se".into(),
-                    source: Some("unit".into()),
-                    cue: file,
-                }),
+                SpActEvent::Voice { cue, flags, .. }
+                | SpActEvent::Wave {
+                    file: cue, flags, ..
+                } => {
+                    let default_group = if voice { "3" } else { "2" };
+                    let group = flags
+                        .split_ascii_whitespace()
+                        .next()
+                        .unwrap_or(default_group);
+                    let channel = match group.parse::<u32>() {
+                        Ok(2) => "se:13",
+                        Ok(3) => "voice:5",
+                        _ => continue,
+                    };
+                    let source = if voice { "voice" } else { "unit" };
+                    audio.push(AudioCmd {
+                        channel: channel.into(),
+                        source: Some(source.into()),
+                        cue,
+                    });
+                }
                 SpActEvent::Sprite {
                     track,
                     slot,

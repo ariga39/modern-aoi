@@ -18,6 +18,7 @@ pub struct Tables {
     pub build_pos: Vec<(i32, i32)>,
     pub alarm_difficulty: (i32, i32),
     pub statuses: Vec<String>,
+    pub status_rates: BTreeMap<i32, [i32; 2]>,
     pub stats: Vec<StatDef>,
     pub preparations: Vec<PreparaDef>,
     pub cards: Vec<CardDef>,
@@ -232,7 +233,8 @@ pub struct RoomTypeDef {
     pub category_id: i32,
     pub diff_base: i32,
     pub stat_affinity: i32,
-    pub points: i32,
+    pub success_percent: i32,
+    pub failure_percent: i32,
     pub penalty: String,
 }
 
@@ -788,13 +790,14 @@ impl Tables {
 
         let build_pos = parse_table(m, "chipa", "bupos.obj", |_, r| Ok((r.int(1)?, r.int(2)?)))?;
         let statuses = parse_table(m, "obj", "buildsta.obj", |_, r| {
-            Ok((r.text(0)?, r.int(1)?, r.int(4)?, r.int(5)?))
+            Ok((r.text(0)?, r.int(1)?, r.int(4)?, r.int(5)?, r.ints(6)?))
         })?;
-        let &(_, _, base, step) = statuses
+        let &(_, _, base, step, _) = statuses
             .iter()
             .find(|row| row.1 == 1)
             .ok_or_else(|| io::Error::other("missing alarm status"))?;
         let alarm_difficulty = (base, step);
+        let status_rates = statuses.iter().map(|row| (row.1, row.4)).collect();
         let statuses = statuses.into_iter().map(|row| row.0).collect();
 
         let stats = parse_table(m, "obj", "status.obj", |i, r| {
@@ -934,7 +937,8 @@ impl Tables {
                 stat_affinity: r.int(3)?,
                 motion_id: r.int(5)?,
                 diff_base: r.int(7)?,
-                points: r.int(13)?,
+                success_percent: r.int(13)?,
+                failure_percent: r.int(14)?,
                 penalty: r.text(15)?,
             })
         })?;
@@ -1042,6 +1046,7 @@ impl Tables {
             buildings,
             build_pos,
             statuses,
+            status_rates,
             alarm_difficulty,
             stats,
             preparations,

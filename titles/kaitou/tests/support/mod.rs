@@ -114,7 +114,7 @@ fn fixture(case: Scenario) -> Data {
     t.room_types.push(RoomTypeDef {
         id: 1,
         category_id: 1,
-        points: 10,
+        success_percent: 100,
         ..Default::default()
     });
     for (i, edges) in [vec![1, 2], vec![2, 3], vec![1, 3], vec![]]

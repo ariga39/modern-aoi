@@ -74,12 +74,16 @@ pub struct AudioCmd {
 
 impl AudioCmd {
     pub fn allowed(&self, policy: &StreamerPolicy) -> bool {
+        let channel = self
+            .channel
+            .split_once(':')
+            .map_or(self.channel.as_str(), |(name, _)| name);
         let source = self
             .source
             .as_deref()
             .filter(|s| !s.is_empty())
-            .unwrap_or(&self.channel);
-        !(policy.active && self.channel == "voice")
+            .unwrap_or(channel);
+        !(policy.active && channel.eq_ignore_ascii_case("voice"))
             && policy.resolve_audio(source, &self.cue) == AudioPolicy::Allow
     }
 }
@@ -410,6 +414,32 @@ impl GameSession {
 mod tests {
     use super::*;
     use crate::vm::runtime::{Message, Program, Vm, VmHost};
+
+    #[test]
+    fn audio_regression_streamer_policy_uses_base_channel() {
+        let mut policy = StreamerPolicy::default();
+        policy.sensitive.insert("se/private.wav".into());
+        for source in [None, Some("unit".into())] {
+            let cmd = AudioCmd {
+                source,
+                channel: "voice:5".into(),
+                cue: "line.wav".into(),
+            };
+            policy.toggle(false);
+            assert!(cmd.allowed(&policy));
+            policy.toggle(true);
+            assert!(!cmd.allowed(&policy));
+        }
+        let mut effect = AudioCmd {
+            source: None,
+            channel: "se:13".into(),
+            cue: "private.wav".into(),
+        };
+        assert!(!effect.allowed(&policy));
+        effect.source = Some("unit".into());
+        assert!(effect.allowed(&policy));
+    }
+
     struct TestAdapter(Program);
     impl VmHost for TestAdapter {}
     impl TitleAdapter for TestAdapter {

@@ -731,6 +731,43 @@ pub(super) fn roll_guard(
         .map(|g| g.id))
 }
 
+// Room and active status rates apply to the signed margin. A tie counts as one.
+fn turn_score(
+    c: &CampaignState,
+    r: &RaidState,
+    t: &Tables,
+    rt: Option<&RoomTypeDef>,
+    margin: i32,
+) -> i32 {
+    let success = margin >= 0;
+    let margin = margin + i32::from(success);
+    let building = c
+        .buildings
+        .iter()
+        .find(|b| b.id == r.build_id && b.is_open());
+    // The raid tracks vigilance, alarms and a rival on site.
+    let active = [
+        building.is_some_and(|b| b.vigilance > 0),
+        r.alarms_triggered > 0,
+        building.is_some_and(|b| b.rival_id != 0),
+    ];
+    let mut multiplier = 1.0_f32;
+    for (id, enabled) in active.into_iter().enumerate() {
+        if enabled && let Some(rates) = t.status_rates.get(&(id as i32)) {
+            multiplier =
+                (f64::from(multiplier) * f64::from(rates[usize::from(!success)]) / 100.0) as f32;
+        }
+    }
+    let percent = rt.map_or(100, |def| {
+        if success {
+            def.success_percent
+        } else {
+            def.failure_percent
+        }
+    });
+    (f64::from(margin) * f64::from(percent as f32 / 100.0) * f64::from(multiplier)) as i32
+}
+
 pub(super) fn resolve_play(
     c: &mut CampaignState,
     t: &Tables,
@@ -754,6 +791,8 @@ pub(super) fn resolve_play(
     let rt = guard.or_else(|| obstacle(room, t));
     let target = difficulty(c, r, t, rt, room, &fx).total();
     let (total_power, combos) = power(r, t, rt, &fx);
+    let success = total_power >= target;
+    let score = turn_score(c, r, t, rt, total_power - target);
     let r = c.raid.as_mut().unwrap();
     let (played, kept): (Vec<_>, _) = std::mem::take(&mut r.hand)
         .into_iter()
@@ -785,23 +824,25 @@ pub(super) fn resolve_play(
             room.motion_sizes[usize::from(guard.is_some())],
         )
     });
-    let success = total_power >= target;
-    let points = if success {
-        rt.map_or(50, |rt| rt.points) + combos.point_bonus
-    } else {
-        0
-    };
+    r.room_points += score + combos.point_bonus;
     r.played_history.push(PlayedTurn {
+        result: Some(super::campaign::TurnResult {
+            category: rt.map_or(0, |def| def.category_id),
+            target,
+            power: total_power,
+            combo: combos.point_bonus,
+            score,
+            success,
+        }),
         cards: played,
         combos: combos.triggered_ids.clone(),
         success,
         category_id: rt.map_or(0, |x| x.category_id),
-        points,
+        points: score,
     });
     if success {
         r.room_clears += 1;
         r.combo_count += i32::from(!combos.triggered_ids.is_empty());
-        r.room_points += points;
         r.cleared_rooms.push(room.id);
         // Pickup priority is keyed by building, so matching slots tie and the last wins.
         if room.treasure_capacity > 0
@@ -1039,7 +1080,8 @@ pub fn settle_raid(c: &mut CampaignState, t: &Tables) -> RaidSettlement {
             trea_combo_names.push(tc.name.clone());
         }
     }
-    let total_points = r.room_points + treasure_points + res_combo_points + trea_combo_points;
+    let total_points =
+        (r.room_points + treasure_points + res_combo_points + trea_combo_points).max(0);
     c.carryover_points = c.carryover_points.saturating_add(growth_points).min(99);
     c.season_points += total_points;
     c.total_points += total_points;
@@ -1342,10 +1384,10 @@ mod tests {
                                 let before=c.total_points;
                                 let res = settle_raid(&mut c, &t);
                                 proptest::prop_assert_eq!(c.total_points,before+res.total_points);
-                                proptest::prop_assert_eq!(res.total_points,res.room_points+res.treasure_points+res.res_combo_points+res.trea_combo_points);
+                                proptest::prop_assert_eq!(res.total_points,(res.room_points+res.treasure_points+res.res_combo_points+res.trea_combo_points).max(0));
                                 if res.arrested {
                                     proptest::prop_assert_eq!((res.treasure_points,res.trea_combo_points),(0,0));
-                                    proptest::prop_assert_eq!(res.total_points,res.room_points+res.res_combo_points);
+                                    proptest::prop_assert_eq!(res.total_points,(res.room_points+res.res_combo_points).max(0));
                                     proptest::prop_assert!(res.treasure_names.is_empty());
                                 }
                                 proptest::prop_assert_eq!(settle_raid(&mut c,&t).total_points,0);
@@ -1392,7 +1434,7 @@ mod raid_tests {
             }],
             room_types: vec![RoomTypeDef {
                 category_id: 3,
-                points: 30,
+                success_percent: 30,
                 ..Default::default()
             }],
             cards: vec![CardDef {
@@ -2125,6 +2167,27 @@ mod raid_tests {
     }
 
     #[test]
+    fn signed_turn_rates_are_applied_before_settlement() {
+        let (mut c, mut t, mut rng) = fixture();
+        t.room_types[0].failure_percent = 150;
+        t.status_rates.insert(1, [100, 120]);
+        let r = c.raid.as_mut().unwrap();
+        r.alarms_triggered = 1;
+        r.difficulty_override = Some(8);
+        resolve_play(&mut c, &t, &mut rng, None).unwrap();
+        let turn = c.raid.as_ref().unwrap().played_history[0]
+            .result
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (turn.target, turn.power, turn.score, turn.success),
+            (8, 3, -9, false)
+        );
+        let settlement = settle_raid(&mut c, &t);
+        assert_eq!((settlement.room_points, settlement.total_points), (-9, 0));
+    }
+
+    #[test]
     fn effective_power_drives_table_combos() {
         let (mut c, mut t, mut rng) = fixture();
         select(&mut c, 2);
@@ -2145,7 +2208,7 @@ mod raid_tests {
         assert_eq!(combo.triggered_ids, [77]);
         assert_eq!(combo.point_bonus, 12);
         execute_play(&mut c, &t, &mut rng).unwrap();
-        assert_eq!(c.raid.unwrap().room_points, 42);
+        assert_eq!(c.raid.unwrap().room_points, 15);
         assert_eq!(c.card_combo_counts[&77], 1);
         assert_eq!(c.global_card_combo_counts[&77], 1);
     }
@@ -2368,6 +2431,7 @@ mod raid_tests {
                 success: true,
                 category_id: 3,
                 points: 30,
+                ..Default::default()
             });
         }
         use ResComboCond::*;
@@ -2511,7 +2575,7 @@ mod settlement {
             ..Default::default()
         });
         t.room_types.push(RoomTypeDef {
-            points: 20,
+            success_percent: 20,
             category_id: 1,
             ..Default::default()
         });
@@ -2635,7 +2699,7 @@ mod settlement {
         );
         let result = settle_raid(&mut c, t);
         let set = if current == 0 { 8 } else { 0 };
-        let points = 42 + set;
+        let points = 23 + set;
         assert!(!result.arrested);
         assert_eq!(result.rooms_cleared, 1);
         assert_eq!(result.treasure_names, ["Gem"]);
@@ -2649,7 +2713,7 @@ mod settlement {
                 result.trea_combo_points,
                 result.total_points
             ],
-            [24, 6, 12, set, points]
+            [5, 6, 12, set, points]
         );
         assert_eq!(
             (c.total_points, c.season_points),
@@ -2705,9 +2769,20 @@ mod settlement {
         assert_eq!(view.values["treasure_0"], "Gem");
         assert_eq!(view.values["result_0"], 12);
         assert_eq!(view.variants["result_1"], "off");
-        assert_eq!(view.values["result_xp_gain_0"], "  2");
-        assert_eq!(view.values["result_xp_level_0"], " 5");
-        for (i, n) in [20, 4, 6, 12, set, points].into_iter().enumerate() {
+        for (attribute, skill) in [(0, 5), (0, 2), (3, 2)] {
+            let mut st = st.clone();
+            st.campaign.levels[0] = attribute;
+            st.campaign.levels[10] = skill;
+            let mut row = TitleProjection::default();
+            flow_raid::populate_projection(&data, &st, false, &Default::default(), &mut row);
+            assert_eq!(row.tracks["result_category_0"].entry, "act_g01.agf");
+            assert_eq!(row.values["result_target_0"], " 1");
+            assert_eq!(row.values["result_power_0"], " 6");
+            assert_eq!(row.values["result_combo_0"], "  4");
+            assert_eq!(row.values["result_score_0"], "  1");
+            assert_eq!(row.variants["result_turn_1"], "off");
+        }
+        for (i, n) in [1, 4, 6, 12, set, points].into_iter().enumerate() {
             assert_eq!(view.values[&format!("points_{i}")], n);
         }
         let ui = json!(st.ui);

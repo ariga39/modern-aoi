@@ -50,6 +50,7 @@ type MotionCache = std::sync::Mutex<BTreeMap<(String, String), Option<Motion>>>;
 pub struct Data {
     mount: Option<Mount>,
     motion_cache: MotionCache,
+    audio_rng: std::sync::Mutex<aoi_core::vm::prng::Random>,
     pub motions: BTreeMap<(String, String), aoi_assets::spact::Script>,
     pub landmark_cols: BTreeMap<i32, u8>,
     pub landmark_origins: BTreeMap<i32, (i32, i32)>,
@@ -70,6 +71,23 @@ pub struct Data {
 }
 
 impl Data {
+    fn audio_index(&self, count: usize) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        Some(
+            self.audio_rng
+                .lock()
+                .expect("audio RNG poisoned")
+                .aoi_random(0, last as u32) as usize,
+        )
+    }
+
+    // Select once, before file lookup. Missing alternatives retain their weight.
+    fn audio_token<'a>(&self, cell: &'a str) -> Option<&'a str> {
+        let mut tokens = cell.split('|').filter(|s| !s.is_empty());
+        let index = self.audio_index(tokens.clone().count())?;
+        tokens.nth(index).filter(|s| *s != "*")
+    }
+
     fn unit_sprite(&self, reference: &str) -> Option<String> {
         let mut path = String::new();
         for (kind, key) in reference.strip_prefix("@p:")?.split(',').enumerate() {
@@ -192,6 +210,12 @@ impl Data {
     fn load(m: &Mount) -> io::Result<Self> {
         let mut d = Self {
             mount: Some(m.clone()),
+            audio_rng: std::sync::Mutex::new(aoi_core::vm::prng::Random::new(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .subsec_nanos(),
+            )),
             ..Self::default()
         };
         let metadata = |a: &str, n: &str| {
@@ -318,7 +342,8 @@ impl Data {
                     d.action_voices.insert(
                         format!("{kind}/{key}"),
                         ids.iter()
-                            .filter_map(|cell| match cell {
+                            .take(10)
+                            .map_while(|cell| match cell {
                                 Cell::Int(id) if *id >= 0 => Some(*id),
                                 _ => None,
                             })
@@ -479,35 +504,26 @@ impl TitleAdapter for Data {
     }
 
     fn voice(&self, cue: &str) -> Option<String> {
-        if let Some(pair) = cue.strip_prefix("@w:") {
+        let cell = if let Some(pair) = cue.strip_prefix("@w:") {
             let (actor, event) = pair.split_once(',')?;
             let actors = self.action_voices.get(&format!("0/{actor}"))?;
             let events = self.action_voices.get(&format!("1/{event}"))?;
-            for event in events {
-                let Some(row) = self.action_lines.get(event) else {
-                    continue;
-                };
-                for &actor in actors {
-                    if let Some(line) = row.get(actor as usize)
-                        && let Some(file) = line
-                            .split('|')
-                            .filter(|s| s.starts_with('!'))
-                            .find_map(|s| self.voice(s))
-                    {
-                        return Some(file);
-                    }
-                }
-            }
-            return None;
-        }
-        let raw = if let Some(stem) = cue.strip_prefix('!') {
-            stem.to_string()
+            let actor = actors[self.audio_index(actors.len())?] as usize;
+            let event = events[self.audio_index(events.len())?];
+            self.action_lines.get(&event)?.get(actor)?.as_str()
+        } else if cue.starts_with('!') {
+            cue
         } else {
             let id: i32 = cue.parse().ok()?;
-            let first = self.voices.get(&id)?.first()?;
-            first.strip_prefix('!').unwrap_or(first).to_string()
+            self.voices.get(&id)?.first()?
         };
-        let file = format!("{}.aog", raw.to_ascii_lowercase());
+        let token = self.audio_token(cell)?;
+        let file = if let Some(stem) = token.strip_prefix('!') {
+            format!("{stem}.aog")
+        } else {
+            token.to_owned()
+        }
+        .to_ascii_lowercase();
         self.assets
             .contains(&("voice".into(), file.clone()))
             .then_some(file)
