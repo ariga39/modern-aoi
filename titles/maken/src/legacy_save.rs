@@ -337,6 +337,7 @@ fn slot(data: &Data, b: &[u8], profile: &Profile) -> Result<(String, Progress)> 
         }),
         ..Default::default()
     };
+    p.vm.vars.global.clone_from(&profile.global.vars);
     events(data, b, 80, &mut p.title_state["events"])?;
     for (i, row) in b[32004..][..2400].as_chunks::<48>().0.iter().enumerate() {
         let archive = name(row)?.to_lowercase();

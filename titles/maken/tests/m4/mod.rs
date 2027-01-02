@@ -103,7 +103,17 @@ fn original_profile_round_trip() -> Result<()> {
         import_options: true,
         ..Default::default()
     };
+    let snapshot = || -> io::Result<BTreeMap<_, _>> {
+        fs::read_dir(&original)?
+            .map(|entry| {
+                let file = entry?;
+                Ok((file.file_name(), fs::read(file.path())?))
+            })
+            .collect()
+    };
+    let before = snapshot()?;
     let (report, _) = game.import_legacy_saves(&original, &options)?;
+    assert_eq!(snapshot()?, before);
     assert_eq!(report.slots_imported, [0, 100]);
     assert_eq!(
         report
@@ -159,6 +169,103 @@ fn original_profile_round_trip() -> Result<()> {
         json!(p),
         json!(Profile::open(&saves)?.load(0)?.unwrap().progress)
     );
+    Ok(())
+}
+
+#[test]
+fn imported_slot_globals_survive_cold_load_and_cg_unlock() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let saves = tempfile::tempdir()?;
+    let source = tempfile::tempdir()?;
+    let mount = gallery_fixture(root.path())?;
+    let mut options = vec![0; 184384];
+    put(&mut options, 0x2c8c0, i32::MAX);
+    put(&mut options, 0x2c8c0 + 4 * 7, 42);
+    options[0x2ca50 + 11] = 1;
+    fs::write(source.path().join("Maken.opt"), packed(&options))?;
+    let mut slot = vec![0; 330416];
+    for (i, n) in [(0, i32::MAX), (2, 1), (5, 1)] {
+        put(&mut slot, 0x25b38 + i * 4, n);
+    }
+    archive(&mut slot[32004 + 2 * 48..]);
+    slot[0x25b38 + 4000 + 11] = 1;
+    for (file, funds) in [("Maken00.dat", 20), ("MakenA0.dat", 30)] {
+        put(&mut slot, 0x25b38 + 50 * 4, funds);
+        fs::write(source.path().join(file), packed(&slot))?;
+    }
+    let mut game = GameSession::new(
+        Box::new(Data::load(&mount)?),
+        Profile::open(saves.path())?,
+        Default::default(),
+        Default::default(),
+    )?;
+    let (report, _) = game.import_legacy_saves(source.path(), &ImportOptions::default())?;
+    assert_eq!(report.slots_imported, [0, 100]);
+    drop(game);
+
+    let mut profile = Profile::open(saves.path())?;
+    let counter = (0x42 << 16) | 7;
+    let flag = (0x44 << 16) | 11;
+    assert_eq!(profile.global.vars[&counter], 42);
+    assert_eq!(profile.global.vars[&flag], 1);
+    for n in [0, 100] {
+        assert_eq!(
+            profile.load(n)?.unwrap().progress.vm.vars.global,
+            profile.global.vars
+        );
+    }
+    // The live profile has advanced since both snapshots were created.
+    profile.global.vars.insert(counter, 73);
+    profile.global.vars.insert((0x44 << 16) | 22, 1);
+    profile.flush()?;
+    drop(profile);
+
+    let mut data = Data::load(&mount)?;
+    let mut code = vec![
+        op(
+            Opcode::Bgset,
+            vec![Value::Text("Picture.AGF".into()), Value::Integer(10)],
+        ),
+        op(Opcode::Text, vec![Value::Text("Example".into())]),
+        op(Opcode::Cr, vec![]),
+        op(Opcode::Exit, vec![]),
+    ];
+    for (pc, instruction) in code.iter_mut().enumerate() {
+        instruction.pc = pc;
+        instruction.end_pc = pc + 1;
+    }
+    data.program.get_mut("0m0.box").unwrap()[0].code = code;
+    let mut profile = Profile::open(saves.path())?;
+    let mut expected = profile.global.vars.clone();
+    let mut progress = Progress::default();
+    let mut funds = Vec::new();
+    for target in [
+        "title:load",
+        "page:10",
+        "slot:0",
+        "open:load",
+        "slot:0",
+        screens::OFFICE[0],
+    ] {
+        data.act(
+            &mut progress,
+            &mut profile,
+            &Default::default(),
+            &SemanticAction {
+                target: target.into(),
+                ..Default::default()
+            },
+        )?;
+        if target == "slot:0" {
+            funds.push(flow::number(&progress, 50));
+            assert_eq!(progress.vm.vars.global, expected);
+        }
+    }
+    assert_eq!(funds, [30, 20]);
+    assert!(matches!(progress.boundary, Boundary::Line(_)));
+    assert_eq!(expected.insert((0x44 << 16) | 101, 1), None);
+    assert_eq!(profile.global.vars, expected);
+    assert_eq!(Profile::open(saves.path())?.global.vars, expected);
     Ok(())
 }
 

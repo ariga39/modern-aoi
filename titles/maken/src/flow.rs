@@ -870,6 +870,7 @@ impl Data {
                                 p.media_request_id,
                             )?;
                             *p = save.progress;
+                            p.vm.vars.global.clone_from(&profile.global.vars);
                             p.title_state["global_events"] =
                                 profile.global.title_global["events"].clone();
                             p.title_state["carryover"] =
