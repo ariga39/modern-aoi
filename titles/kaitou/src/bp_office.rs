@@ -1635,7 +1635,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(
-                flow::apply_session(
+                flow::apply_inspected(
                     &self.data,
                     &mut self.p,
                     &mut self.profile,
@@ -1763,7 +1763,7 @@ mod tests {
             assert_eq!(r.view().variants["preview"], "on");
             assert!(!r.view().lists["pin_1"][0].selected);
             assert_eq!(
-                KaitouState::from_progress(&r.p).unwrap().office.hovered,
+                KaitouState::from_progress(&r.p).unwrap().transient.hovered,
                 Some(1)
             );
             assert!(r.p.title_state["office"].get("hovered").is_none());
@@ -1771,8 +1771,11 @@ mod tests {
         r.profile.save(0, "sample".into(), &r.p).unwrap();
         r.p = r.profile.load(0).unwrap().unwrap().progress;
         assert_eq!(r.view().screen_id, "OfficeGatherMap");
-        let office = KaitouState::from_progress(&r.p).unwrap().office;
-        assert_eq!((office.hovered, office.selected), (None, None));
+        let restored = KaitouState::from_progress(&r.p).unwrap();
+        assert_eq!(
+            (restored.transient.hovered, restored.office.selected),
+            (None, None)
+        );
         assert_eq!(r.view().variants["preview"], "");
         assert!(!r.view().available_actions.contains("office:view"));
     }

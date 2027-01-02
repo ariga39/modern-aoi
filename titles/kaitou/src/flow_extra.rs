@@ -364,7 +364,8 @@ pub fn apply_action(
             let mut backup = p.clone();
             let mut backup_st = st.clone();
             backup_st.replay_backup = None;
-            backup.title_state = backup_st.to_value()?;
+            backup_st.transient = Default::default();
+            backup.set_runtime(backup_st);
             st.replay_backup = Some(Box::new(backup));
             p.route = "extra_replay".into();
             let with_box = format!("{}.box", ev.archive);
@@ -562,7 +563,7 @@ fn replay_starts_at_selected_entry_and_restores_campaign() {
     };
     let saved = serde_json::to_value(&p).unwrap();
     let send = |p: &mut Progress, profile: &mut Profile, target: &str, item_id| {
-        flow::apply_session(
+        flow::apply_inspected(
             &data,
             p,
             profile,

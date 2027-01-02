@@ -512,6 +512,7 @@ pub(super) fn import(
 mod tests {
     use super::*;
     use crate::tables::{ExCgDef, WeekDef};
+    use aoi_core::adapter::TitleAdapter;
     use aoi_core::{
         session::GameSession,
         vm::{Instruction, Opcode, runtime::Script},
@@ -1170,6 +1171,10 @@ mod tests {
         );
         for n in [0, 100] {
             let mut save = sample().load_slot(&p, n)?.unwrap();
+            let wire = serde_json::to_value(&save.progress)?;
+            sample().prepare_progress(&mut save.progress)?;
+            assert!(save.progress.runtime::<KaitouState>().is_some());
+            assert_eq!(serde_json::to_value(&save.progress)?, wire);
             assert_eq!(save.progress.vm.vars.get((2, 80)), 23);
             assert_eq!(
                 KaitouState::from_progress(&save.progress)?.screen,

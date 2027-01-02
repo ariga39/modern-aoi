@@ -361,6 +361,9 @@ impl TitleAdapter for Observed {
     ) -> Result<Option<Vec<AudioCmd>>> {
         self.0.apply_action(p, f, s, a)
     }
+    fn prepare_progress(&self, p: &mut Progress) -> Result<()> {
+        self.0.prepare_progress(p)
+    }
     fn validate_state(&self, v: &Value) -> Result<()> {
         self.0.validate_state(v)
     }
@@ -541,9 +544,7 @@ impl Run {
     fn dispatch(&mut self, mut a: SemanticAction, screen: &str, accepted: bool) {
         a.expected_rev.get_or_insert(self.view.screen_rev);
         a.policy_gen = Some(self.view.policy_gen);
-        let old_week = self.observation.borrow().0.title_state["campaign"]["week"]
-            .as_u64()
-            .unwrap_or_default() as usize;
+        let old_week = self.state().campaign.week;
         let extra = matches!(self.case, Scenario::Gallery)
             && (self.view.projection.screen_id.starts_with("Extra")
                 || a.target.starts_with("extra:")

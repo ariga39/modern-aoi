@@ -12,6 +12,44 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// A staged action owns an independent copy of its adapter's state.
+trait RuntimeValue: Any + Send + Sync {
+    fn duplicate(&self) -> Box<dyn RuntimeValue>;
+    fn snapshot(&self) -> serde_json::Result<serde_json::Value>;
+}
+impl<T: Any + Clone + Serialize + Send + Sync> RuntimeValue for T {
+    fn duplicate(&self) -> Box<dyn RuntimeValue> {
+        Box::new(self.clone())
+    }
+    fn snapshot(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
+}
+
+#[derive(Default)]
+pub struct RuntimeState(Option<Box<dyn RuntimeValue>>);
+impl Clone for RuntimeState {
+    fn clone(&self) -> Self {
+        Self(self.0.as_deref().map(RuntimeValue::duplicate))
+    }
+}
+impl Serialize for RuntimeState {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(state) = self.0.as_deref() {
+            map.serialize_entry(
+                "title_state",
+                &state.snapshot().map_err(serde::ser::Error::custom)?,
+            )?;
+        }
+        map.end()
+    }
+}
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Progress {
     pub vm: Vm,
@@ -27,11 +65,26 @@ pub struct Progress {
     /// Session-only adapter data, excluded from all save slots.
     #[serde(skip)]
     pub transient: serde_json::Value,
+    /// When populated, replaces title_state on the wire. Hydrated by the adapter.
+    #[serde(flatten, skip_deserializing)]
+    pub runtime: RuntimeState,
     /// Opaque adapter data. Older slots and titles without state use null.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub title_state: serde_json::Value,
 }
 impl Progress {
+    pub fn set_runtime<T: Any + Clone + Serialize + Send + Sync>(&mut self, state: T) {
+        self.title_state = serde_json::Value::Null;
+        self.runtime.0 = Some(Box::new(state));
+    }
+    pub fn runtime<T: Any>(&self) -> Option<&T> {
+        (self.runtime.0.as_deref()? as &dyn Any).downcast_ref()
+    }
+    pub fn take_runtime<T: Any>(&mut self) -> Option<T> {
+        self.runtime::<T>()?;
+        let state: Box<dyn Any> = self.runtime.0.take()?;
+        Some(*state.downcast().ok()?)
+    }
     fn valid_for_save(&self) -> bool {
         self.vm.valid()
             && matches!(
@@ -511,11 +564,16 @@ impl Profile {
         if !progress.valid_for_save() {
             return Err(ProfileError::InvalidProgress);
         }
+        // Staged readers must see the same persistent fields as cold readers.
+        let mut progress = progress.clone();
+        if let Some(state) = progress.runtime.0.take() {
+            progress.title_state = state.snapshot().map_err(io::Error::other)?;
+        }
         let save = Save {
             version: SAVE_VERSION,
             note,
             saved_at,
-            progress: progress.clone(),
+            progress,
         };
         if self.staged {
             let mut overlay = self.overlay.borrow_mut();
@@ -764,5 +822,44 @@ fn locked_last_file_rolls_back_published_files() -> Result<()> {
     assert_eq!(profile.load(0)?.unwrap().note, "old");
     assert_eq!(profile.load(1)?.unwrap().note, "old");
     assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn typed_progress_preserves_v2_wire_and_isolates_staged_changes() -> Result<()> {
+    #[derive(Clone, Serialize)]
+    struct State {
+        score: u32,
+        #[serde(skip)]
+        hover: bool,
+    }
+    let dir = tempfile::tempdir()?;
+    let mut profile = Profile::open(dir.path())?;
+    let mut p = Progress {
+        checkpoint: Some("hub".into()),
+        ..Default::default()
+    };
+    p.set_runtime(State {
+        score: 7,
+        hover: true,
+    });
+    let mut staged = p.clone();
+    let mut changed = staged.take_runtime::<State>().unwrap();
+    changed.score = 42;
+    staged.set_runtime(changed);
+    assert_eq!(p.runtime::<State>().unwrap().score, 7);
+    assert!(p.runtime::<State>().unwrap().hover);
+    let json = serde_json::json!(staged);
+    assert_eq!(json["title_state"], serde_json::json!({"score":42}));
+    assert!(json.get("runtime").is_none());
+    let pending = profile.staged();
+    pending.save(1, "sample".into(), &staged)?;
+    let saved = pending.load(1)?.unwrap();
+    assert_eq!(saved.version, 2);
+    assert!(saved.progress.runtime::<State>().is_none());
+    assert_eq!(serde_json::json!(saved.progress), json);
+    profile.commit(pending)?;
+    let cold = Profile::open(dir.path())?.load(1)?.unwrap();
+    assert_eq!(serde_json::json!(cold), serde_json::json!(saved));
     Ok(())
 }

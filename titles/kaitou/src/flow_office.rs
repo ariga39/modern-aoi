@@ -448,7 +448,7 @@ pub fn populate_projection(
                 let desc = t
                     .preparations
                     .get(st.prepara_selected)
-                    .filter(|_| st.office.preparation_preview)
+                    .filter(|_| st.transient.preparation_preview)
                     .map(|p| description(translations, "prepara.obj", &p.desc))
                     .unwrap_or_default();
                 values.insert("pre_desc".into(), desc.into());
@@ -645,7 +645,7 @@ pub(super) fn apply_action(
             }
             let current = ids.iter().position(|&id| Some(id) == o.selected);
             o.selected = Some(ids[super::flow::cycle(current, ids.len(), action == Right)]);
-            o.hovered = None;
+            st.transient.hovered = None;
         }
         PrevFloor | NextFloor => {
             let levels = floors(data, map_id.ok_or("missing building")?);
@@ -669,12 +669,12 @@ pub(super) fn apply_action(
                 st.push_screen(Screen::RankingWnd);
                 20
             } else if action == Prepara {
-                o.preparation_preview = false;
+                st.transient.preparation_preview = false;
                 st.push_screen(Screen::PreparaWnd);
                 5
             } else {
                 o.raid = action == TabRaid;
-                o.hovered = None;
+                st.transient.hovered = None;
                 o.selected = None;
                 o.view_only = false;
                 o.sidebar = 0;
@@ -698,7 +698,7 @@ pub(super) fn apply_action(
         }
         Up => o.sidebar = o.sidebar.saturating_sub(1),
         Down => o.sidebar += 1,
-        Hover(id) => o.hovered = Some(id),
+        Hover(id) => st.transient.hovered = Some(id),
         Select(_) | Side(_) => {
             let id = match action {
                 Select(id) => id,
@@ -722,7 +722,7 @@ pub(super) fn apply_action(
                 _ => unreachable!(),
             };
             let o = &mut st.office;
-            o.hovered = None;
+            st.transient.hovered = None;
             if o.selected == Some(id) && st.screen == Screen::OfficeGatherMap {
                 open_map(st, false);
             } else {
@@ -730,7 +730,7 @@ pub(super) fn apply_action(
             }
         }
         Raid | View => {
-            if let Some(id) = o.hovered.take() {
+            if let Some(id) = st.transient.hovered.take() {
                 o.selected = Some(id);
             }
             if action == Raid {
@@ -851,7 +851,7 @@ pub(super) fn apply_action(
         PreparaClose | GrowthClose | TreasuresClose | CombosClose => st.pop_screen(),
         PreparaSelect(index) => {
             st.prepara_selected = index;
-            o.preparation_preview = true;
+            st.transient.preparation_preview = true;
         }
         GatherPick => {
             if !matches!(st.screen, Screen::OfficeMapView | Screen::OfficeGatherMap) {
@@ -1227,7 +1227,7 @@ fn office_widgets(
         let selected = o.selected == Some(id);
         v.insert(
             format!("highlight:pin_{id}"),
-            (selected || o.hovered == Some(id)).into(),
+            (selected || st.transient.hovered == Some(id)).into(),
         );
         v.insert(format!("pin_loot_{id}"), visible_loot(c, s).into());
         k.insert(
@@ -1277,7 +1277,7 @@ fn office_widgets(
             );
         }
         if matches!(st.screen, Screen::OfficeWnd | Screen::OfficeGatherMap)
-            && o.hovered.or(o.selected) == Some(id)
+            && st.transient.hovered.or(o.selected) == Some(id)
         {
             let count = visible_loot(c, s);
             k.insert("preview".into(), "on".into());
