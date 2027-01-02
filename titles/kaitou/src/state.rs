@@ -187,15 +187,11 @@ pub struct ScreenState {
     pub cutin_motion: SpActPlayer,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct MotionSprite {
-    pub position: [i32; 3],
-    pub image: String,
-}
+use aoi_core::spact_rt::{Grid, MotionSprite, Pose};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SpActPlayer {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sprites: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, MotionSprite>>,
     pub scripted: bool,
     #[serde(default)]
@@ -215,9 +211,13 @@ fn cutin_waits_for_tlplay_with_or_without_a_mode() {
         let script = aoi_assets::spact::script(source.as_bytes()).unwrap();
         let mut player = SpActPlayer::default();
         let target = Some((1, 2));
-        player.advance_selected(Some(&script), target, 0).unwrap();
+        player
+            .advance_selected(Some(&script), target, 0, |_, _| Ok(Grid::default()))
+            .unwrap();
         assert_eq!(player.frame, None, "{mode}TLPLAY started early");
-        player.advance_selected(Some(&script), target, 1).unwrap();
+        player
+            .advance_selected(Some(&script), target, 1, |_, _| Ok(Grid::default()))
+            .unwrap();
         assert_eq!(player.frame.as_deref(), Some("spark"), "{mode}TLPLAY");
     }
 }
@@ -231,7 +231,9 @@ fn audio_regression_flags_do_not_interrupt_the_track() {
     )
     .unwrap();
     let mut player = SpActPlayer::default();
-    let audio = player.advance_selected(Some(&script), None, 0).unwrap();
+    let audio = player
+        .advance_selected(Some(&script), None, 0, |_, _| Ok(Grid::default()))
+        .unwrap();
     assert_eq!(
         audio
             .iter()
@@ -243,23 +245,16 @@ fn audio_regression_flags_do_not_interrupt_the_track() {
 }
 
 impl SpActPlayer {
-    pub fn advance(
-        &mut self,
-        motion: Option<&aoi_assets::spact::Script>,
-        n: u32,
-    ) -> Result<Vec<aoi_core::session::AudioCmd>> {
-        self.advance_selected(motion, None, n)
-    }
-
     pub(super) fn advance_selected(
         &mut self,
         motion: Option<&aoi_assets::spact::Script>,
         target: Option<(u32, u32)>,
         n: u32,
+        grid: impl Fn(&str, Pose) -> Result<Grid>,
     ) -> Result<Vec<aoi_core::session::AudioCmd>> {
         use aoi_core::{
             session::AudioCmd,
-            spact_rt::{SpActEvent, Tick, step_multi},
+            spact_rt::{SpActEvent, Tick, step_with_grid},
         };
         self.ticks = self.ticks.saturating_add(n);
         self.scripted = motion.is_some();
@@ -287,7 +282,7 @@ impl SpActPlayer {
                 self.player.tracks.entry(frame_track).or_default();
             }
         }
-        for event in step_multi(script, &mut self.player, Tick(ticks))? {
+        for event in step_with_grid(script, &mut self.player, Tick(ticks), grid)? {
             let voice = matches!(event, SpActEvent::Voice { .. });
             match event {
                 SpActEvent::Voice { cue, flags, .. }
@@ -311,38 +306,11 @@ impl SpActPlayer {
                         cue,
                     });
                 }
-                SpActEvent::Sprite {
-                    track,
-                    slot,
-                    command,
-                    ..
-                } => {
-                    let mut words = command.split_ascii_whitespace();
-                    let Some(op) = words.next() else { continue };
-                    let slots = self.sprites.entry(track).or_default();
-                    match op {
-                        "DEL" => {
-                            slots.remove(&slot);
-                        }
-                        "POS" | "POSSPD" => {
-                            let sprite = slots.entry(slot).or_default();
-                            for coord in &mut sprite.position {
-                                *coord = words.next().ok_or("missing coordinate")?.parse()?;
-                            }
-                        }
-                        "LOAD" | "SPANI" => {
-                            slots.entry(slot).or_default().image =
-                                words.next().ok_or("missing sprite")?.into()
-                        }
-                        _ if words.next().is_none() => {
-                            slots.entry(slot).or_default().image = op.into()
-                        }
-                        _ => {}
-                    }
-                }
+                SpActEvent::Sprite { .. } => {}
             }
         }
         self.frame = self
+            .player
             .sprites
             .get(&frame_track)
             .and_then(|slots| slots.get(&frame_slot))
@@ -461,10 +429,15 @@ impl KaitouState {
         if v.is_null() {
             return Ok(Self::default());
         }
-        let state: Self =
+        let mut state: Self =
             serde_json::from_value(v.clone()).map_err(|e| format!("invalid kaitou state: {e}"))?;
         if state.schema_version > 1 {
             return Err("unsupported kaitou schema".into());
+        }
+        for motion in [&mut state.ui.unit_motion, &mut state.ui.cutin_motion] {
+            if !motion.sprites.is_empty() {
+                motion.player.sprites = std::mem::take(&mut motion.sprites);
+            }
         }
         Ok(state)
     }

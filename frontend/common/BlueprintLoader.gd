@@ -91,6 +91,23 @@ func apply_update(response: String) -> String:
 func policy_changed(snapshot: String) -> void:
 	render(BlueprintData.dict(JSON.parse_string(snapshot)))
 
+func apply_track(sprite: AoiSprite, key: String, data: Dictionary, values: Dictionary) -> void:
+	if values.has("track_order:" + key):
+		sprite.z_index += BlueprintData.integer(values["track_order:" + key])
+	var grid: Array = values.get("track_grid:" + key, [])
+	if not grid.is_empty():
+		var cells: Vector2i = Vector2i(BlueprintData.integer(grid[0]), BlueprintData.integer(grid[1]))
+		sprite.size = AoiSprite.logical(data) / Vector2(cells)
+		if data.has("texture"):
+			sprite.texture = AoiSprite.atlas(data, cells, BlueprintData.integer(grid[2]))
+	var offset: Array = values.get("track_offset:" + key, [0, 0])
+	sprite.position += Vector2(BlueprintData.number(offset[0]), BlueprintData.number(offset[1]))
+	var zoom: Array = values.get("track_scale:" + key, [1, 1])
+	sprite.scale = Vector2(BlueprintData.number(zoom[0]), BlueprintData.number(zoom[1]))
+	var tint: Array = values.get("track_color:" + key, [])
+	if not tint.is_empty():
+		sprite.modulate *= Color(BlueprintData.number(tint[0]), BlueprintData.number(tint[1]), BlueprintData.number(tint[2]), BlueprintData.number(tint[3]))
+
 func render(snapshot: Dictionary) -> void:
 	var started: int = Time.get_ticks_usec()
 	var changed: bool = generation != BlueprintData.integer(snapshot["policy_gen"])
@@ -330,6 +347,8 @@ func bind_node(node: Control, spec: Dictionary, item: String, fresh: bool) -> vo
 			if node is AoiSpriteButton and (node as AoiSpriteButton).disabled and not behind_dim(node):
 				(node as AoiSpriteButton).update_disabled_tint()
 			AoiSprite.place(node, BlueprintData.dict(spec["placement"]), data, values)
+			if kind == "TimelineTrack":
+				apply_track(node as AoiSprite, str(spec["track_key"]), data, values)
 		"Repeated":
 			repeat_items(node, spec, BlueprintData.array(lists[spec["list_key"]]))
 		"Variant":

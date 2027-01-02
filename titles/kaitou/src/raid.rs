@@ -509,7 +509,16 @@ fn effective_cards(
 
 fn power(r: &RaidState, t: &Tables, rt: Option<&RoomTypeDef>, fx: &Effects) -> (i32, ComboEval) {
     let cards = effective_cards(r, t, rt, fx);
-    let combos = combo_views(&cards, r.hand.len(), t);
+    score_cards(r, t, fx, &cards)
+}
+
+fn score_cards(
+    r: &RaidState,
+    t: &Tables,
+    fx: &Effects,
+    cards: &[ComboCardView],
+) -> (i32, ComboEval) {
+    let combos = combo_views(cards, r.hand.len(), t);
     (
         cards.iter().map(|c| c.power).sum::<i32>()
             + combos.power_bonus
@@ -704,7 +713,7 @@ pub fn apply_prepara_charge(
 
 pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Result<bool, String> {
     let guard = roll_guard(c, t, rng)?;
-    resolve_play(c, t, rng, guard)
+    resolve_play(c, t, rng, guard).map(|result| result.0)
 }
 
 // Roll once before the room script can suspend. The encounter ID travels with
@@ -773,7 +782,7 @@ pub(super) fn resolve_play(
     t: &Tables,
     rng: &mut Random,
     guard_id: Option<i32>,
-) -> Result<bool, String> {
+) -> Result<(bool, Vec<ComboCardView>, i32), String> {
     let r = c.raid.as_ref().ok_or("not in raid")?;
     let room = current_room(r, t).ok_or("invalid room")?;
     let guard = guard_id
@@ -790,9 +799,11 @@ pub(super) fn resolve_play(
     }
     let rt = guard.or_else(|| obstacle(room, t));
     let target = difficulty(c, r, t, rt, room, &fx).total();
-    let (total_power, combos) = power(r, t, rt, &fx);
+    let cards = effective_cards(r, t, rt, &fx);
+    let (total_power, combos) = score_cards(r, t, &fx, &cards);
+    let margin = total_power.saturating_sub(target);
     let success = total_power >= target;
-    let score = turn_score(c, r, t, rt, total_power - target);
+    let score = turn_score(c, r, t, rt, margin);
     let r = c.raid.as_mut().unwrap();
     let (played, kept): (Vec<_>, _) = std::mem::take(&mut r.hand)
         .into_iter()
@@ -899,7 +910,7 @@ pub(super) fn resolve_play(
         r.finished = true;
         confiscate(r, &mut c.trea_slots);
     }
-    Ok(r.finished)
+    Ok((r.finished, cards, margin))
 }
 
 pub fn retreat_raid(c: &mut CampaignState) -> Result<(), String> {
