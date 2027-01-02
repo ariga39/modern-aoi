@@ -444,6 +444,13 @@ impl AoiBridge {
     }
     #[func]
     fn load_sprite(&mut self, archive: GString, entry: GString) -> VarDictionary {
+        self.sprite(archive, entry, true)
+    }
+    #[func]
+    fn load_transient_sprite(&mut self, archive: GString, entry: GString) -> VarDictionary {
+        self.sprite(archive, entry, false)
+    }
+    fn sprite(&mut self, archive: GString, entry: GString, cache: bool) -> VarDictionary {
         let Some(rt) = &mut self.runtime else {
             return VarDictionary::new();
         };
@@ -465,7 +472,9 @@ impl AoiBridge {
             .and_then(|sprite| media::upload(sprite, key.0))
         {
             Ok(data) => {
-                rt.cache.insert(key, data.duplicate_shallow());
+                if cache {
+                    rt.cache.insert(key, data.duplicate_shallow());
+                }
                 data
             }
             Err(e) => {

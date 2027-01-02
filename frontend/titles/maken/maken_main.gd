@@ -2,6 +2,8 @@ extends "res://common/AoiViewportShell.gd"
 
 var note_dialog: ConfirmationDialog
 var note: LineEdit
+const BoardView = preload("res://titles/maken/battle_map.gd")
+var board: BoardView
 
 func _init() -> void:
 	title_id = "maken"
@@ -55,6 +57,16 @@ func _key_pressed(code: Key) -> bool:
 func _sync_page() -> void:
 	super._sync_page()
 	var values: Dictionary = loader.view["values"]
+	if values.has("board"):
+		if not board:
+			board = BoardView.new()
+			add_child(board)
+			move_child(board, 0)
+		board.bind(loader, BlueprintData.dict(values["board"]))
+	elif board:
+		board.hide()
+		board.queue_free()
+		board = null
 	for key: String in BlueprintData.dict(loader.view["tracks"]):
 		var portrait: Control = loader.get_node_or_null(NodePath(key)) as Control
 		if portrait != null:

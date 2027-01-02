@@ -529,27 +529,28 @@ impl Data {
                 .and_then(|t| t.rows().find(|s| name(s, 1) == key))
         {
             let scale = int(curve, 2);
-            let percent = if level <= int(curve, 3) {
-                int(curve, 10)
-            } else if level >= int(curve, 9) {
-                int(curve, 16)
-            } else {
-                let j = (3..9)
-                    .find(|&j| level < int(curve, j + 1))
-                    .ok_or_else(|| VmError::Invalid("invalid item curve".into()))?;
-                interpolate(
-                    level,
-                    int(curve, j),
-                    int(curve, j + 1),
-                    int(curve, j + 7),
-                    int(curve, j + 8),
-                    scale,
-                )
-            };
+            let percent = sample(curve, level);
             return Ok(interpolate(percent, 0, 100, low, high, scale));
         }
         Ok(interpolate(level, first, last, low, high, 0))
     }
+}
+pub(super) fn sample(curve: &[Cell], level: i32) -> i32 {
+    if level <= int(curve, 3) {
+        return int(curve, 10);
+    }
+    if level >= int(curve, 9) {
+        return int(curve, 16);
+    }
+    let j = (3..8).find(|&j| level < int(curve, j + 1)).unwrap_or(8);
+    interpolate(
+        level,
+        int(curve, j),
+        int(curve, j + 1),
+        int(curve, j + 7),
+        int(curve, j + 8),
+        int(curve, 2),
+    )
 }
 fn interpolate(x: i32, a: i32, b: i32, low: i32, high: i32, mode: i32) -> i32 {
     if a == b {

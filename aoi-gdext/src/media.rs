@@ -9,6 +9,7 @@ use symphonia::{
 };
 
 pub struct Sprite {
+    cell: [f32; 2],
     logical: [usize; 2],
     frame: [usize; 2],
     origin: [f32; 2],
@@ -34,6 +35,7 @@ pub fn decode(read: &Reader, id: &MediaId, source: Source) -> Result<Sprite> {
             px.swap(0, 2)
         }
         return Ok(Sprite {
+            cell: raster.cell,
             logical: [raster.width, raster.height],
             frame: raster.frame,
             origin: raster.origin,
@@ -50,6 +52,7 @@ pub fn decode(read: &Reader, id: &MediaId, source: Source) -> Result<Sprite> {
         Source::Archive => unreachable!(),
     };
     Ok(Sprite {
+        cell: h.cell,
         logical: [h.width, h.height],
         frame: h.frame,
         origin: h.origin,
@@ -60,6 +63,7 @@ pub fn decode(read: &Reader, id: &MediaId, source: Source) -> Result<Sprite> {
 
 pub fn upload(sprite: Sprite, generation: u64) -> Result<VarDictionary> {
     let Sprite {
+        cell,
         logical,
         frame,
         origin,
@@ -67,6 +71,7 @@ pub fn upload(sprite: Sprite, generation: u64) -> Result<VarDictionary> {
         pixels,
     } = sprite;
     let mut data = vdict! {
+        "cell_w" => cell[0], "cell_h" => cell[1],
         "policy_gen" => generation as i64,
         "logical_w" => logical[0] as i64, "logical_h" => logical[1] as i64,
         "frame_w" => frame[0] as i64, "frame_h" => frame[1] as i64,

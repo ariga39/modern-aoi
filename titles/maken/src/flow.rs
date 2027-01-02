@@ -5,14 +5,14 @@ use aoi_core::{
 };
 use campaign::{CampaignState, Slot, int, name as label};
 use screens::{EXTRA, OFFICE, TABS};
-fn number(p: &Progress, index: u16) -> i32 {
+pub(super) fn number(p: &Progress, index: u16) -> i32 {
     p.vm.vars
         .scenario
         .get(&(2 << 16 | u32::from(index)))
         .copied()
         .unwrap_or(0)
 }
-fn enabled(p: &Progress, index: i32) -> bool {
+pub(super) fn enabled(p: &Progress, index: i32) -> bool {
     (0..5000).contains(&index)
         && p.vm
             .vars
@@ -124,7 +124,12 @@ impl Data {
                 ]
             }
             "Office" | "Dungeon" => {
-                if !policy.active
+                if name == "Dungeon"
+                    && let Some(board) = self.board_view(p)
+                {
+                    v.values.insert("board".into(), board);
+                    a.insert("board:select".into());
+                } else if !policy.active
                     && let Some(m) =
                         self.media
                             .sprite(p.title_state["office_bg"].as_str().unwrap_or(
@@ -522,6 +527,10 @@ impl Data {
         let mut audio = vec![];
         let mut run = false;
         match target {
+            "board:select" if screen(p) == "Dungeon" => {
+                let pos = serde_json::from_value(action.value.clone())?;
+                self.select_tile(p, pos)?;
+            }
             "logo:skip" | "tick" if screen(p) == "Logo" => {
                 if target == "tick" {
                     p.elapsed = p
@@ -548,6 +557,8 @@ impl Data {
                 };
                 reset(p, route);
                 if route == "Start" {
+                    p.vm.vars.set((4, 0), 1);
+                    p.vm.vars.set((4, 1), 1);
                     p.title_state["carryover"] = profile.global.title_global["carryover"].clone();
                     p.vm.vars.set((2, 303), 1);
                     if self.by_id("numdata.obj", 210).is_some() {
@@ -991,6 +1002,26 @@ impl Data {
             .find(|r| int(r, 5) == n && enabled(p, int(r, 4)))
     }
     fn enter_dungeon(&self, p: &mut Progress, r: &[aoi_assets::obj::Cell]) -> Result<()> {
+        let mut c = CampaignState::read(&p.title_state)?;
+        if enabled(p, 50) {
+            let previous = number(p, 213);
+            for (key, source) in [
+                (203, 280),
+                (204, 281),
+                (211, 282),
+                (212, 283),
+                (213, 284),
+                (205, 285),
+            ] {
+                p.vm.vars.set((2, key), number(p, source));
+            }
+            if number(p, 205) == 7 && number(p, 213) == -1 {
+                p.vm.vars.set((2, 213), previous);
+            }
+            p.vm.vars.set((2, 210), -1);
+            p.vm.vars.set((4, 50), 0);
+            c.warp = None;
+        }
         let selected = |key, default| match number(p, key) {
             -1 => default,
             n => n,
@@ -1022,7 +1053,7 @@ impl Data {
         ] {
             p.vm.vars.set((2, k), n);
         }
-        let mut c = CampaignState::read(&p.title_state)?;
+        self.enter_board(p)?;
         let count = c.visits.entry(int(r, 0)).or_default();
         *count = count.saturating_add(1);
         c.store(&mut p.title_state);

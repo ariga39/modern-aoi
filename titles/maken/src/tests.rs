@@ -810,7 +810,13 @@ fn campaign_fixture(root: &Path) -> Result<Data> {
             (27, "10"),
         ]],
     );
-    insert("unit.obj", &[&[(0, "7"), (1, "Scout")]]);
+    insert(
+        "unit.obj",
+        &[
+            &[(0, "7"), (1, "Scout")],
+            &[(0, "1"), (1, "Leader"), (8, "1"), (9, "1")],
+        ],
+    );
     insert("succeed.obj", &[&[(0, "F88")]]);
     insert(
         "training.obj",
@@ -846,6 +852,7 @@ fn campaign_fixture(root: &Path) -> Result<Data> {
             ],
             &[(0, "150"), (2, "4"), (3, "2"), (4, "4")],
             &[(0, "210"), (2, "1")],
+            &[(0, "262"), (3, "5"), (10, "3")],
         ],
     );
     data.tables.insert(
@@ -1071,6 +1078,38 @@ fn carryover_apply_restores_globals_independently_of_minimap() -> Result<()> {
 fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
     use Value::{Integer as N, Omitted as O, Text as T, Variable as V};
     let mut d = campaign_fixture(root)?;
+    let mut text = String::from("VER 100\nPIC 8 9\nPLA 0 -1 -1 -1 -1 -1 -1 -1 -1\n");
+    for i in 0..225 {
+        let ally = i32::from(i == 112);
+        let height = if i == 97 { 3 } else { 0 };
+        let gate = if i == 111 { 99 } else { 0 };
+        let prop = if i == 113 { 5 } else { 0 };
+        let event = i32::from(i == 127);
+        text.push_str(&format!(
+            "PT {i} 1 {ally} 0 0 0 1 {height} {prop} 2 {gate} 0 {event}\n"
+        ));
+    }
+    volume(
+        &root.join("bmdata.vfs"),
+        0,
+        &[
+            ("bm_01042.txt", text.into_bytes()),
+            ("bm_01042.bak", vec![]),
+        ],
+    )?;
+    volume(
+        &root.join("bmap.vfs"),
+        0,
+        &[
+            ("bmap0009.agf", vec![]),
+            ("b_obj005.agf", vec![]),
+            ("b_obj005aa.agf", vec![]),
+        ],
+    )?;
+    let mount = (CONFIG.mount)(root)?;
+    d.media = media::Catalog::load(&mount)?;
+    d.media.files.insert("adv_c01.agf".into(), "chipb".into());
+    d.maps = battle_map::load(&mount, &d.media)?;
     let mut init = vec![op(Opcode::Evntset, vec![N(0), T("0m0.box".into())])];
     for flag in [11, 12, 13, 15, 20, 21, 22, 23, 91] {
         let mut set = op(Opcode::Set, vec![V(flag), N(1)]);
@@ -1102,6 +1141,64 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
     let mut profile = Profile::open(profile)?;
     profile.global.vars.insert((0x44 << 16) | 10, 1);
     GameSession::new(Box::new(d), profile, Default::default(), Default::default())
+}
+
+#[test]
+fn dungeon_board_movement_and_reload() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let open = || office_session(root.path(), profile.path());
+    let mut s = open()?;
+    send(&mut s, "logo:skip", 0, "Title");
+    send(&mut s, "title:start", 0, "Office");
+    send(&mut s, "Map", 0, "Map");
+    let v = send(&mut s, "enter:1", 0, "Dungeon");
+    let b = &v.values["board"];
+    assert_eq!(b["player"], 112);
+    assert_eq!(b["id"], 1042);
+    assert!(b["background"].is_null());
+    let sprites = &b["sprites"];
+    assert_eq!(sprites[0]["layers"][0]["entry"], "b_obj005aa.agf");
+    assert_eq!(sprites[0]["pos"], json!([58, 407]));
+    assert_eq!(sprites[1]["animated"], true);
+    assert_eq!(sprites[2]["layers"][0]["entry"], "b_obj005.agf");
+    let cost = |i: i32| {
+        &b["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["index"] == i)
+            .unwrap()["cost"]
+    };
+    assert!(cost(97).is_null());
+    assert!(cost(111).is_null());
+    assert!(cost(127).is_null());
+    assert_eq!(cost(115), 3);
+    assert!(cost(116).is_null());
+    for expected in [112, 113] {
+        let step = s.dispatch(SemanticAction {
+            target: "board:select".into(),
+            value: json!([58, 435]),
+            ..Default::default()
+        });
+        assert!(step.diag.accepted, "{}", step.diag.reason);
+        assert_eq!(step.view.projection.values["board"]["player"], expected);
+    }
+    send(&mut s, "open:save", 0, "Save");
+    send(&mut s, "slot:0", 0, "Save");
+    let saved = s.dispatch(SemanticAction {
+        target: "save:confirm".into(),
+        value: json!("Test"),
+        ..Default::default()
+    });
+    assert!(saved.diag.accepted);
+    drop(s);
+    let mut s = open()?;
+    send(&mut s, "logo:skip", 0, "Title");
+    send(&mut s, "title:load", 0, "Load");
+    let v = send(&mut s, "slot:0", 0, "Dungeon");
+    assert_eq!(v.values["board"]["player"], 113);
+    Ok(())
 }
 
 #[test]
