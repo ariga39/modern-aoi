@@ -6,6 +6,12 @@ use serde_json::Value;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TitleGlobal {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub puzzle: Vec<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub puzzle_mode: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub puzzle2: Vec<bool>,
     pub loot_counts: std::collections::BTreeMap<i32, i32>,
     pub ng_plus_carryover: i32,
     pub card_combo_counts: std::collections::BTreeMap<i32, i32>,
@@ -14,6 +20,15 @@ pub struct TitleGlobal {
 }
 
 impl TitleGlobal {
+    pub(super) fn title_tiles(&self) -> Option<&[bool]> {
+        let board = match self.puzzle_mode.unwrap_or(2) {
+            2 => &self.puzzle,
+            3 => &self.puzzle2,
+            _ => return None,
+        };
+        (board.len() == 143).then_some(board)
+    }
+
     pub(super) fn merge_into(value: &Value, c: &mut CampaignState) -> Result<()> {
         let global: Self = extension(value)?;
         c.ng_plus_carryover = c.ng_plus_carryover.max(global.ng_plus_carryover);
@@ -44,6 +59,8 @@ pub struct TitleSettings {
     pub right_click_hide: bool,
     pub cursor_hide: u8,
     pub auto_mouse: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_manual_slot: Option<u8>,
     pub confirm_level: u8,
     pub popup_speed: u8,
     pub inactive_audio: u8,
@@ -63,6 +80,7 @@ impl Default for TitleSettings {
             right_click_hide: false,
             cursor_hide: 4,
             auto_mouse: false,
+            last_manual_slot: None,
             confirm_level: 0,
             popup_speed: 2,
             inactive_audio: 0,

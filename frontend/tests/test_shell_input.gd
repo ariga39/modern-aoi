@@ -52,6 +52,12 @@ func _run() -> void:
 		await process_frame
 	await process_frame
 	_check(loader.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Loader blocks clicks")
+	var target: Dictionary = {"cursor_target": "play"}
+	_check(shell._entry_button(target) == null, "Mid-screen toggle moved cursor")
+	target["cursor_page"] = 1
+	_check(shell._entry_button(target) != null, "Missing entry button")
+	_check(shell._entry_button(target) == null, "Repeated cursor warp")
+	_check(shell._entry_button({"cursor_target": "missing"}) == null, "Unknown cursor target")
 	var system_lang: String = OS.get_locale().left(2).to_lower()
 	_check(shell.active_ui_lang == (system_lang if system_lang in ["zh", "ja"] else "en"), "CLI system locale")
 	_key(KEY_F1)

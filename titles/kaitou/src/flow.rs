@@ -2,7 +2,7 @@ use super::{
     Data,
     blueprints::option_buttons,
     flow_extra, flow_office, flow_raid, script_flow,
-    state::{KaitouState, ModalState, Screen, ScriptOwner, TitleSettings, extension},
+    state::{KaitouState, ModalState, Screen, ScriptOwner, TitleGlobal, TitleSettings, extension},
 };
 use aoi_core::{
     adapter::Result,
@@ -117,6 +117,73 @@ fn manual_note(save: &aoi_core::profile::Save) -> &str {
     }
 }
 
+fn cursor_target(
+    st: &KaitouState,
+    p: &Progress,
+    profile: &Profile,
+    proj: &TitleProjection,
+    slot_row: u8,
+    last_manual: Option<u8>,
+) -> Option<String> {
+    let enabled = |target: &str| proj.available_actions.contains(target);
+    let target = match st.modal {
+        ModalState::Confirm { .. } => "modal:confirm".into(),
+        ModalState::SaveNoteInput { .. } => return None,
+        ModalState::None if st.office.detail.is_some() => return None,
+        ModalState::None => match st.screen {
+            Screen::Title if last_manual.is_some() => "open:load".into(),
+            Screen::Title => "route:new_game".into(),
+            Screen::OfficeWnd => "office:tab_gather".into(),
+            Screen::OfficeGatherMap => {
+                let preferred = p.vm.vars.scenario.get(&((2 << 16) | 155));
+                let building = st
+                    .campaign
+                    .buildings
+                    .iter()
+                    .filter(|b| b.is_open())
+                    .min_by_key(|b| Some(&b.id) != preferred)?;
+                format!("office:select:{}", building.id)
+            }
+            Screen::OfficeMapView if st.office.view_only => "back".into(),
+            Screen::OfficeMapView if !st.office.browse => "map:confirm".into(),
+            Screen::PreparaWnd => std::iter::once(st.prepara_selected)
+                .chain(0..9)
+                .map(|i| format!("prepara:pick:{i}"))
+                .find(|t| enabled(t))?,
+            Screen::RankingWnd => "ranking:close".into(),
+            Screen::KeyConfig => "keyconfig:back".into(),
+            Screen::OptionWnd if st.nav_stack.last() == Some(&Screen::Title) => "open:title".into(),
+            Screen::OptionWnd => "back".into(),
+            Screen::SaveLoadWnd => format!("slot:select:{slot_row}"),
+            Screen::ExtraMain => [
+                "cg",
+                "evnt_a",
+                "sound",
+                "evnt_b",
+                "combos",
+                "treasures",
+                "hint",
+            ]
+            .iter()
+            .enumerate()
+            .find_map(|(i, name)| {
+                let flag = (68 << 16) | (20 + i as u32);
+                (profile.global.vars.get(&flag).copied().unwrap_or_default() != 0)
+                    .then(|| format!("extra:{name}"))
+            })?,
+            Screen::ExtraSound => format!("extra:bgm:{}", st.sound_track),
+            Screen::ExtraCg if st.active_cg.is_none() && proj.lists["cg_page"].first()?.enabled => {
+                "extra:cg_view".into()
+            }
+            Screen::ExtraEvnt if proj.lists["event_page"].first()?.enabled => {
+                "extra:evnt_play".into()
+            }
+            _ => return None,
+        },
+    };
+    enabled(&target).then_some(target)
+}
+
 pub fn project_session(
     data: &Data,
     p: &Progress,
@@ -125,6 +192,7 @@ pub fn project_session(
     translations: &Translations,
 ) -> TitleProjection {
     let st = KaitouState::from_progress(p).unwrap_or_default();
+    let mut cursor_row = 0;
     let mut values: BTreeMap<String, Value> = BTreeMap::new();
     values.insert(
         "wait_active".into(),
@@ -441,9 +509,15 @@ pub fn project_session(
             values.insert("extra_unlocked".into(), extra_unlocked.into());
             let mut tiles = Vec::new();
             if let Some(btn) = st.ui.title_hover {
+                let global: TitleGlobal =
+                    extension(&profile.global.title_global).unwrap_or_default();
+                let board = global.title_tiles();
                 for i in 0..143 {
                     let mut tile = ListItem::new(format!("tile_{i}"), i.to_string(), "");
-                    tile.enabled = (i % 13 + 2 * (i / 13) + usize::from(btn)) % 7 < 3;
+                    tile.enabled = match board {
+                        Some(tiles) => tiles[i],
+                        None => (i % 13 + 2 * (i / 13) + usize::from(btn)) % 7 < 3,
+                    };
                     tiles.push(tile);
                 }
             }
@@ -589,6 +663,7 @@ pub fn project_session(
             } else {
                 st.saveload_page * 10
             };
+            values.insert("cursor_page".into(), base.into());
             let mut rows = Vec::new();
             let mut selected = None;
             let (slot_label, auto_label, route_label, no_data, corrupt, season_label) = if zh {
@@ -603,6 +678,7 @@ pub fn project_session(
                     "シーズン",
                 )
             };
+            let mut newest = None;
             let mut preview = format!("{}  {no_data}", if zh { "当前" } else { "現在" });
             for i in 0..10u8 {
                 let slot = base + i;
@@ -615,6 +691,19 @@ pub fn project_session(
                 let manual = st.saveload_save_mode && !st.saveload_auto_mode;
                 let (label, enabled) = match &result {
                     Ok(Some(save)) => {
+                        let sequence = save
+                            .progress
+                            .vm
+                            .vars
+                            .scenario
+                            .get(&((2 << 16) | 3))
+                            .copied()
+                            .unwrap_or_default();
+                        let priority = (options.last_manual_slot == Some(slot), sequence);
+                        if newest.is_none_or(|n| priority > n) {
+                            newest = Some(priority);
+                            cursor_row = i;
+                        }
                         let label = if policy.notes_hidden() {
                             format!("{name} [{}]", if zh { "已隐藏" } else { "非表示" })
                         } else if slot >= 100 || manual_note(save).is_empty() {
@@ -654,6 +743,15 @@ pub fn project_session(
                     {
                         preview = format!("{name}: {route_label} — {}", save.note);
                     }
+                }
+                if row.selected
+                    && let Some(time) = selected
+                        .as_ref()
+                        .and_then(|s| s.saved_at)
+                        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+                {
+                    let local = time.to_zoned(jiff::tz::TimeZone::system());
+                    preview = format!("{}  {preview}", local.strftime("%Y-%m-%d %H:%M"));
                 }
                 rows.push(row);
                 values.insert(format!("slot_label_{i}"), label.into());
@@ -837,6 +935,15 @@ pub fn project_session(
         translations,
         &mut proj,
     );
+    if options.auto_mouse
+        && let Some(target) =
+            cursor_target(&st, p, profile, &proj, cursor_row, options.last_manual_slot)
+    {
+        if target == "office:select:21" {
+            proj.values.insert("cursor_offset".into(), json!([150, 51]));
+        }
+        proj.values.insert("cursor_target".into(), target.into());
+    }
     for &(key, action) in nav_aliases(&st.screen) {
         if proj.available_actions.contains(action) {
             proj.available_actions.insert(key.into());
@@ -1266,6 +1373,10 @@ pub fn apply_session(
                 let mut saved_progress = p.clone();
                 saved_progress.title_state = saved_st.to_value()?;
                 profile.save(slot, note, &saved_progress)?;
+                let mut settings: TitleSettings = extension(&profile.settings.title_settings)?;
+                settings.last_manual_slot = Some(slot);
+                profile.settings.title_settings = serde_json::to_value(settings)?;
+                profile.settings_changed()?;
                 profile.flush()?;
             }
             ModalState::None => return Err("no active modal".into()),
@@ -1399,6 +1510,34 @@ mod tests {
         p: Progress,
         profile: Profile,
         _dir: tempfile::TempDir,
+    }
+
+    #[test]
+    fn auto_mouse_targets_only_active_windows() {
+        let mut r = Run::new(Screen::RankingWnd);
+        assert!(!r.view().values.contains_key("cursor_target"));
+        r.profile.settings.title_settings = json!({"auto_mouse":true});
+        assert_eq!(r.view().values["cursor_target"], "ranking:close");
+        let mut st = KaitouState::from_progress(&r.p).unwrap();
+        st.modal = ModalState::Confirm {
+            message: String::new(),
+            action: "confirm:nop".into(),
+        };
+        r.p.title_state = st.to_value().unwrap();
+        assert_eq!(r.view().values["cursor_target"], "modal:confirm");
+        st.modal = ModalState::SaveNoteInput {
+            slot: 0,
+            has_existing: false,
+        };
+        r.p.title_state = st.to_value().unwrap();
+        assert!(!r.view().values.contains_key("cursor_target"));
+        st.reset_nav(Screen::OfficeWnd);
+        r.p.title_state = st.to_value().unwrap();
+        assert_eq!(r.view().values["cursor_target"], "office:tab_gather");
+        st.reset_nav(Screen::MessageWnd);
+        r.p.title_state = st.to_value().unwrap();
+        r.p.boundary = Boundary::Choices(vec![]);
+        assert!(!r.view().values.contains_key("cursor_target"));
     }
 
     impl Run {

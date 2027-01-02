@@ -131,6 +131,7 @@ fn globals(data: &Data, bytes: &[u8], profile: &mut Profile) -> Result<()> {
         g.unlocked.insert("extra".into());
     }
     let mut title: TitleGlobal = extension(&g.title_global)?;
+    title.puzzle_mode.get_or_insert(word(bytes, 112) as u32);
     title.ng_plus_carryover = title.ng_plus_carryover.max(number(bytes, 168));
     counts(bytes, 2768, 20, &mut title.card_combo_counts)?;
     counts(bytes, 2848, 40, &mut title.res_combo_counts)?;
@@ -163,6 +164,9 @@ fn settings(bytes: &[u8], profile: &mut Profile) -> Result<()> {
     title.right_click_hide = bytes[9] == 0;
     title.cursor_hide = bytes[10];
     title.auto_mouse = bytes[11] != 0;
+    if title.last_manual_slot.is_none() && word(bytes, 96) != 0 && word(bytes, 100) < 100 {
+        title.last_manual_slot = Some(word(bytes, 100) as u8);
+    }
     title.confirm_level = bytes[12];
     title.popup_speed = bytes[13];
     title.inactive_audio = bytes[18];
@@ -178,11 +182,15 @@ fn settings(bytes: &[u8], profile: &mut Profile) -> Result<()> {
 
 fn slot(data: &Data, bytes: &[u8], profile: &Profile) -> Result<(String, Progress)> {
     let counters = |i: usize| number(bytes, COUNTERS + i * 4);
-    if counters(0) != i32::MAX || counters(2) <= 0 {
+    if counters(0) != i32::MAX {
         return Err(INVALID.into());
     }
-    if counters(5) != 1 {
-        return Err("unsupported_checkpoint".into());
+    // Zero marks an inactive slot. Mode 99 starts the prologue from its entry point.
+    // Only the office is a resumable save boundary without a script frame.
+    match counters(5) {
+        1 => {}
+        0 => return Err("invalid_slot_data".into()),
+        _ => return Err("unsupported_checkpoint".into()),
     }
     let t = &data.tables;
     let week = counters(30) as usize;
@@ -385,6 +393,26 @@ fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(fs::read(path)?))
 }
 
+fn puzzle_board(bytes: &[u8]) -> Result<Vec<bool>> {
+    // The last payload byte pads the 13 by 11 tile grid to a word boundary.
+    if bytes.len() != 160
+        || &bytes[144..148] != b"DAT\0"
+        || word(bytes, 148) != 143
+        || word(bytes, 152) != 143
+        || word(bytes, 156) != 0
+    {
+        return Err(INVALID.into());
+    }
+    bytes[..143]
+        .iter()
+        .map(|&b| match !b {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(INVALID.into()),
+        })
+        .collect()
+}
+
 pub(super) fn import(
     data: &Data,
     source: &Path,
@@ -424,6 +452,23 @@ pub(super) fn import(
     if invalid {
         return Err("invalid original options".into());
     }
+    let mut title: TitleGlobal = extension(&profile.global.title_global)?;
+    for (name, board) in [
+        ("puzzle.dat", &mut title.puzzle),
+        ("puzzle2.dat", &mut title.puzzle2),
+    ] {
+        if let Some(bytes) = read_file(&source.join(name))? {
+            // Tiles can be hidden again. Never union two snapshots.
+            let imported = puzzle_board(&bytes)?;
+            if board.is_empty() || options.overwrite_existing_slots {
+                *board = imported;
+            }
+            found = true;
+        }
+    }
+    if !title.puzzle.is_empty() || !title.puzzle2.is_empty() {
+        profile.global.title_global = serde_json::to_value(title)?;
+    }
     for n in 0u8..110 {
         let file = if n < 100 {
             path(&format!("{n:02}.dat"))
@@ -441,7 +486,12 @@ pub(super) fn import(
             let bytes = read_file(&file)?.ok_or(INVALID)?;
             let raw = unpack(&bytes, SLOT).ok_or("invalid_slot_data")?;
             let (note, p) = slot(data, &raw, profile)?;
-            profile.save(n, note, &p)?;
+            let saved_at =
+                (i64::from(number(&raw, COUNTERS + 4)) << 32) | word(&raw, COUNTERS + 8) as i64;
+            if saved_at <= 0 || jiff::Timestamp::from_second(saved_at).is_err() {
+                return Err("invalid_slot_data".into());
+            }
+            profile.save_with_timestamp(n, note, &p, Some(saved_at))?;
             Ok(())
         })();
         match result {
@@ -537,6 +587,132 @@ mod tests {
         }
         packed(&b)
     }
+    #[test]
+    fn puzzle_boards_and_slot_time_survive_import() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let dest = tempfile::tempdir()?;
+        let mut board = vec![255; 144];
+        board.extend_from_slice(b"DAT\0");
+        for n in [143u32, 143, 0] {
+            board.extend(n.to_le_bytes());
+        }
+        board[0] = 254;
+        fs::write(source.path().join("puzzle.dat"), &board)?;
+        board[142] = 254;
+        fs::write(source.path().join("puzzle2.dat"), &board)?;
+        let mut opt = vec![0; OPTIONS];
+        opt[11] = 1;
+        put(&mut opt, 112, 3);
+        put(&mut opt, 96, 1);
+        put(&mut opt, 100, 4);
+        fs::write(
+            source.path().join(format!("{}.opt", CONFIG.name)),
+            packed(&opt),
+        )?;
+        let mut slot = office();
+        put(&mut slot, 21 + COUNTERS + 4, 1);
+        put(&mut slot, 21 + COUNTERS + 8, 0x80000000);
+        fs::write(source.path().join(format!("{}04.dat", CONFIG.name)), &slot)?;
+        let mut profile = Profile::open(dest.path())?;
+        import(
+            &sample(),
+            source.path(),
+            &mut profile,
+            &ImportOptions {
+                import_options: true,
+                ..Default::default()
+            },
+            &mut Default::default(),
+        )?;
+        profile.flush()?;
+        profile.settings_changed()?;
+        let profile = Profile::open(dest.path())?;
+        let g = &profile.global.title_global;
+        assert_eq!(g["puzzle"][0], true);
+        assert_eq!(g["puzzle"][142], false);
+        assert_eq!(g["puzzle2"][142], true);
+        let save = profile.load(4)?.unwrap();
+        assert_eq!(save.saved_at, Some(0x180000000));
+        let mut state = KaitouState {
+            screen: Screen::Title,
+            ..Default::default()
+        };
+        state.ui.title_hover = Some(1);
+        let project = |state: &KaitouState| {
+            crate::flow::project_session(
+                &sample(),
+                &Progress {
+                    title_state: state.to_value().unwrap(),
+                    ..Default::default()
+                },
+                &profile,
+                &Default::default(),
+                &Default::default(),
+            )
+        };
+        let title = project(&state);
+        assert_eq!(title.values["cursor_target"], "open:load");
+        assert!(title.lists["title_tiles"][142].enabled);
+        assert_eq!(
+            title.lists["title_tiles"]
+                .iter()
+                .filter(|t| t.enabled)
+                .count(),
+            2
+        );
+        state.screen = Screen::SaveLoadWnd;
+        state.selected_slot = Some(4);
+        let view = project(&state);
+        assert_eq!(view.values["cursor_target"], "slot:select:4");
+        let time =
+            jiff::Timestamp::from_second(0x180000000)?.to_zoned(jiff::tz::TimeZone::system());
+        assert!(
+            view.values["selected_slot_info"]
+                .as_str()
+                .unwrap()
+                .starts_with(&time.strftime("%Y-%m-%d %H:%M").to_string())
+        );
+        assert_eq!(fs::read(source.path().join("puzzle2.dat"))?, board);
+        assert_eq!(
+            fs::read(source.path().join(format!("{}04.dat", CONFIG.name)))?,
+            slot
+        );
+        profile.save(4, String::new(), &save.progress)?;
+        assert_eq!(profile.load(4)?.unwrap().saved_at, None);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_bounds() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::open(dir.path())?;
+        let mut raw = unpack(&office(), SLOT).unwrap();
+        for (id, reason) in [
+            (0, "invalid_slot_data"),
+            (99, "unsupported_checkpoint"),
+            (2, "unsupported_checkpoint"),
+        ] {
+            put(&mut raw, COUNTERS + 20, id);
+            assert!(matches!(slot(&sample(),&raw,&profile), Err(e) if e.to_string()==reason));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_boards_are_rejected() {
+        assert!(puzzle_board(&[0; 159]).is_err());
+        let mut board = [255; 160];
+        board[144..148].copy_from_slice(b"DAT\0");
+        put(&mut board, 148, 143);
+        put(&mut board, 152, 143);
+        put(&mut board, 156, 0);
+        for index in [142, 144, 148, 152, 156] {
+            let mut broken = board;
+            broken[index] = 0x42;
+            assert!(puzzle_board(&broken).is_err());
+        }
+    }
+
     fn skill_data() -> Data {
         let mut data = sample();
         data.tables.stats = (0..18)

@@ -410,6 +410,7 @@ version = "0.1.0"
 dependencies = [
  "aoi-assets",
  "aoi-core",
+ "jiff 0.2.46",
  "proptest",
  "serde",
  "serde_json",

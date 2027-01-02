@@ -44,6 +44,9 @@ const SAVE_VERSION: u32 = 2;
 pub struct Save {
     version: u32,
     pub note: String,
+    /// Unix seconds from the source slot, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<i64>,
     pub progress: Progress,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -404,6 +407,15 @@ impl Profile {
         Ok(s)
     }
     pub fn save(&self, n: u8, note: String, progress: &Progress) -> Result<()> {
+        self.save_with_timestamp(n, note, progress, None)
+    }
+    pub fn save_with_timestamp(
+        &self,
+        n: u8,
+        note: String,
+        progress: &Progress,
+        saved_at: Option<i64>,
+    ) -> Result<()> {
         self.load(n)?;
         if !progress.valid_for_save() {
             return Err(ProfileError::InvalidProgress);
@@ -411,6 +423,7 @@ impl Profile {
         let save = Save {
             version: SAVE_VERSION,
             note,
+            saved_at,
             progress: progress.clone(),
         };
         if self.staged {
