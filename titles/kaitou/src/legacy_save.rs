@@ -466,14 +466,7 @@ fn slot(data: &Data, bytes: &[u8], profile: &Profile) -> Result<(String, Progres
     }
     let note = name(&bytes[NOTE..NOTE + 42])?;
     p.title_state = st.to_value()?;
-    Ok((
-        if note.is_empty() {
-            format!("Week {week}")
-        } else {
-            note
-        },
-        p,
-    ))
+    Ok((note, p))
 }
 
 pub(super) fn detect(game: &Path) -> Option<PathBuf> {
@@ -677,6 +670,7 @@ mod tests {
         let open = || {
             let mut data = sample();
             data.tables.treasures.push(crate::tables::TreasureDef {
+                desc: String::new(),
                 id: 1,
                 name: "Token".into(),
                 rank: 1,

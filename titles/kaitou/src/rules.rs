@@ -1021,6 +1021,7 @@ mod tests {
         });
         for id in 1..=8 {
             t.treasures.push(TreasureDef {
+                desc: String::new(),
                 id,
                 name: format!("Item {id}"),
                 rank: 0,

@@ -27,6 +27,61 @@ pub struct PlayedTurn {
     pub points: i32,
 }
 
+// Keep the judgment independent of the language used to display it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub enum RaidOutcome {
+    #[serde(alias = "Raid started")]
+    Started,
+    Cleared {
+        power: i32,
+        target: i32,
+    },
+    Blocked {
+        power: i32,
+        target: i32,
+        penalty: Option<String>,
+    },
+    #[serde(alias = "Deck exhausted - arrested!")]
+    Exhausted,
+    #[serde(alias = "Retreated safely")]
+    Retreated,
+    #[default]
+    Unknown,
+}
+
+impl RaidOutcome {
+    pub(super) fn load<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Current(RaidOutcome),
+            Legacy(String),
+        }
+        Ok(match Saved::deserialize(d)? {
+            Saved::Current(value) => value,
+            Saved::Legacy(raw) => Self::legacy(&raw).unwrap_or_default(),
+        })
+    }
+
+    // Decode the two old save-field layouts once, before UI projection.
+    fn legacy(raw: &str) -> Option<Self> {
+        if let Some(clear) = raw.strip_prefix("Cleared (") {
+            let (power, target) = clear.strip_suffix(')')?.split_once(" >= ")?;
+            return Some(Self::Cleared {
+                power: power.parse().ok()?,
+                target: target.parse().ok()?,
+            });
+        }
+        let (check, penalty) = raw.strip_prefix("Blocked (")?.split_once("): ")?;
+        let (power, target) = check.split_once(" < ")?;
+        Some(Self::Blocked {
+            power: power.parse().ok()?,
+            target: target.parse().ok()?,
+            penalty: (penalty != "Alarm").then(|| penalty.to_owned()),
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RaidState {
@@ -54,7 +109,8 @@ pub struct RaidState {
     pub room_clears: i32,
     pub alarms_triggered: i32,
     pub prepara_used: i32,
-    pub last_outcome: String,
+    #[serde(deserialize_with = "RaidOutcome::load")]
+    pub last_outcome: RaidOutcome,
     pub finished: bool,
     pub arrested: bool,
     pub difficulty_override: Option<i32>,

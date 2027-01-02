@@ -173,7 +173,8 @@ pub struct ScreenState {
     #[serde(default)]
     pub result_xp_gains: [i32; 5],
     pub result_room_clears: i32,
-    pub result_last_outcome: String,
+    #[serde(deserialize_with = "super::campaign::RaidOutcome::load")]
+    pub result_last_outcome: super::campaign::RaidOutcome,
     pub vigilance_raised: bool,
     pub result_points: [i32; 6],
     pub action_points: i32,

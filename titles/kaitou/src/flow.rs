@@ -104,6 +104,15 @@ fn restore_bindings(st: &mut KaitouState, profile: &Profile) -> Result<()> {
     }
     Ok(())
 }
+// Older manual saves used the internal route as the default note.
+fn manual_note(save: &aoi_core::profile::Save) -> &str {
+    if save.note == save.progress.route {
+        ""
+    } else {
+        &save.note
+    }
+}
+
 pub fn project_session(
     data: &Data,
     p: &Progress,
@@ -187,8 +196,10 @@ pub fn project_session(
                 ("confirm:quit", false) => "ゲームを終了しますか？".into(),
                 ("confirm:nop", true) => "操作说明：左键/空格推进，右键/Esc 返回或打开设置，F9 切换直播模式，F11 全屏。".into(),
                 ("confirm:nop", false) => "操作説明：左クリック/スペースで進む、右クリック/Escで戻るか設定を開く、F9で配信モード切替、F11で全画面。".into(),
-                (a, true) if a.starts_with("confirm:prepara:") => format!("确定执行「{message}」吗？"),
-                (a, false) if a.starts_with("confirm:prepara:") => format!("「{message}」でよろしいですか？"),
+                (a, _) if a.starts_with("confirm:prepara:") => {
+                    let name = translations.label("prepara.obj", message);
+                    if zh { format!("确定执行「{name}」吗？") } else { format!("「{name}」でよろしいですか？") }
+                }
                 _ => message.clone(),
             };
             variants.insert("modal_kind".into(), "confirm".into());
@@ -210,7 +221,11 @@ pub fn project_session(
                 )
             } else {
                 let default = if *has_existing {
-                    profile.load(*slot).ok().flatten().map(|s| s.note)
+                    profile
+                        .load(*slot)
+                        .ok()
+                        .flatten()
+                        .map(|s| manual_note(&s).to_owned())
                 } else {
                     None
                 };
@@ -220,7 +235,7 @@ pub fn project_session(
                     } else {
                         "セーブコメントを入力"
                     },
-                    default.unwrap_or_else(|| p.route.clone()),
+                    default.unwrap_or_default(),
                 )
             };
             values.insert("popup_message".into(), prompt.into());
@@ -572,34 +587,41 @@ pub fn project_session(
             };
             let mut rows = Vec::new();
             let mut selected = None;
-            let mut preview = if zh {
-                "当前  No Data"
+            let (slot_label, auto_label, route_label, no_data, corrupt, season_label) = if zh {
+                ("存档", "自动", "正篇", "暂无数据", "数据损坏", "赛季")
             } else {
-                "現在  No Data"
-            }
-            .to_string();
+                (
+                    "セーブ",
+                    "自動",
+                    "本編",
+                    "データなし",
+                    "破損データ",
+                    "シーズン",
+                )
+            };
+            let mut preview = format!("{}  {no_data}", if zh { "当前" } else { "現在" });
             for i in 0..10u8 {
                 let slot = base + i;
                 let name = if slot >= 100 {
-                    format!("Auto {:02}", slot - 100)
+                    format!("{auto_label} {:02}", slot - 100)
                 } else {
-                    format!("Slot {slot:02}")
+                    format!("{slot_label} {slot:02}")
                 };
                 let result = data.load_slot(profile, slot);
                 let manual = st.saveload_save_mode && !st.saveload_auto_mode;
                 let (label, enabled) = match &result {
                     Ok(Some(save)) => {
                         let label = if policy.notes_hidden() {
-                            format!("{name} [Hidden]")
-                        } else if slot >= 100 || save.note.is_empty() {
-                            format!("{name} ({})", save.progress.route)
+                            format!("{name} [{}]", if zh { "已隐藏" } else { "非表示" })
+                        } else if slot >= 100 || manual_note(save).is_empty() {
+                            format!("{name} ({route_label})")
                         } else {
                             format!("{name}: {}", save.note)
                         };
                         (label, true)
                     }
-                    Ok(None) => (format!("{name} - Empty"), manual),
-                    Err(_) => (format!("{name} [Corrupt]"), false),
+                    Ok(None) => (format!("{name} - {no_data}"), manual),
+                    Err(_) => (format!("{name} [{corrupt}]"), false),
                 };
                 let mut row = ListItem::new(format!("slot_{slot}"), "slot", &label);
                 row.enabled = enabled;
@@ -624,9 +646,9 @@ pub fn project_session(
                     if let Some(save) = &selected
                         && !policy.notes_hidden()
                         && slot < 100
-                        && !save.note.is_empty()
+                        && !manual_note(save).is_empty()
                     {
-                        preview = format!("{name}: {} — {}", save.progress.route, save.note);
+                        preview = format!("{name}: {route_label} — {}", save.note);
                     }
                 }
                 rows.push(row);
@@ -660,15 +682,15 @@ pub fn project_session(
                         .map(|d| format!("{} / {} / {}", d.year, d.month, d.week_of_month))
                         .unwrap_or_default();
                     format!(
-                        "Auto {:02}\n\nSeason {}\n\n{} P\n\n{}",
+                        "{auto_label} {:02}\n\n{season_label} {}\n\n{} P\n\n{}",
                         last_auto - 100,
                         c.season,
                         c.season_points,
                         date
                     )
                 }
-                Ok(None) => "No Data".into(),
-                Err(_) => "[Corrupt]".into(),
+                Ok(None) => no_data.into(),
+                Err(_) => format!("[{corrupt}]"),
             };
             values.insert("auto_summary".into(), summary.into());
             if current && saved.is_none() {
@@ -1220,7 +1242,7 @@ pub fn apply_session(
                 let existing = data.load_slot(profile, slot)?;
                 let note = match a.value.as_str() {
                     Some(text) if !text.is_empty() || !policy.notes_hidden() => text.to_owned(),
-                    _ => existing.map(|s| s.note).unwrap_or_else(|| p.route.clone()),
+                    _ => existing.map(|s| s.note).unwrap_or_default(),
                 };
                 st.modal = ModalState::None;
                 st.feedback = format!("saved:{slot}");
@@ -1801,6 +1823,67 @@ mod tests {
     }
 
     #[test]
+    fn save_labels_hide_route_defaults_and_keep_manual_notes() {
+        let mut r = Run::new(Screen::OfficeWnd);
+        r.p.boundary = Boundary::Custom("OfficeWnd".into());
+        r.p.checkpoint = Some("OfficeWnd".into());
+        r.profile.save(0, r.p.route.clone(), &r.p).unwrap();
+        r.profile.save(1, "memo".into(), &r.p).unwrap();
+        r.click("office:save");
+        r.click("slot:select:0");
+        let tr = Translations::parse("context\tsource\ttarget\nui\tmemo\tWrong").unwrap();
+        let localized =
+            |r: &Run| project_session(&r.data, &r.p, &r.profile, &Default::default(), &tr);
+        for (v, slot, empty, route) in [
+            (r.view(), "セーブ", "データなし", "本編"),
+            (localized(&r), "存档", "暂无数据", "正篇"),
+        ] {
+            assert_eq!(v.values["slot_label_0"], format!("{slot} 00 ({route})"));
+            assert_eq!(v.values["slot_label_1"], format!("{slot} 01: memo"));
+            assert_eq!(v.values["slot_label_2"], format!("{slot} 02 - {empty}"));
+            assert_eq!(v.values["auto_summary"], empty);
+            assert_eq!(v.values["selected_slot_info"], v.values["slot_label_0"]);
+        }
+        r.click("slot:commit");
+        assert_eq!(localized(&r).values["popup_input_default"], "");
+        r.click("modal:cancel");
+        r.click("slot:select:1");
+        r.click("slot:commit");
+        assert_eq!(localized(&r).values["popup_input_default"], "memo");
+    }
+
+    #[test]
+    fn speaker_uses_only_the_current_script_entry_in_dialogue_and_history() {
+        let mut r = Run::new(Screen::MessageWnd);
+        let line = aoi_core::vm::runtime::Message {
+            path: "sample.box/part".into(),
+            end: 7,
+            speaker: "Actor".into(),
+            text: "Hi".into(),
+            ..Default::default()
+        };
+        r.p.boundary = Boundary::Line(line.clone());
+        r.p.history.push(line);
+        let tr = Translations::parse(
+            "context\tsource\ttarget\nsample.box/part\tActor\t来客\nsample.box/part#7\tHi\t你好",
+        )
+        .unwrap();
+        let miss = Translations::parse("context\tsource\ttarget\nui\tActor\tWrong\nspeaker\tActor\tWrong\nsample.box/other\tActor\tWrong").unwrap();
+        for (tr, speaker, label) in [
+            (Translations::default(), "Actor", "Actor: Hi"),
+            (tr, "来客", "来客: 你好"),
+            (miss, "Actor", "Actor: Hi"),
+        ] {
+            let view =
+                |r: &Run| project_session(&r.data, &r.p, &r.profile, &Default::default(), &tr);
+            assert_eq!(view(&r).values["speaker"], speaker);
+            r.click("open:backlog");
+            assert_eq!(view(&r).lists["backlog"][0].label, label);
+            r.click("back");
+        }
+    }
+
+    #[test]
     fn manual_actions_never_modify_autosaves() {
         let mut r = Run::new(Screen::OfficeWnd);
         r.p.boundary = Boundary::Custom("OfficeWnd".into());
@@ -1812,14 +1895,14 @@ mod tests {
         r.click("slot:select:0");
         assert_eq!(
             r.view().values["selected_slot_info"],
-            "Slot 00: new_game — manual note"
+            "セーブ 00: 本編 — manual note"
         );
         r.click("saveload:toggle_auto");
-        assert_eq!(r.view().values["selected_slot_info"], "現在  No Data");
+        assert_eq!(r.view().values["selected_slot_info"], "現在  データなし");
         r.click("slot:select:0");
         assert_eq!(r.p.title_state["selected_slot"], 100);
         for key in ["selected_slot_info", "slot_label_0"] {
-            assert_eq!(r.view().values[key], "Auto 00 (new_game)");
+            assert_eq!(r.view().values[key], "自動 00 (本編)");
         }
         assert!(r.view().available_actions.contains("slot:commit"));
         assert!(!r.view().available_actions.contains("slot:delete"));
@@ -2193,6 +2276,7 @@ mod tests {
         t.buildings[0].id = 23;
         t.buildings[0].flag = 150;
         t.treasures.push(TreasureDef {
+            desc: String::new(),
             id: 1,
             name: "Token".into(),
             seasons: [1; 6],
@@ -3266,7 +3350,7 @@ mod tests {
             let v = r.view();
             assert_eq!(v.lists["slots"][0].enabled, target == "open:save");
             for (n, row) in v.lists["slots"].iter().enumerate().take(5).skip(2) {
-                assert_eq!(row.label, format!("Slot {n:02} [Corrupt]"));
+                assert_eq!(row.label, format!("セーブ {n:02} [破損データ]"));
                 assert!(!row.enabled);
                 r.p.title_state["selected_slot"] = json!(n);
                 assert!(!r.view().available_actions.contains("slot:commit"));
