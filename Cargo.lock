@@ -382,7 +382,6 @@ name = "aoi-core"
 version = "0.1.0"
 dependencies = [
  "aoi-assets",
- "proptest",
  "serde",
  "serde_json",
  "tempfile",
