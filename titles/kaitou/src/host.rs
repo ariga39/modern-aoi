@@ -1,6 +1,6 @@
 use super::{
     Data, agf,
-    campaign::{CampaignState, DeckCard},
+    campaign::{CG020, CampaignState, DeckCard},
     state::KaitouState,
 };
 use aoi_assets::aoimy01::{HostOpcode, Instruction, Opcode, Value};
@@ -166,12 +166,17 @@ fn execute_typed(
             stop = Some(Boundary::Custom("WeekEffect".into()));
         }
         0x83 => {
+            let bonus = vars
+                .global
+                .get(&CG020)
+                .copied()
+                .unwrap_or(c.ng_plus_carryover);
             for index in [20, 70] {
-                let value = vars.get((2, index)).saturating_add(c.ng_plus_carryover);
+                let value = vars.get((2, index)).saturating_add(bonus);
                 vars.set((2, index), value);
             }
-            c.total_points = c.total_points.saturating_add(c.ng_plus_carryover);
-            c.carryover_points = c.carryover_points.saturating_add(c.ng_plus_carryover);
+            c.total_points = c.total_points.saturating_add(bonus);
+            c.carryover_points = c.carryover_points.saturating_add(bonus);
         }
         0x94..=0x98 => {
             let id = vars.number(&args[0])?;

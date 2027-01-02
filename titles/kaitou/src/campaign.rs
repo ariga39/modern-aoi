@@ -61,6 +61,8 @@ pub struct RaidState {
     pub power_bonus: i32,
 }
 
+pub(crate) const CG020: u32 = (0x42 << 16) | 20;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CampaignState {
     pub week: usize,
@@ -68,6 +70,8 @@ pub struct CampaignState {
     pub total_points: i32,
     pub season_points: i32,
     pub carryover_points: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scripted_award: Option<i32>,
     pub player_rank: i32,
     pub ranking_published: bool,
     pub levels: Vec<usize>,
@@ -116,6 +120,7 @@ impl Default for CampaignState {
             total_points: 0,
             season_points: 0,
             carryover_points: 0,
+            scripted_award: None,
             player_rank: 0,
             ranking_published: false,
             levels: vec![0; 20],
@@ -277,9 +282,14 @@ impl CampaignState {
     fn publish_ranking(&self, vars: &mut Vars) {
         vars.set((2, 198), self.player_rank);
         vars.set((2, 199), self.week as i32);
-        for (i, &(id, points)) in self.sorted_ranking.iter().take(50).enumerate() {
-            vars.set((2, 200 + i as u16), id);
-            vars.set((2, 250 + i as u16), points);
+        for i in 0..50 {
+            let (id, points) = self
+                .sorted_ranking
+                .get(usize::from(i))
+                .copied()
+                .unwrap_or_default();
+            vars.set((2, 200 + i), id);
+            vars.set((2, 250 + i), points);
         }
     }
 
@@ -330,6 +340,8 @@ impl CampaignState {
         if self.week == first && w.season > 0 {
             self.season_points = 0;
             self.player_rank = 50;
+            // The initial rows seed the VM table before standings are public.
+            self.ranking_published = false;
             vars.set((2, 45), 0);
             vars.set((2, 46), 0);
             self.season = w.season;
@@ -417,11 +429,7 @@ impl CampaignState {
             .into_iter()
             .zip(rank_res.sorted_pts)
             .collect();
-        self.ranking_published |= self.rivals.iter().any(|r| {
-            r.scheduled_weeks
-                .iter()
-                .any(|&week| usize::from(week) <= self.week)
-        });
+        self.ranking_published = true;
     }
 
     pub fn recompute_trea_combos(&mut self, t: &Tables) -> i32 {
@@ -449,6 +457,9 @@ impl CampaignState {
     }
 
     pub fn ranking_rank_of(&self, id: i32) -> i32 {
+        if !self.ranking_published {
+            return 50;
+        }
         let key = if id == 0 { -1 } else { id };
         self.sorted_ranking
             .iter()

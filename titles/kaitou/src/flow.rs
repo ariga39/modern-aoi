@@ -2045,6 +2045,84 @@ mod tests {
     }
 
     #[test]
+    fn season_ranking_is_unpublished_until_the_first_actionable_result() {
+        let mut r = office_events();
+        r.data.tables.weeks.push(week());
+        for w in &mut r.data.tables.weeks[2..] {
+            w.season = 2;
+        }
+        let mut query = op(
+            0,
+            Opcode::Host(host::opcode(0x96).unwrap()),
+            vec![Arg::Integer(0), Arg::Variable(810)],
+        );
+        query.operands[1].tag = 2;
+        r.data.scripts.get_mut("event1.box").unwrap()[0].code = vec![query];
+        r.click("route:new_game");
+        r.p.vm.vars.set((2, 201), 7);
+        r.p.vm.vars.set((2, 251), 99);
+        for (week, rank, label, published) in
+            [(1, 1, " 1", true), (2, 50, "--", false), (3, 1, " 1", true)]
+        {
+            r.send("office:next_week", Value::Null, None).unwrap();
+            assert_eq!(r.p.vm.vars.get((2, 30)), week);
+            assert_eq!(r.p.vm.vars.get((2, 198)), rank);
+            assert_eq!(r.p.vm.vars.get((2, 810)), rank);
+            assert_eq!(r.p.vm.vars.get((2, 200)), -1);
+            assert_eq!(r.p.vm.vars.get((2, 250)), 0);
+            assert_eq!(r.p.vm.vars.get((2, 201)), 0);
+            assert_eq!(r.p.vm.vars.get((2, 251)), 0);
+            assert_eq!(r.view().values["rank_str"], label);
+            r.click("office:ranking");
+            let ranking = r.view();
+            assert_eq!(
+                ranking.variants["ranking_state"],
+                if published { "list" } else { "notice" }
+            );
+            assert_eq!(ranking.lists["ranking_rows"].len(), usize::from(published));
+            r.click("ranking:close");
+        }
+    }
+
+    #[test]
+    fn ending_uses_only_the_current_campaign_award() {
+        let key = crate::campaign::CG020;
+        for (award, expected) in [(None, 11), (Some(17), 17), (Some(10), 10)] {
+            let mut r = office_events();
+            r.profile.global.vars.insert(key, 10);
+            r.data.scripts.get_mut("event19.box").unwrap()[0].code = vec![
+                calc(0, "C811=CG020"),
+                op(1, Opcode::Host(host::opcode(0x83).unwrap()), vec![]),
+            ];
+            let mut ending = vec![op(0, Opcode::Non, vec![])];
+            if let Some(value) = award {
+                ending[0] = calc(0, &format!("CG020={value}"));
+            }
+            ending.extend([
+                op(1, Opcode::Text, vec![Arg::Text("Closing".into())]),
+                op(2, Opcode::Cr, vec![]),
+                op(3, Opcode::Gotitle, vec![]),
+            ]);
+            r.data.scripts.get_mut("event1.box").unwrap()[0].code = ending;
+            r.click("route:new_game");
+            assert_eq!(r.p.vm.vars.get((2, 811)), 10);
+            assert_eq!(r.p.vm.vars.get((2, 20)), 10);
+            assert_eq!(r.profile.global.vars[&key], award.unwrap_or(10));
+            for a in ["open:save", "slot:select:0", "slot:commit", "modal:confirm"] {
+                r.click(a);
+            }
+            r.profile = Profile::open(r._dir.path()).unwrap();
+            r.p = Run::new(Screen::Title).p;
+            for a in ["open:load", "slot:select:0", "slot:commit", "advance"] {
+                r.click(a);
+            }
+            assert_eq!(r.view().screen_id, "Title");
+            assert_eq!(r.profile.global.title_global["ng_plus_carryover"], expected);
+            assert_eq!(r.profile.global.vars[&key], award.unwrap_or(10));
+        }
+    }
+
+    #[test]
     fn max_intel_rejects_gather_before_target_binding_or_slot_7() {
         let mut r = office_events();
         r.click("route:new_game");

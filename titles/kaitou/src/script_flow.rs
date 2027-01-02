@@ -1,5 +1,6 @@
 use super::{
     Data,
+    campaign::CG020,
     state::{KaitouState, Screen, ScriptOwner, TitleGlobal, extension},
 };
 use aoi_core::{
@@ -36,14 +37,9 @@ pub(crate) fn finish_campaign(
     profile: &mut Profile,
 ) -> Result<()> {
     let c = &st.campaign;
-    // Endings publish the earned bonus in CG020. Preserve the older fallback
-    // for campaigns without a scripted award.
-    let points =
-        p.vm.vars
-            .global
-            .get(&((0x42 << 16) | 20))
-            .copied()
-            .unwrap_or_else(|| c.carryover_points.saturating_add(c.total_points / 10));
+    let points = c
+        .scripted_award
+        .unwrap_or_else(|| c.carryover_points.saturating_add(c.total_points / 10));
     let mut global: TitleGlobal = extension(&profile.global.title_global)?;
     for (src, dst) in [
         (&c.global_loot_counts, &mut global.loot_counts),
@@ -77,13 +73,38 @@ fn step_owned(
     } else {
         ExecutionScope::Main
     };
-    script_rt::run_once(
+    // Slot 19 reads the previous award. After setup the weekly story only
+    // writes CG020 (then displays it). Give it a campaign-local output slot
+    // so even a write of the previous value is distinguishable from no write.
+    let track = scope == ExecutionScope::Main
+        && st.campaign.scripted_award.is_none()
+        && matches!(
+            st.script_owner,
+            ScriptOwner::CampaignWeek | ScriptOwner::WeeklyEvent(_)
+        )
+        && st.script_owner != ScriptOwner::WeeklyEvent(19);
+    let previous = if track {
+        p.vm.vars.global.remove(&CG020);
+        profile.global.vars.remove(&CG020)
+    } else {
+        None
+    };
+    let result = script_rt::run_once(
         &data.scripts,
         &crate::host::TypedHost::new(data, st),
         p,
         profile,
         scope,
-    )
+    );
+    if track {
+        if let Some(&award) = profile.global.vars.get(&CG020) {
+            st.campaign.scripted_award = Some(award);
+        } else if let Some(value) = previous {
+            profile.global.vars.insert(CG020, value);
+            p.vm.vars.global.insert(CG020, value);
+        }
+    }
+    result
 }
 
 fn run_setup_script(
