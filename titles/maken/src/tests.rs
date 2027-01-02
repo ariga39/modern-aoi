@@ -1226,6 +1226,17 @@ fn office_session(root: &Path, profile: &Path) -> Result<GameSession> {
 }
 
 #[test]
+fn dungeon_node_ids_are_valid_godot_names() -> Result<()> {
+    let dungeon = screens::blueprint("Dungeon", &Default::default())?;
+    for node in dungeon.nodes {
+        let spec = serde_json::to_value(node)?;
+        let id = spec["id"].as_str().expect("Dungeon node ID");
+        assert!(!id.contains([':', '@', '/', '.', '"', '%']), "{id}");
+    }
+    Ok(())
+}
+
+#[test]
 fn dungeon_scripts_placement_and_return_once() -> Result<()> {
     let root = tempfile::tempdir()?;
     let profile = tempfile::tempdir()?;
@@ -1235,6 +1246,7 @@ fn dungeon_scripts_placement_and_return_once() -> Result<()> {
     send(&mut s, "title:start", 0, "Office");
     send(&mut s, "Map", 0, "Map");
     let start = send(&mut s, "enter:1", 0, "Dungeon");
+    assert_eq!(start.values["board_return_label"], "Return to town");
     assert_eq!(start.values["board"]["actors"], json!({}));
     let rooms = start.values["board"]["rooms"].as_array().unwrap();
     assert!(rooms.contains(&json!([2, 3, 14, 224])));
@@ -1296,8 +1308,11 @@ fn dungeon_scripts_placement_and_return_once() -> Result<()> {
     assert!(rooms.contains(&json!([2, 3, 14, 224])));
     assert!(rooms.contains(&json!([2, 2, 14, 224])));
     walk(&mut s, 113);
-    send(&mut s, "board:return", 0, "Dungeon");
-    send(&mut s, "board:cancel", 0, "Dungeon");
+    let prompt = send(&mut s, "board:return", 0, "Dungeon");
+    assert_eq!(prompt.values["board_confirm_label"], "Confirm return");
+    assert_eq!(prompt.values["board_cancel_label"], "Cancel");
+    let cancelled = send(&mut s, "board:cancel", 0, "Dungeon");
+    assert_eq!(cancelled.values["board_return_label"], "Return to town");
     send(&mut s, "board:return", 0, "Dungeon");
     assert!(
         !s.dispatch(SemanticAction {

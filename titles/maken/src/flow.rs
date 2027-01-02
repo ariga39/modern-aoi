@@ -132,19 +132,17 @@ impl Data {
                     if !confirming {
                         a.insert("board:select".into());
                     }
-                    for (target, show, label) in [
-                        (
-                            "board:return",
-                            enabled(p, 44) && !confirming,
-                            "Return to town",
-                        ),
-                        ("board:confirm", confirming, "Confirm return"),
-                        ("board:cancel", confirming, "Cancel"),
+                    for (action, show, label) in [
+                        ("return", enabled(p, 44) && !confirming, "Return to town"),
+                        ("confirm", confirming, "Confirm return"),
+                        ("cancel", confirming, "Cancel"),
                     ] {
-                        v.values.insert(target.into(), json!(show));
+                        let target = format!("board:{action}");
+                        v.values.insert(target.clone(), json!(show));
                         if show {
-                            a.insert(target.into());
-                            v.values.insert(format!("{target}_label"), json!(label));
+                            a.insert(target);
+                            v.values
+                                .insert(format!("board_{action}_label"), json!(label));
                         }
                     }
                 } else if !policy.active

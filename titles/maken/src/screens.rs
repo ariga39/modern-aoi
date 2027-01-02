@@ -132,21 +132,19 @@ pub fn blueprint(id: &str, catalog: &super::media::Catalog) -> Result<ScreenBlue
                 }
                 nodes.push(button("ofc_e03", "open:log", 2));
             } else {
-                for (key, x) in [
-                    ("board:return", 16),
-                    ("board:confirm", 16),
-                    ("board:cancel", 220),
-                ] {
+                for (action, x) in [("return", 16), ("confirm", 16), ("cancel", 220)] {
+                    let id = format!("board_{action}");
+                    let target = format!("board:{action}");
                     nodes.push(
-                        SpriteBtn::new(key, art("btl_b00"), key)
+                        SpriteBtn::new(&id, art("btl_b00"), &target)
                             .pos(x, 655)
                             .alpha_mask(false)
-                            .visible_when(key)
+                            .visible_when(&target)
                             .crop(CropMode::VerticalStates(2))
                             .hit_only()
                             .node(14),
                     );
-                    nodes.push(text(&format!("{key}_label"), [x + 6, 658, 174, 36]));
+                    nodes.push(text(&format!("{id}_label"), [x + 6, 658, 174, 36]));
                 }
             }
             for (j, target) in ["open:save", "open:load", "open:option"].iter().enumerate() {
