@@ -6,6 +6,7 @@ mod corpus;
 mod extras;
 mod flow;
 mod host;
+mod legacy_save;
 mod media;
 mod screens;
 mod tables;
@@ -36,6 +37,7 @@ use std::{
 pub struct Data {
     maps: BTreeMap<i32, battle_map::Board>,
     program: Program,
+    script_offsets: BTreeMap<String, Vec<usize>>,
     events: aoi_core::adapter::NamedEvents,
     media: media::Catalog,
     sensitive_art: Vec<String>,
@@ -48,6 +50,7 @@ impl Data {
         let tables = tables::load(m)?;
         let events = tables::event_index(&tables["evntbox.obj"])?;
         let mut program = Program::new();
+        let mut script_offsets = BTreeMap::<String, Vec<usize>>::new();
         for &archive in CONFIG.corpus.scripts {
             let before = program.len();
             for (a, n) in m
@@ -57,6 +60,10 @@ impl Data {
                 let bytes = m.read(a, n)?;
                 let mut scripts = Vec::new();
                 for entry in aoimy01::directory(&bytes)? {
+                    script_offsets
+                        .entry(n.to_owned())
+                        .or_default()
+                        .push(entry.offset);
                     let mut code = entry.instructions_with(host::opcode)?;
                     // Link named calls to directory indices without changing instruction boundaries.
                     for op in &mut code {
@@ -144,6 +151,7 @@ impl Data {
             sensitive_art,
             cg_flags,
             program,
+            script_offsets,
             events,
             tables,
             media,
@@ -156,6 +164,26 @@ const FRAME_TICKS: u32 = 3;
 const LOGO_TICKS: u32 = 90;
 
 impl TitleAdapter for Data {
+    fn detect_legacy_save_dir(&self, game: &std::path::Path) -> Option<std::path::PathBuf> {
+        let dir = game.join("Maken.sav");
+        dir.is_dir().then_some(dir)
+    }
+    fn import_legacy_saves(
+        &self,
+        source: &std::path::Path,
+        staged: &mut Profile,
+        options: &aoi_core::adapter::ImportOptions,
+        read: &mut std::collections::BTreeSet<String>,
+        progress: &mut Progress,
+    ) -> Result<aoi_core::adapter::ImportReport> {
+        let report = legacy_save::import(self, source, staged, options, read)?;
+        progress.vm.vars.global.clone_from(&staged.global.vars);
+        if progress.title_state.is_object() {
+            progress.title_state["global_events"] = staged.global.title_global["events"].clone();
+            progress.title_state["carryover"] = staged.global.title_global["carryover"].clone();
+        }
+        Ok(report)
+    }
     fn program(&self) -> &Program {
         &self.program
     }

@@ -25,7 +25,16 @@ impl Data {
                     for (i, row) in table.rows().enumerate() {
                         if matches!(row.get(10), Some(Cell::Int(value)) if *value != 0) {
                             let mut item = ListItem::new(i.to_string(), "unit", "???");
-                            item.enabled = false;
+                            let id = campaign::int(row, 0);
+                            if !policy.active
+                                && profile.global.title_global["units"][id.to_string()]
+                                    .as_i64()
+                                    .is_some_and(|n| n > 0)
+                            {
+                                item = ListItem::new(i.to_string(), "unit", campaign::name(row, 1));
+                            } else {
+                                item.enabled = false;
+                            }
                             items.push(item);
                         }
                     }

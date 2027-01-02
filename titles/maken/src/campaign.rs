@@ -596,10 +596,10 @@ pub(super) fn interpolate(x: i32, a: i32, b: i32, low: i32, high: i32, mode: i32
 
 #[derive(Serialize, Deserialize)]
 #[serde(crate = "aoi_core::adapter::serde")]
-struct Carryover {
-    campaign: CampaignState,
-    counters: BTreeMap<u16, i32>,
-    variables: Vec<((u8, u16), i32)>,
+pub(super) struct Carryover {
+    pub campaign: CampaignState,
+    pub counters: BTreeMap<u16, i32>,
+    pub variables: Vec<((u8, u16), i32)>,
 }
 fn carry_key(text: &str) -> Option<(u8, u16)> {
     let text = text.to_ascii_uppercase();

@@ -346,8 +346,20 @@ impl Data {
                 &["back"]
             }
             name if EXTRA.contains(&name) => {
-                v.lists
-                    .insert("items".into(), self.extras(name, profile, policy));
+                let mut items = self.extras(name, profile, policy);
+                if name == "ExtraUnit"
+                    && let Some(i) = p.transient["unit"]
+                        .as_str()
+                        .and_then(|v| v.parse::<usize>().ok())
+                    && let Some(row) = self.tables["unit.obj"].rows().nth(i)
+                    && let Some(item) = items
+                        .iter_mut()
+                        .find(|item| item.enabled && item.instance_id == i.to_string())
+                {
+                    let count = &profile.global.title_global["units"][int(row, 0).to_string()];
+                    item.label.push_str(&format!(" ({count})"));
+                }
+                v.lists.insert("items".into(), items);
                 &["back", "extra:select"]
             }
             name if TABS.contains(&name) => {
@@ -812,6 +824,7 @@ impl Data {
                     return Err("unavailable extra item".into());
                 }
                 match panel {
+                    "ExtraUnit" => p.transient["unit"] = json!(id),
                     "ExtraSound" => audio.push(sound("bgm", id)),
                     "ExtraCG" => p.transient = json!({"panel":"Gallery","picture":id}),
                     "ExtraEvnt" => {
@@ -857,6 +870,11 @@ impl Data {
                                 p.media_request_id,
                             )?;
                             *p = save.progress;
+                            p.vm.vars.global.clone_from(&profile.global.vars);
+                            p.title_state["global_events"] =
+                                profile.global.title_global["events"].clone();
+                            p.title_state["carryover"] =
+                                profile.global.title_global["carryover"].clone();
                             audio.push(sound("stop-bgm", ""));
                             if let Some(id) = p.vm.bgm {
                                 audio.push(sound("bgm", &id.to_string()));
