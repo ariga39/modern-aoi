@@ -228,10 +228,16 @@ impl Tween {
                     let offset = if arc[i] == 0 || n == 0 {
                         0
                     } else {
-                        let (step, len) = match curve {
-                            1 => (n - t, n),
-                            2 => (t, n),
-                            _ => (t.abs_diff(n / 2), (n / 2).max(1)),
+                        let (step, len) = match (curve, n) {
+                            // A one-tick jump ends at its peak, like a rising arc.
+                            (0, 1) | (1, _) => (n - t, n),
+                            (2, _) => (t, n),
+                            (0, _) => {
+                                // Each half spans floor(n / 2) ticks. Odd jumps peak twice.
+                                let half = n / 2;
+                                (half - t.min(n - t), half)
+                            }
+                            _ => (n, n),
                         };
                         let delta = (f64::from(arc[i]) * (f64::from(step) / f64::from(len)).powi(2))
                             .round() as i32;
@@ -679,6 +685,38 @@ fn later_tick_can_replay_a_finished_track() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0], events[1]);
     assert!(state.is_finished());
+}
+
+#[test]
+fn arc_moves_preserve_odd_peaks_and_curve_endpoints() {
+    for (curve, offsets) in [
+        (0, &[0, 8, 8, 0][..]),
+        (0, &[0, 6, 8, 6, 0]),
+        (0, &[0, 6, 8, 8, 6, 0]),
+        (0, &[0, 8]),
+        (1, &[0, 4, 7, 8]),
+        (1, &[0, 3, 5, 7, 8, 8]),
+        (1, &[0, 8]),
+        (2, &[8, 7, 4, 0]),
+        (2, &[8, 8, 7, 5, 3, 0]),
+        (2, &[8, 0]),
+    ] {
+        let n = offsets.len() - 1;
+        let source = format!(
+            ";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 1\nTL 0 1 1\nPLAY SP 0 JMP 15 15 0 {n} 0 0 0 0 0 8 -8 0 {curve}"
+        );
+        let script = aoi_assets::spact::script(source.as_bytes()).unwrap();
+        let mut state = MultiTrackState::default();
+        for (t, &offset) in offsets.iter().enumerate() {
+            step_with_grid(&script, &mut state, Tick(1), |_, _| Ok(Grid::default())).unwrap();
+            let linear = (15 * t / n) as i32;
+            assert_eq!(
+                state.sprites[&0][&0].position,
+                [linear + offset, linear - offset, 0],
+                "curve {curve}, tick {t}/{n}"
+            );
+        }
+    }
 }
 
 #[test]
