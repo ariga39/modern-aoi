@@ -275,7 +275,20 @@ impl CampaignState {
     // since the same numeric ID can also identify a different, valid skill.
     pub(super) fn migrate_skill_cards(&mut self, t: &Tables) -> aoi_core::adapter::Result<bool> {
         let mut changed = false;
-        for card in &mut self.deck {
+        // Played turns retain instance IDs. Bare use_counts keys do not distinguish
+        // generated copies from injected cards with the same ID.
+        let raid_cards = self.raid.iter_mut().flat_map(|raid| {
+            raid.deck
+                .iter_mut()
+                .chain(&mut raid.hand)
+                .chain(&mut raid.discard)
+                .chain(
+                    raid.played_history
+                        .iter_mut()
+                        .flat_map(|turn| &mut turn.cards),
+                )
+        });
+        for card in self.deck.iter_mut().chain(raid_cards) {
             let Some((stat, copy)) = card
                 .instance_id
                 .strip_prefix("c_")

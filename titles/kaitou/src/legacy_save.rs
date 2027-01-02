@@ -531,10 +531,8 @@ mod tests {
         }
         packed(&b)
     }
-    #[test]
-    fn skill_exclusions_survive_cold_load_and_rebuild() -> Result<()> {
+    fn skill_data() -> Data {
         let mut data = sample();
-        let ids = [21, 24, 25, 26, 27, 28, 29, 30];
         data.tables.stats = (0..18)
             .map(|i| crate::tables::StatDef {
                 name: format!("Stat {i}"),
@@ -542,13 +540,77 @@ mod tests {
                 powers: std::array::from_fn(|lv| if lv == 1 { vec![0, 0] } else { vec![] }),
             })
             .collect();
-        data.tables.cards = ids
+        data.tables.cards = [21, 24, 25, 26, 27, 28, 29, 30]
             .map(|id| crate::tables::CardDef {
                 id,
                 fixed_power: id,
                 ..Default::default()
             })
             .into();
+        data
+    }
+
+    #[test]
+    fn mid_raid_slot_migrates_generated_skill_copies() -> Result<()> {
+        use crate::campaign::{DeckCard, PlayedTurn, RaidState};
+
+        let data = skill_data();
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::open(dir.path())?;
+        let (_, mut progress) = slot(&data, &unpack(&office(), SLOT).unwrap(), &profile)?;
+        let mut st = KaitouState::from_progress(&progress)?;
+        st.reset_nav(Screen::InfiltrationWnd);
+        st.campaign.levels[13] = 1;
+        let stale = DeckCard {
+            instance_id: "c_13_0".into(),
+            card_id: 24,
+            power: 4,
+            enabled: false,
+        };
+        let active = DeckCard {
+            enabled: true,
+            ..stale.clone()
+        };
+        let injected = DeckCard {
+            instance_id: "injected_1".into(),
+            ..active.clone()
+        };
+        st.campaign.deck = vec![stale];
+        st.campaign.raid = Some(RaidState {
+            deck: vec![active.clone()],
+            hand: vec![active.clone(), injected],
+            discard: vec![active.clone()],
+            played_history: vec![PlayedTurn {
+                cards: vec![active],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        progress.title_state = st.to_value()?;
+        profile.save(1, String::new(), &progress)?;
+        drop(profile);
+        let profile = Profile::open(dir.path())?;
+        let saved = data.load_slot(&profile, 1)?.unwrap();
+        let c = KaitouState::from_progress(&saved.progress)?.campaign;
+        let raid = c.raid.unwrap();
+        for (card, enabled) in [
+            (&c.deck[0], false),
+            (&raid.deck[0], true),
+            (&raid.hand[0], true),
+            (&raid.discard[0], true),
+            (&raid.played_history[0].cards[0], true),
+        ] {
+            assert_eq!(card.instance_id, "c_13_0");
+            assert_eq!((card.card_id, card.power, card.enabled), (26, 26, enabled));
+        }
+        assert_eq!((raid.hand[1].card_id, raid.hand[1].power), (24, 4));
+        Ok(())
+    }
+
+    #[test]
+    fn skill_exclusions_survive_cold_load_and_rebuild() -> Result<()> {
+        let data = skill_data();
+        let ids = [21, 24, 25, 26, 27, 28, 29, 30];
         let dir = tempfile::tempdir()?;
         let profile = Profile::open(dir.path())?;
         let mut raw = unpack(&office(), SLOT).unwrap();
