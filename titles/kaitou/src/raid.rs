@@ -124,6 +124,24 @@ fn floor_links<'a>(floor: &[&'a RoomDef], t: &Tables, id: i32) -> Vec<&'a RoomDe
         .collect()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Execute {
+    Move(i32),
+    Encounter,
+}
+
+pub(super) fn execute_decision(r: &RaidState, t: &Tables) -> Option<Execute> {
+    if r.finished {
+        None
+    } else if r.pending_retreat_or_move {
+        default_move(r, t).map(Execute::Move)
+    } else if !r.selected_cards.is_empty() && current_room(r, t).is_some() {
+        Some(Execute::Encounter)
+    } else {
+        None
+    }
+}
+
 /// Take the first step on a shortest route to an uncleared room.
 pub fn default_move(r: &RaidState, t: &Tables) -> Option<i32> {
     let floor: Vec<_> = building_rooms(t, r.build_id)
@@ -712,26 +730,21 @@ pub fn apply_prepara_charge(
 }
 
 pub fn execute_play(c: &mut CampaignState, t: &Tables, rng: &mut Random) -> Result<bool, String> {
-    let guard = roll_guard(c, t, rng)?;
+    let r = c.raid.as_ref().ok_or("not in raid")?;
+    if execute_decision(r, t) != Some(Execute::Encounter) {
+        return Err("cannot play cards".into());
+    }
+    let guard = roll_guard(r, t, rng)?;
     resolve_play(c, t, rng, guard).map(|result| result.0)
 }
 
 // Roll once before the room script can suspend. The encounter ID travels with
 // the VM, so a resumed action uses the same encounter even after a cold load.
 pub(super) fn roll_guard(
-    c: &CampaignState,
+    r: &RaidState,
     t: &Tables,
     rng: &mut Random,
 ) -> Result<Option<i32>, String> {
-    let Some(r) = c.raid.as_ref() else {
-        return Err("not in raid".into());
-    };
-    if r.selected_cards.is_empty() {
-        return Err("select at least one card".into());
-    }
-    if r.finished || r.pending_retreat_or_move {
-        return Err("choose a room first".into());
-    }
     let room = current_room(r, t).ok_or("invalid room")?;
     Ok(t.room_types
         .iter()
@@ -1428,10 +1441,7 @@ mod raid_tests {
     };
     use super::*;
     use crate::rules::{CardComboKind, CardComboScale, CardGroup::*, ResComboScale};
-    use aoi_core::{
-        profile::{Profile, Progress},
-        session::SemanticAction,
-    };
+    use aoi_core::profile::{Profile, Progress};
 
     fn fixture() -> (CampaignState, Tables, Random) {
         let t = Tables {
@@ -2108,8 +2118,22 @@ mod raid_tests {
                 assert!(!execute_play(&mut c, &t, &mut rng).unwrap());
             }
             let r = c.raid.as_mut().unwrap();
-            assert_eq!(default_move(r, &t), Some(id));
+            assert_eq!(execute_decision(r, &t), Some(Execute::Move(id)));
+            let before = (
+                r.room_clears,
+                r.collected_treasures.clone(),
+                r.played_history.len(),
+            );
             move_room(r, &t, id).unwrap();
+            assert_eq!(
+                before,
+                (
+                    r.room_clears,
+                    r.collected_treasures.clone(),
+                    r.played_history.len()
+                )
+            );
+            assert_eq!(r.pending_retreat_or_move, id == 40);
         }
         select(&mut c, 1);
         assert!(execute_play(&mut c, &t, &mut rng).unwrap());
@@ -2156,15 +2180,12 @@ mod raid_tests {
                 &mut st,
                 &mut Progress::default(),
                 &mut profile,
-                &SemanticAction {
-                    target: "raid:move".into(),
-                    item_id: Some(format!("room_{id}")),
-                    ..Default::default()
-                },
+                crate::flow_raid::RaidAction::parse("raid:move").unwrap(),
+                Some(&format!("room_{id}")),
             )
         };
         assert!(action(50).is_err());
-        assert!(action(43).unwrap().is_some());
+        action(43).unwrap();
         let c = &mut st.campaign;
         let r = c.raid.as_ref().unwrap();
         assert_eq!((r.room_index, r.current_room_id), (2, 43));
@@ -2573,7 +2594,7 @@ mod settlement {
     };
     use aoi_core::{
         profile::{Profile, Progress},
-        session::{SemanticAction, TitleProjection},
+        session::TitleProjection,
     };
     use serde_json::json;
 
@@ -2791,12 +2812,9 @@ mod settlement {
                 st,
                 p,
                 profile,
-                &SemanticAction {
-                    target: target.into(),
-                    ..Default::default()
-                },
+                crate::flow_raid::RaidAction::parse(target).unwrap(),
+                None,
             )
-            .unwrap()
             .unwrap();
         };
         send(&mut st, &mut p, &mut profile, "raid:execute");

@@ -282,54 +282,82 @@ fn volume(profile: &Profile) -> u8 {
     super::flow::volume_step(profile.settings.volumes[0])
 }
 
-pub fn apply_action(
+super::flow_office::action_targets!(ExtraAction {
+    Open => "open:extra",
+    Back => "extra:back",
+    Treasures => "extra:treasures",
+    Combos => "extra:combos",
+    Prev => "extra:prev",
+    Next => "extra:next",
+    Cg => "extra:cg",
+    CgView => "extra:cg_view",
+    Event => "extra:evnt",
+    EventA => "extra:evnt_a",
+    EventB => "extra:evnt_b",
+    Mode => "extra:mode",
+    Replay => "extra:evnt_play",
+    Sound => "extra:sound",
+    Hint => "extra:hint",
+    Bonus => "extra:bonus",
+    Louder => "extra:bgm:up",
+    Quieter => "extra:bgm:down",
+    Play => "extra:bgm:play",
+    Stop => "extra:bgm:stop",
+    Pause => "extra:bgm:pause",
+    PreviousTrack => "extra:bgm:prev",
+    NextTrack => "extra:bgm:next",
+} {
+    Track(i32) => "extra:bgm",
+});
+
+pub(super) fn apply_action(
     data: &Data,
     st: &mut KaitouState,
     p: &mut Progress,
     profile: &mut Profile,
     a: &SemanticAction,
-) -> Result<Option<Vec<AudioCmd>>> {
+    action: ExtraAction,
+) -> Result<Vec<AudioCmd>> {
     let t = &data.tables;
     let mut audio = Vec::new();
-    match a.target.as_str() {
-        "open:extra" => {
+    use ExtraAction::*;
+    match action {
+        Open => {
             if !profile.global.unlocked.contains("extra") {
                 return Err("locked Extra".into());
             }
             TitleGlobal::merge_into(&profile.global.title_global, &mut st.campaign)?;
             st.push_screen(Screen::ExtraMain)
         }
-        "extra:back" if st.active_cg.is_some() && st.screen == Screen::ExtraCg => {
-            st.active_cg = None
-        }
-        "extra:back" => st.pop_screen(),
-        "extra:treasures" | "extra:combos" => {
+        Back if st.active_cg.is_some() && st.screen == Screen::ExtraCg => st.active_cg = None,
+        Back => st.pop_screen(),
+        Treasures | Combos => {
             st.office.page = 0;
             st.office.detail = None;
-            st.push_screen(if a.target == "extra:treasures" {
+            st.push_screen(if action == Treasures {
                 Screen::TreasureList
             } else {
                 Screen::ComboList
             });
         }
-        "extra:prev" | "extra:next" => {
+        Prev | Next => {
             let page = if st.screen == Screen::ExtraCg {
                 &mut st.extra_cg_page
             } else {
                 &mut st.extra_evnt_page
             };
-            *page = if a.target == "extra:next" {
+            *page = if action == Next {
                 page.saturating_add(1)
             } else {
                 page.saturating_sub(1)
             };
         }
-        "extra:cg" => {
+        Cg => {
             st.extra_cg_page = 0;
             st.active_cg = None;
             st.push_screen(Screen::ExtraCg);
         }
-        "extra:cg_view" => {
+        CgView => {
             if st.active_cg.is_some() {
                 st.active_cg = None;
             } else {
@@ -341,16 +369,16 @@ pub fn apply_action(
                 st.active_cg = Some(cg.file.clone());
             }
         }
-        "extra:evnt" | "extra:evnt_a" | "extra:evnt_b" => {
-            st.ui.event_b = a.target == "extra:evnt_b";
+        Event | EventA | EventB => {
+            st.ui.event_b = action == EventB;
             st.extra_evnt_page = 0;
             st.push_screen(Screen::ExtraEvnt);
         }
-        "extra:mode" => {
+        Mode => {
             st.ui.event_b = !st.ui.event_b;
             st.extra_evnt_page = 0;
         }
-        "extra:evnt_play" => {
+        Replay => {
             let idx = item_index(a, "evnt_").ok_or("missing event index")?;
             let ev = t
                 .ex_evnts_a
@@ -379,13 +407,13 @@ pub fn apply_action(
             p.history.clear();
             audio = script_flow::start_script(ScriptOwner::ExtraReplay, data, st, p, profile)?;
         }
-        "extra:sound" => {
+        Sound => {
             st.ui.sound_paused = false;
             st.push_screen(Screen::ExtraSound);
         }
-        "extra:hint" | "extra:bonus" => st.push_screen(Screen::ExtraHint),
-        "extra:bgm:up" | "extra:bgm:down" => {
-            let step = if a.target.ends_with("up") {
+        Hint | Bonus => st.push_screen(Screen::ExtraHint),
+        Louder | Quieter => {
+            let step = if action == Louder {
                 (volume(profile) + 1).min(10)
             } else {
                 volume(profile).saturating_sub(1)
@@ -393,20 +421,19 @@ pub fn apply_action(
             profile.settings.volumes[0] = step * 10;
             profile.settings_changed()?;
         }
-        b if b.starts_with("extra:bgm:") => {
-            let cmd = &b["extra:bgm:".len()..];
-            let channel = match cmd {
-                "pause" if st.ui.sound_paused => "resume-bgm",
-                "pause" => "pause-bgm",
-                "stop" => "stop-bgm",
+        Track(_) | Play | Stop | Pause | PreviousTrack | NextTrack => {
+            let channel = match action {
+                Pause if st.ui.sound_paused => "resume-bgm",
+                Pause => "pause-bgm",
+                Stop => "stop-bgm",
                 _ => "bgm",
             };
             st.ui.sound_paused = channel == "pause-bgm";
-            st.sound_track = match cmd {
-                "prev" => (st.sound_track - 2).rem_euclid(37) + 1,
-                "next" => st.sound_track % 37 + 1,
-                "play" | "stop" | "pause" => st.sound_track,
-                id => id.parse::<i32>()?.clamp(1, 37),
+            st.sound_track = match action {
+                PreviousTrack => (st.sound_track - 2).rem_euclid(37) + 1,
+                NextTrack => st.sound_track % 37 + 1,
+                Track(id) => id.clamp(1, 37),
+                _ => st.sound_track,
             };
             audio.push(AudioCmd {
                 source: None,
@@ -418,9 +445,8 @@ pub fn apply_action(
                 },
             });
         }
-        _ => return Ok(None),
     }
-    Ok(Some(audio))
+    Ok(audio)
 }
 
 #[test]
@@ -444,9 +470,15 @@ fn sound_track_selection_and_wrap_emit_playlist_cues() {
             target: target.into(),
             ..Default::default()
         };
-        let audio = apply_action(&data, &mut st, &mut progress, &mut profile, &action)
-            .unwrap()
-            .unwrap();
+        let audio = apply_action(
+            &data,
+            &mut st,
+            &mut progress,
+            &mut profile,
+            &action,
+            ExtraAction::parse(target).unwrap(),
+        )
+        .unwrap();
         assert_eq!(st.sound_track, track, "{target}");
         assert_eq!(audio.len(), 1);
         assert_eq!(audio[0].channel, "bgm");

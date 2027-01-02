@@ -242,8 +242,10 @@ pub fn populate_projection(
 
             Screen::OfficeMapView => {
                 avail.insert("back".into());
+                if st.can_commit_map() {
+                    avail.insert(super::flow_raid::RaidAction::Launch.to_target());
+                }
                 avail.extend([
-                    "raid:launch".into(),
                     OfficeAction::MapToggle.to_target(),
                     OfficeAction::MapModeGather.to_target(),
                     OfficeAction::MapModeRaid.to_target(),
@@ -601,6 +603,33 @@ pub(super) fn execute_preparation(
     weekly_event(8, data, st, p, profile)
 }
 
+fn confirmation(data: &Data, st: &KaitouState, ids: &[i32]) -> Option<i32> {
+    let id = current_target(st, ids)?;
+    (st.can_commit_map()
+        && (!st.office.raid || data.tables.rooms.iter().any(|room| room.build_id == id)))
+    .then_some(id)
+}
+
+fn gather(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    profile: &mut Profile,
+    bid: i32,
+) -> Result<Vec<AudioCmd>> {
+    let building = st
+        .campaign
+        .buildings
+        .iter()
+        .find(|b| b.id == bid)
+        .ok_or("unknown building")?;
+    if building.info >= building.info_max {
+        return Err("building intel already max".into());
+    }
+    bind_target(data, st, p, bid)?;
+    weekly_event(7, data, st, p, profile)
+}
+
 pub(super) fn apply_action(
     data: &Data,
     st: &mut KaitouState,
@@ -608,7 +637,7 @@ pub(super) fn apply_action(
     profile: &mut Profile,
     a: &SemanticAction,
     action: OfficeAction,
-) -> Result<Option<Vec<AudioCmd>>> {
+) -> Result<Vec<AudioCmd>> {
     use OfficeAction::*;
     let t = &data.tables;
     let mut audio = Vec::new();
@@ -660,9 +689,7 @@ pub(super) fn apply_action(
             audio = advance_campaign_week(data, st, p, profile)?
         }
         NextWeek => return Err("invalid weekly confirmation".into()),
-        Gather | TabGather | TabRaid | Prepara | Ranking
-            if st.screen != Screen::InfiltrationWnd =>
-        {
+        Gather | TabGather | TabRaid | Prepara | Ranking => {
             let slot = if action == Ranking {
                 o.page = 0;
                 o.detail = None;
@@ -715,7 +742,7 @@ pub(super) fn apply_action(
                             .unwrap_or_default()
                             / RANKS;
                         st.push_screen(Screen::RankingWnd);
-                        return Ok(Some(audio));
+                        return Ok(audio);
                     }
                     id
                 }
@@ -751,7 +778,15 @@ pub(super) fn apply_action(
             o.browse = false;
         }
         MapToggle => o.browse = !o.browse,
-        MapNext | MapPrev | MapConfirm => {
+        MapConfirm => {
+            let bid = confirmation(data, st, &targets(st)).ok_or("cannot confirm map")?;
+            return if st.office.raid {
+                super::flow_raid::start_launch(data, st, p, profile, bid)
+            } else {
+                gather(data, st, p, profile, bid)
+            };
+        }
+        MapNext | MapPrev => {
             let ids = targets(st);
             if ids.is_empty() {
                 return Err("no open target".into());
@@ -760,21 +795,6 @@ pub(super) fn apply_action(
                 .iter()
                 .position(|id| Some(*id) == st.office.selected)
                 .unwrap_or(0);
-            if action == MapConfirm {
-                let pick = SemanticAction {
-                    target: if st.office.raid {
-                        "raid:launch".into()
-                    } else {
-                        GatherPick.to_target()
-                    },
-                    item_id: Some(format!("bld_{}", ids[i])),
-                    ..Default::default()
-                };
-                if st.office.raid {
-                    return super::flow_raid::apply_action(data, st, p, profile, &pick);
-                }
-                return apply_action(data, st, p, profile, &pick, GatherPick);
-            }
             let delta = if action == MapNext { 1 } else { ids.len() - 1 };
             st.office.selected = Some(ids[(i + delta) % ids.len()]);
             st.office.room = None;
@@ -793,7 +813,7 @@ pub(super) fn apply_action(
                 .deck
                 .clone_from(o.deck_before.as_ref().ok_or("missing deck snapshot")?);
         }
-        Treasures | Combos if st.screen != Screen::InfiltrationWnd => {
+        Treasures | Combos => {
             o.page = 0;
             o.detail = None;
             st.push_screen(match action {
@@ -854,26 +874,13 @@ pub(super) fn apply_action(
             st.transient.preparation_preview = true;
         }
         GatherPick => {
-            if !matches!(st.screen, Screen::OfficeMapView | Screen::OfficeGatherMap) {
+            if !(st.can_commit_map()
+                || st.screen == Screen::OfficeGatherMap && st.script_owner == ScriptOwner::None)
+            {
                 return Err("invalid gathering screen".into());
             }
-            let bid: i32 = a
-                .item_id
-                .as_deref()
-                .and_then(|s| s.strip_prefix("bld_"))
-                .and_then(|n| n.parse().ok())
-                .ok_or("missing building id")?;
-            let building = st
-                .campaign
-                .buildings
-                .iter()
-                .find(|b| b.id == bid)
-                .ok_or("unknown building")?;
-            if building.info >= building.info_max {
-                return Err("building intel already max".into());
-            }
-            bind_target(data, st, p, bid)?;
-            audio = weekly_event(7, data, st, p, profile)?;
+            let bid = super::flow::building_id(a.item_id.as_deref())?;
+            return gather(data, st, p, profile, bid);
         }
         PreparaPick(_) | PreparaExec => {
             let idx = if let PreparaPick(i) = action {
@@ -1020,9 +1027,9 @@ pub(super) fn apply_action(
             o.detail = None;
             st.combo_tab = tab;
         }
-        _ => return Ok(None),
+        Save | Load | Title | Option => unreachable!("window action routed by flow"),
     }
-    Ok(Some(audio))
+    Ok(audio)
 }
 
 fn visible_cards(st: &KaitouState) -> impl Iterator<Item = &super::campaign::DeckCard> + Clone {
@@ -1451,7 +1458,7 @@ fn populate_widgets(
                     OfficeAction::MapPrev.to_target(),
                     OfficeAction::MapNext.to_target(),
                 ]);
-                if !o.view_only && (!o.raid || !levels.is_empty()) {
+                if confirmation(data, st, &ids).is_some() {
                     a.insert(OfficeAction::MapConfirm.to_target());
                 }
             }

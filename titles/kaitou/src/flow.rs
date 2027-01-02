@@ -37,37 +37,138 @@ pub(super) fn cycle(current: Option<usize>, len: usize, forward: bool) -> usize 
     }
 }
 
-fn nav_aliases(screen: &Screen) -> &'static [(&'static str, &'static str)] {
-    match screen {
-        Screen::BackLogWnd => &[("nav:up", "backlog:up"), ("nav:down", "backlog:down")],
-        Screen::OfficeWnd | Screen::OfficeGatherMap => &[
-            ("nav:up", "office:up"),
-            ("nav:down", "office:down"),
-            ("nav:l", "office:tab_gather"),
-            ("nav:r", "office:tab_raid"),
-        ],
-        Screen::ExtraSound => &[
-            ("nav:left", "extra:bgm:prev"),
-            ("nav:up", "extra:bgm:prev"),
-            ("nav:l", "extra:bgm:prev"),
-            ("nav:right", "extra:bgm:next"),
-            ("nav:down", "extra:bgm:next"),
-            ("nav:r", "extra:bgm:next"),
-        ],
-        Screen::ExtraCg | Screen::ExtraEvnt => &[
-            ("nav:left", "extra:prev"),
-            ("nav:l", "extra:prev"),
-            ("nav:right", "extra:next"),
-            ("nav:r", "extra:next"),
-        ],
-        Screen::CardCtrl | Screen::TreasureList | Screen::ComboList | Screen::RankingWnd => &[
-            ("nav:left", "list:prev"),
-            ("nav:l", "list:prev"),
-            ("nav:right", "list:next"),
-            ("nav:r", "list:next"),
-        ],
-        _ => &[],
+use flow_extra::ExtraAction;
+use flow_office::OfficeAction;
+use flow_raid::RaidAction;
+use flow_saveload::SaveLoadAction;
+
+pub(super) fn building_id(item: Option<&str>) -> Result<i32> {
+    item.and_then(|s| s.strip_prefix("bld_"))
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| "missing building id".into())
+}
+
+enum Route<'a> {
+    MapBack,
+    Office(OfficeAction),
+    Raid(RaidAction),
+    Extra(ExtraAction),
+    Save(SaveLoadAction),
+    Scroll { up: bool, page: bool },
+    Shell(&'a str),
+}
+
+fn nav_alias(screen: &Screen, key: &str) -> Option<Route<'static>> {
+    use Route::{Extra, Office};
+    use Screen::*;
+    Some(match (screen, key) {
+        (OfficeWnd | OfficeGatherMap, "nav:up") => Office(OfficeAction::Up),
+        (OfficeWnd | OfficeGatherMap, "nav:down") => Office(OfficeAction::Down),
+        (OfficeWnd | OfficeGatherMap, "nav:l") => Office(OfficeAction::TabGather),
+        (OfficeWnd | OfficeGatherMap, "nav:r") => Office(OfficeAction::TabRaid),
+        (ExtraSound, "nav:left" | "nav:up" | "nav:l") => Extra(ExtraAction::PreviousTrack),
+        (ExtraSound, "nav:right" | "nav:down" | "nav:r") => Extra(ExtraAction::NextTrack),
+        (ExtraCg | ExtraEvnt, "nav:left" | "nav:l") => Extra(ExtraAction::Prev),
+        (ExtraCg | ExtraEvnt, "nav:right" | "nav:r") => Extra(ExtraAction::Next),
+        (CardCtrl | TreasureList | ComboList | RankingWnd, "nav:left" | "nav:l") => {
+            Office(OfficeAction::ListPrev)
+        }
+        (CardCtrl | TreasureList | ComboList | RankingWnd, "nav:right" | "nav:r") => {
+            Office(OfficeAction::ListNext)
+        }
+        _ => return None,
+    })
+}
+
+fn route<'a>(st: &KaitouState, target: &'a str) -> Result<Route<'a>> {
+    use Route::*;
+    use Screen::*;
+    if matches!(target, "tick" | "ui:fullscreen") {
+        return Ok(Shell(target));
     }
+    match st.modal {
+        ModalState::None => {}
+        _ if !matches!(target, "modal:confirm" | "modal:cancel") => {
+            return Err("modal active".into());
+        }
+        ModalState::Confirm { .. } => return Ok(Shell(target)),
+        ModalState::SaveNoteInput { .. } => {
+            return Ok(Save(
+                SaveLoadAction::parse(target).ok_or("invalid note action")?,
+            ));
+        }
+    }
+    if st.screen == SaveLoadWnd || matches!(target, "open:save" | "open:load") {
+        return Ok(Save(
+            SaveLoadAction::parse(target).ok_or("invalid save action")?,
+        ));
+    }
+    if st.screen == BackLogWnd
+        && matches!(
+            target,
+            "backlog:up" | "backlog:down" | "nav:up" | "nav:down" | "nav:l" | "nav:r"
+        )
+    {
+        return Ok(Scroll {
+            up: matches!(target, "backlog:up" | "nav:up" | "nav:l"),
+            page: matches!(target, "nav:l" | "nav:r"),
+        });
+    }
+    let idle = st.script_owner == ScriptOwner::None;
+    if target.starts_with("nav:") {
+        if !idle && matches!(st.screen, OfficeWnd | OfficeGatherMap) {
+            return Err("office event active".into());
+        }
+        if let Some(alias) = nav_alias(&st.screen, target) {
+            return Ok(alias);
+        }
+        return match st.screen {
+            OfficeWnd | OfficeGatherMap | OfficeMapView => Ok(Office(
+                OfficeAction::parse(target).ok_or("invalid office navigation")?,
+            )),
+            InfiltrationWnd if idle => Ok(Raid(
+                RaidAction::parse(target).ok_or("invalid raid navigation")?,
+            )),
+            _ => Err("invalid navigation".into()),
+        };
+    }
+    if st.screen == OfficeMapView && target == "back" {
+        return Ok(MapBack);
+    }
+    if target.starts_with("raid:") {
+        let action = RaidAction::parse(target).ok_or("invalid raid action")?;
+        let screen = match action {
+            RaidAction::Launch => OfficeMapView,
+            RaidAction::Finish | RaidAction::Prev | RaidAction::Next => BuildResult,
+            _ => InfiltrationWnd,
+        };
+        if st.screen != screen || !idle {
+            return Err("invalid raid context".into());
+        }
+        return Ok(Raid(action));
+    }
+    if target == "open:extra" || target.starts_with("extra:") {
+        return Ok(Extra(
+            ExtraAction::parse(target).ok_or("invalid extra action")?,
+        ));
+    }
+    Ok(match OfficeAction::parse(target) {
+        Some(OfficeAction::Save) => Save(SaveLoadAction::OpenSave),
+        Some(OfficeAction::Load) => Save(SaveLoadAction::OpenLoad),
+        Some(OfficeAction::Title) => Shell("open:title"),
+        Some(OfficeAction::Option) => Shell("open:option"),
+        Some(
+            OfficeAction::Gather
+            | OfficeAction::TabGather
+            | OfficeAction::TabRaid
+            | OfficeAction::Prepara
+            | OfficeAction::Ranking,
+        ) if !idle || !matches!(st.screen, OfficeWnd | OfficeGatherMap) => {
+            return Err("invalid office context".into());
+        }
+        Some(action) => Office(action),
+        None => Shell(target),
+    })
 }
 
 pub(crate) const AUTO_SPEED: [u8; 5] = [10, 20, 30, 45, 65];
@@ -742,8 +843,20 @@ pub fn project_session(
         }
         proj.values.insert("cursor_target".into(), target.into());
     }
-    for &(key, action) in nav_aliases(&st.screen) {
-        if proj.available_actions.contains(action) {
+    for key in [
+        "nav:left",
+        "nav:right",
+        "nav:up",
+        "nav:down",
+        "nav:l",
+        "nav:r",
+    ] {
+        let target = match nav_alias(&st.screen, key) {
+            Some(Route::Office(action)) => action.to_target(),
+            Some(Route::Extra(action)) => action.to_target(),
+            _ => continue,
+        };
+        if proj.available_actions.contains(&target) {
             proj.available_actions.insert(key.into());
         }
     }
@@ -829,45 +942,49 @@ pub fn apply_session(
     policy: &StreamerPolicy,
     a: &SemanticAction,
 ) -> Result<Option<Vec<AudioCmd>>> {
+    let hydrated = p.runtime::<KaitouState>().is_some();
     let mut st = KaitouState::take(p)?;
-    let mut active = active_bgm(&st, p);
+    let feedback = std::mem::take(&mut st.feedback);
+    let result = dispatch(data, &mut st, p, profile, policy, a);
+    if !matches!(result, Ok(Some(_))) {
+        st.feedback = feedback;
+    }
+    if hydrated || result.is_ok() {
+        p.set_runtime(st);
+    }
+    result
+}
+
+fn dispatch(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    profile: &mut Profile,
+    policy: &StreamerPolicy,
+    a: &SemanticAction,
+) -> Result<Option<Vec<AudioCmd>>> {
+    let mut active = active_bgm(st, p);
     let was_logo = st.screen == Screen::Logo;
-    st.feedback.clear();
     let mut audio = Vec::new();
 
-    let mapped;
-    let a = if let Some((_, target)) = nav_aliases(&st.screen)
-        .iter()
-        .find(|(key, _)| *key == a.target)
-    {
-        mapped = SemanticAction {
-            target: (*target).into(),
-            ..a.clone()
-        };
-        &mapped
-    } else {
-        a
-    };
-    use flow_office::OfficeAction;
-    let office = if st.screen == Screen::SaveLoadWnd
-        || (st.screen == Screen::InfiltrationWnd && a.target.starts_with("nav:"))
-    {
-        None
-    } else {
-        OfficeAction::parse(&a.target)
-    };
-    let target = match office {
-        Some(OfficeAction::Save) => "open:save",
-        Some(OfficeAction::Load) => "open:load",
-        Some(OfficeAction::Title) => "open:title",
-        Some(OfficeAction::Option) => "open:option",
-        _ => &a.target,
-    };
-    match target {
-        _ if let Some(action) = flow_saveload::SaveLoadAction::for_screen(&st, target)? => {
-            audio = flow_saveload::apply(data, &mut st, p, profile, policy, action, &a.value)?;
+    use Route::*;
+    match route(st, &a.target)? {
+        MapBack if st.script_owner == ScriptOwner::None => st.pop_screen(),
+        MapBack => {
+            if !matches!(&p.boundary, Boundary::Custom(name) if name == "OfficeMapView") {
+                return Err("invalid map continuation".into());
+            }
+            audio = script_flow::resume_script(data, st, p, profile)?;
         }
-        t if t.starts_with("keyconfig:") => {
+        Office(action) => audio = flow_office::apply_action(data, st, p, profile, a, action)?,
+        Raid(action) => {
+            audio = flow_raid::apply_action(data, st, p, profile, action, a.item_id.as_deref())?
+        }
+        Extra(action) => audio = flow_extra::apply_action(data, st, p, profile, a, action)?,
+        Save(action) => {
+            audio = flow_saveload::apply(data, st, p, profile, policy, action, &a.value)?;
+        }
+        Shell(t) if t.starts_with("keyconfig:") => {
             match KeyAction::parse(t).ok_or("invalid key action")? {
                 KeyAction::Back | KeyAction::Apply => {
                     st.ui.applied_key_tab = st.ui.key_tab;
@@ -907,7 +1024,7 @@ pub fn apply_session(
             }
         }
 
-        "tick" => {
+        Shell("tick") => {
             let n = a.value.as_u64().unwrap_or(0) as u32;
             let n = if st.screen == Screen::InfiltrationWnd {
                 let options: TitleSettings = extension(&profile.settings.title_settings)?;
@@ -917,7 +1034,7 @@ pub fn apply_session(
                 n
             };
             if matches!(st.screen, Screen::InfiltrationWnd | Screen::BuildResult) {
-                audio = flow_raid::tick(data, &mut st, n)?;
+                audio = flow_raid::tick(data, st, n)?;
             } else if st.screen == Screen::MessageWnd {
                 let n = if let Boundary::Wait(frames) = p.boundary
                     && !extension::<TitleSettings>(&profile.settings.title_settings)?.effect_on
@@ -926,7 +1043,7 @@ pub fn apply_session(
                 } else {
                     n
                 };
-                audio = script_flow::tick(data, &mut st, p, profile, n)?;
+                audio = script_flow::tick(data, st, p, profile, n)?;
             } else if st.screen == Screen::Logo {
                 st.logo_ticks = st.logo_ticks.saturating_add(n);
                 if st.logo_ticks >= 90 {
@@ -934,20 +1051,20 @@ pub fn apply_session(
                 }
             }
         }
-        t if t.starts_with("title:hover:") => {
+        Shell(t) if t.starts_with("title:hover:") => {
             let i = t["title:hover:".len()..].parse::<u8>()?;
             if i >= 7 {
                 return Err("invalid title button".into());
             }
             st.ui.title_hover = Some(i);
         }
-        "logo:skip" => st.reset_nav(Screen::Title),
-        "open:logo" => {
+        Shell("logo:skip") => st.reset_nav(Screen::Title),
+        Shell("open:logo") => {
             st.reset_nav(Screen::Logo);
             st.logo_ticks = 0;
             audio.extend([sound("stop-bgm", ""), logo_sound()]);
         }
-        "route:prologue" | "route:new_game" => {
+        Shell("route:prologue" | "route:new_game") => {
             let route = if a.target == "route:prologue" {
                 "prologue"
             } else {
@@ -958,80 +1075,76 @@ pub fn apply_session(
                 ..Default::default()
             };
             p.route = route.into();
-            let bindings = st.ui.bindings;
+            let bindings = std::mem::take(&mut st.ui.bindings);
             let key_tab = st.ui.applied_key_tab;
-            st = KaitouState::with_tables(&data.tables);
+            *st = KaitouState::with_tables(&data.tables);
             st.ui.bindings = bindings;
             st.ui.applied_key_tab = key_tab;
-            restore_bindings(&mut st, profile)?;
+            restore_bindings(st, profile)?;
             if route == "prologue" {
                 p.vm.start("pro.box");
-                audio =
-                    script_flow::start_script(ScriptOwner::Prologue, data, &mut st, p, profile)?;
+                audio = script_flow::start_script(ScriptOwner::Prologue, data, st, p, profile)?;
             } else {
-                audio = script_flow::start_campaign(data, &mut st, p, profile)?;
+                audio = script_flow::start_campaign(data, st, p, profile)?;
             }
         }
-        "back" if st.office.detail.is_some() => st.office.detail = None,
-        "back" if st.screen == Screen::CardCtrl => {
+        Shell("back") if st.office.detail.is_some() => st.office.detail = None,
+        Shell("back") if st.screen == Screen::CardCtrl => {
             if let Some(deck) = st.office.deck_before.take() {
                 st.campaign.deck = deck;
             }
             st.pop_screen();
         }
-        target @ ("choose" | "advance" | "calendar:confirm" | "movie:complete" | "movie:skip"
-        | "back" | "ranking:close") => {
-            if let Some(commands) = script_flow::complete(data, &mut st, p, profile, a)? {
+        Shell(
+            target @ ("choose" | "advance" | "calendar:confirm" | "movie:complete" | "movie:skip"
+            | "back" | "ranking:close"),
+        ) => {
+            if let Some(commands) = script_flow::complete(data, st, p, profile, a)? {
                 audio = commands;
             } else if target == "back"
                 || (target == "ranking:close" && st.screen == Screen::RankingWnd)
             {
                 st.pop_screen();
             } else {
-                p.set_runtime(st);
                 return Ok(None);
             }
         }
-        "open:backlog" => {
+        Shell("open:backlog") => {
             st.transient.backlog_scroll = 0;
             st.push_screen(Screen::BackLogWnd);
         }
-        "open:option" => st.push_screen(Screen::OptionWnd),
-        "opt:tab_sys" | "opt:tab_other" => st.ui.option_other = a.target == "opt:tab_other",
-        "opt:tab_key" | "option:keyconfig" => {
-            restore_bindings(&mut st, profile)?;
+        Shell("open:option") => st.push_screen(Screen::OptionWnd),
+        Shell("opt:tab_sys" | "opt:tab_other") => st.ui.option_other = a.target == "opt:tab_other",
+        Shell("opt:tab_key" | "option:keyconfig") => {
+            restore_bindings(st, profile)?;
             st.ui.key_tab = st.ui.applied_key_tab;
             st.ui.draft = st.ui.bindings.clone();
             st.ui.key_row = None;
             st.push_screen(Screen::KeyConfig);
         }
-        "open:title" => {
+        Shell("open:title") => {
             st.modal = ModalState::Confirm {
                 message: String::new(),
                 action: "confirm:title".into(),
             };
         }
-        "open:manual" => {
+        Shell("open:manual") => {
             st.modal = ModalState::Confirm {
                 message: String::new(),
                 action: "confirm:nop".into(),
             };
         }
-        "quit" => {
+        Shell("quit") => {
             st.modal = ModalState::Confirm {
                 message: String::new(),
                 action: "confirm:quit".into(),
             }
         }
-        "ui:hide_box" => st.hide_box = !st.hide_box,
-        "backlog:up" | "backlog:down" | "nav:l" | "nav:r" if st.screen == Screen::BackLogWnd => {
-            let step = if target.starts_with("nav:") {
-                LOG_ROWS
-            } else {
-                1
-            };
+        Shell("ui:hide_box") => st.hide_box = !st.hide_box,
+        Scroll { up, page } => {
+            let step = if page { LOG_ROWS } else { 1 };
             let scroll = &mut st.transient.backlog_scroll;
-            *scroll = if matches!(target, "backlog:up" | "nav:l") {
+            *scroll = if up {
                 scroll
                     .saturating_add(step)
                     .min(p.history.len().saturating_sub(LOG_ROWS))
@@ -1039,13 +1152,13 @@ pub fn apply_session(
                 scroll.saturating_sub(step)
             };
         }
-        "ui:fullscreen" => {
+        Shell("ui:fullscreen") => {
             profile.settings.fullscreen = !profile.settings.fullscreen;
             profile.settings_changed()?;
         }
-        "ui:auto" => st.auto_mode = !st.auto_mode,
-        "ui:skip" => st.skip_mode = !st.skip_mode,
-        "ui:repeat_voice" => {
+        Shell("ui:auto") => st.auto_mode = !st.auto_mode,
+        Shell("ui:skip") => st.skip_mode = !st.skip_mode,
+        Shell("ui:repeat_voice") => {
             if let Boundary::Line(line) = &p.boundary
                 && !line.voice.is_empty()
             {
@@ -1056,8 +1169,8 @@ pub fn apply_session(
                 });
             }
         }
-        "modal:cancel" => st.modal = ModalState::None,
-        "modal:confirm" => match st.modal.clone() {
+        Shell("modal:cancel") => st.modal = ModalState::None,
+        Shell("modal:confirm") => match st.modal.clone() {
             ModalState::Confirm { action, .. } => {
                 st.modal = ModalState::None;
                 if action == "confirm:quit" {
@@ -1071,31 +1184,17 @@ pub fn apply_session(
                 } else if let Some(rest) = action.strip_prefix("confirm:prepara:")
                     && let Ok(idx) = rest.parse::<usize>()
                 {
-                    audio = flow_office::execute_preparation(data, &mut st, p, profile, idx)?;
+                    audio = flow_office::execute_preparation(data, st, p, profile, idx)?;
                 }
             }
             ModalState::SaveNoteInput { .. } => unreachable!("handled by save window"),
             ModalState::None => return Err("no active modal".into()),
         },
-        t if t.starts_with("opt:") => {
+        Shell(t) if t.starts_with("opt:") => {
             apply_option(&mut profile.settings, t)?;
             profile.settings_changed()?;
         }
-        _ => {
-            if let Some(action) = office
-                && let Some(a_out) =
-                    flow_office::apply_action(data, &mut st, p, profile, a, action)?
-            {
-                audio = a_out;
-            } else if let Some(a_out) = flow_raid::apply_action(data, &mut st, p, profile, a)? {
-                audio = a_out;
-            } else if let Some(a_out) = flow_extra::apply_action(data, &mut st, p, profile, a)? {
-                audio = a_out;
-            } else {
-                p.set_runtime(st);
-                return Ok(None);
-            }
-        }
+        Shell(_) => return Ok(None),
     }
     if was_logo && st.screen == Screen::Title {
         audio.push(sound("stop-se", ""));
@@ -1118,7 +1217,6 @@ pub fn apply_session(
     {
         audio.push(sound("bgm", id));
     }
-    p.set_runtime(st);
     Ok(Some(audio))
 }
 
@@ -2654,6 +2752,212 @@ mod tests {
             }
             assert_eq!(r.view().screen_id, "Title");
             assert_eq!(r.p.vm.vars.get((2, 30)), if best == 1 { 135 } else { 117 });
+        }
+    }
+
+    fn routing_map() -> Run {
+        let mut r = office_events();
+        r.data.tables.rooms.push(crate::tables::RoomDef {
+            id: 1,
+            build_id: 1,
+            floor: 1,
+            ..Default::default()
+        });
+        r.click("route:new_game");
+        r.click("office:raid");
+        r
+    }
+
+    #[test]
+    fn routing_navigation_is_owned_by_the_visible_window() {
+        use crate::campaign::{DeckCard, RaidState};
+        for screen in [
+            Screen::OfficeWnd,
+            Screen::OfficeGatherMap,
+            Screen::OfficeMapView,
+            Screen::InfiltrationWnd,
+            Screen::SaveLoadWnd,
+            Screen::ExtraSound,
+            Screen::ExtraCg,
+            Screen::RankingWnd,
+            Screen::BackLogWnd,
+            Screen::Title,
+        ] {
+            for key in ["nav:left", "nav:right"] {
+                let mut r = routing_map();
+                let mut st = KaitouState::from_progress(&r.p).unwrap();
+                st.screen = screen.clone();
+                let left = key == "nav:left";
+                if screen == Screen::ExtraCg {
+                    st.extra_cg_page = usize::from(left);
+                    r.data.tables.ex_cgs = (0..=crate::bp_extra::CG_PAGE)
+                        .map(|i| crate::tables::ExCgDef {
+                            file: format!("image{i}"),
+                            flag: 0,
+                        })
+                        .collect();
+                }
+                if screen == Screen::RankingWnd {
+                    st.office.page = usize::from(left);
+                    st.campaign.ranking_published = true;
+                    st.campaign.sorted_ranking = vec![(1, 1); crate::bp_records::RANKS + 1];
+                }
+                if screen == Screen::InfiltrationWnd {
+                    st.campaign.raid = Some(RaidState {
+                        build_id: 1,
+                        floor: 1,
+                        current_room_id: 1,
+                        hand: (0..2)
+                            .map(|i| DeckCard {
+                                instance_id: i.to_string(),
+                                card_id: 1,
+                                power: 1,
+                                enabled: true,
+                            })
+                            .collect(),
+                        ..Default::default()
+                    });
+                }
+                st.modal = if screen == Screen::SaveLoadWnd {
+                    ModalState::SaveNoteInput {
+                        slot: 0,
+                        has_existing: false,
+                    }
+                } else {
+                    ModalState::Confirm {
+                        message: String::new(),
+                        action: "confirm:nop".into(),
+                    }
+                };
+                r.p.title_state = st.to_value().unwrap();
+                assert!(!r.view().available_actions.contains(key));
+                let before = json!(r.p);
+                assert!(r.send(key, Value::Null, None).is_err(), "{screen:?} {key}");
+                assert_eq!(json!(r.p), before);
+                for target in ["map:confirm", "raid:launch", "raid:execute", "raid:retreat"] {
+                    assert!(!r.view().available_actions.contains(target));
+                    assert!(r.send(target, Value::Null, Some("bld_1")).is_err());
+                    assert_eq!(json!(r.p), before);
+                }
+                st.modal = ModalState::None;
+                r.p.title_state = st.to_value().unwrap();
+                if matches!(screen, Screen::Title | Screen::BackLogWnd) {
+                    assert!(!r.view().available_actions.contains(key));
+                    assert!(r.send(key, Value::Null, None).is_err());
+                    continue;
+                }
+                r.click(key);
+                let after = KaitouState::from_progress(&r.p).unwrap();
+                match screen {
+                    Screen::RankingWnd => assert_eq!(after.office.page, usize::from(!left)),
+                    Screen::ExtraCg => assert_eq!(after.extra_cg_page, usize::from(!left)),
+                    Screen::OfficeWnd | Screen::OfficeGatherMap => {
+                        assert_eq!(after.office.selected, Some(1))
+                    }
+                    Screen::OfficeMapView => assert_eq!(after.office.room, Some(0)),
+                    Screen::InfiltrationWnd => {
+                        assert_eq!(after.ui.hand_focus, Some(usize::from(left)));
+                        assert_eq!(after.office.selected, None);
+                    }
+                    Screen::SaveLoadWnd => {
+                        assert_eq!(after.saveload_page, if left { 9 } else { 1 })
+                    }
+                    Screen::ExtraSound => assert_eq!(after.sound_track, if left { 37 } else { 2 }),
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn routing_script_map_keeps_the_cursor_until_back() {
+        for owner in [ScriptOwner::CampaignWeek, ScriptOwner::WeeklyEvent(9)] {
+            let mut r = routing_map();
+            for key in ["raid:launch", "map:confirm"] {
+                assert!(r.view().available_actions.contains(key));
+            }
+            r.click("back");
+            assert_eq!(r.view().screen_id, "OfficeWnd");
+            r.click("office:raid");
+            r.script(pause(9));
+            r.p.boundary = Boundary::Custom("OfficeMapView".into());
+            r.p.title_state["script_owner"] = json!(owner);
+            let before = json!(r.p);
+            for key in ["map:confirm", "raid:launch", "gather:pick"] {
+                assert!(!r.view().available_actions.contains(key));
+                assert!(r.send(key, Value::Null, Some("bld_1")).is_err());
+                assert_eq!(json!(r.p), before);
+            }
+            r.click("back");
+            assert_eq!(r.view().screen_id, "MessageWnd");
+            assert_eq!(r.p.title_state["script_owner"], json!(owner));
+            assert!(matches!(r.p.boundary, Boundary::Line(_)));
+        }
+    }
+
+    #[test]
+    fn routing_office_event_checkpoint_loads_the_office() {
+        let mut r = office_events();
+        r.click("route:new_game");
+        r.click("office:tab_raid");
+        assert!(!save_allowed(&r.p));
+        r.click("advance");
+        let st = KaitouState::from_progress(&r.p).unwrap();
+        assert_eq!(st.screen, Screen::OfficeGatherMap);
+        assert_eq!(st.nav_stack, [Screen::OfficeWnd]);
+        assert!(save_allowed(&r.p));
+        assert_eq!(r.p.checkpoint.as_deref(), Some("OfficeWnd"));
+        let count = r.profile.global.next_auto;
+        for a in ["open:save", "slot:select:0", "slot:commit", "modal:confirm"] {
+            r.click(a);
+        }
+        r.profile = Profile::open(r._dir.path()).unwrap();
+        r.p = Run::new(Screen::Title).p;
+        for a in ["open:load", "slot:select:0", "slot:commit"] {
+            r.click(a);
+        }
+        let st = KaitouState::from_progress(&r.p).unwrap();
+        assert_eq!(st.screen, Screen::OfficeWnd);
+        assert!(st.nav_stack.is_empty());
+        assert_eq!(r.profile.global.next_auto, count);
+    }
+
+    #[test]
+    fn routing_execute_rejects_without_touching_vm() {
+        use crate::campaign::RaidState;
+        for (pending, finished) in [(false, false), (true, false), (false, true)] {
+            let mut r = Run::new(Screen::InfiltrationWnd);
+            r.p.title_state["campaign"]["raid"] = json!(RaidState {
+                pending_retreat_or_move: pending,
+                finished,
+                selected_cards: if pending || finished {
+                    vec!["one".into()]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            });
+            let mut st = KaitouState::from_progress(&r.p).unwrap();
+            st.feedback = "prior".into();
+            r.p.set_runtime(st);
+            let before = json!(r.p);
+            assert!(!r.view().available_actions.contains("raid:execute"));
+            let action = SemanticAction {
+                target: "raid:execute".into(),
+                ..Default::default()
+            };
+            assert!(
+                apply_session(
+                    &r.data,
+                    &mut r.p,
+                    &mut r.profile,
+                    &Default::default(),
+                    &action
+                )
+                .is_err()
+            );
+            assert!(r.p.runtime::<KaitouState>().is_some());
+            assert_eq!(before, json!(r.p));
         }
     }
 

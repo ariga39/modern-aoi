@@ -488,7 +488,6 @@ pub fn complete(
         (Screen::MessageWnd, Boundary::Movie(_), "advance" | "back") => {}
         (Screen::RankingWnd, Boundary::Custom(name), "ranking:close" | "back")
             if name == "RankingWnd" => {}
-        (Screen::OfficeMapView, Boundary::Custom(name), "back") if name == "OfficeMapView" => {}
         (Screen::MessageWnd, Boundary::End, "advance") => {}
         (Screen::MessageWnd, _, _) => {
             if !script_rt::complete_generic(p, a)? {

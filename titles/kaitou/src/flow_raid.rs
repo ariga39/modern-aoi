@@ -4,7 +4,7 @@ use super::{
     bp_raid::{HAND, RESULTS, TURNS},
     campaign::{RaidOutcome, RaidState},
     raid::{
-        adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
+        adjacent_rooms, apply_prepara_charge, building_rooms, current_room, execute_decision,
         move_room, preview_difficulty, resolve_play, retreat_raid, roll_guard, room_display_name,
         selected_power_and_combos, settle_raid, start_raid,
     },
@@ -15,7 +15,7 @@ use aoi_core::{
     adapter::Result,
     blueprint::MediaId,
     profile::{Profile, Progress},
-    session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
+    session::{AudioCmd, ListItem, TitleProjection},
     spact_rt::{Grid, MotionSprite, Pose},
     text::Translations,
 };
@@ -441,13 +441,15 @@ pub fn populate_projection(
     let t = &data.tables;
     let c = &st.campaign;
 
-    if !modal_open {
+    if !modal_open && st.script_owner == super::state::ScriptOwner::None {
         match st.screen {
             Screen::InfiltrationWnd => {
-                avail.extend(
-                    ["raid:retreat", "open:backlog", "open:load", "open:option"].map(String::from),
-                );
+                avail.extend(["open:backlog", "open:load", "open:option"].map(String::from));
                 if let Some(r) = &c.raid {
+                    avail.insert(RaidAction::Retreat.to_target());
+                    if execute_decision(r, t).is_some() {
+                        avail.insert(RaidAction::Execute.to_target());
+                    }
                     avail.insert("raid:toggle_map".into());
                     avail.extend(
                         [
@@ -471,9 +473,6 @@ pub fn populate_projection(
                                 avail.insert("raid:confirm_room".into());
                             }
                         }
-                        if default_move(r, t).is_some() {
-                            avail.insert("raid:execute".into());
-                        }
                     } else {
                         avail.insert("raid:select_card".into());
                         if !r.hand.is_empty() {
@@ -481,9 +480,6 @@ pub fn populate_projection(
                             if st.ui.hand_focus.is_some() {
                                 avail.insert("raid:confirm_card".into());
                             }
-                        }
-                        if !r.selected_cards.is_empty() {
-                            avail.insert("raid:execute".into());
                         }
                     }
                 }
@@ -1117,40 +1113,80 @@ pub(super) fn finish_raid(
     Ok(())
 }
 
-pub fn apply_action(
+super::flow_office::action_targets!(RaidAction {
+    Launch => "raid:launch",
+    Sort => "raid:sort",
+    SortType => "raid:sort_type",
+    ToggleMap => "raid:toggle_map",
+    Clear => "raid:clear_sel",
+    Left => "nav:left",
+    Right => "nav:right",
+    HandPage => "raid:hand_page",
+    PrevPage => "nav:l",
+    NextPage => "nav:r",
+    Prev => "raid:prev",
+    Next => "raid:next",
+    ConfirmRoom => "raid:confirm_room",
+    Move => "raid:move",
+    SelectCard => "raid:select_card",
+    ConfirmCard => "raid:confirm_card",
+    Execute => "raid:execute",
+    Retreat => "raid:retreat",
+    Finish => "raid:finish",
+} {
+    Prep(usize) => "raid:prep",
+});
+
+fn clear_selection_ui(st: &mut KaitouState) {
+    st.ui.cutin = None;
+    st.ui.cutin_motion = Default::default();
+    st.ui.hand_focus = None;
+}
+
+pub(super) fn start_launch(
     data: &Data,
     st: &mut KaitouState,
     p: &mut Progress,
     profile: &mut Profile,
-    a: &SemanticAction,
-) -> Result<Option<Vec<AudioCmd>>> {
+    bid: i32,
+) -> Result<Vec<AudioCmd>> {
+    if !st.can_commit_map() {
+        return Err("invalid raid launch".into());
+    }
+    bind_target(data, st, p, bid)?;
+    clear_selection_ui(st);
+    st.campaign.route_view_visible = true;
+    st.ui.vigilance_raised = false;
+    st.ui.hand_page = 0;
+    weekly_event(9, data, st, p, profile)
+}
+
+pub(super) fn apply_action(
+    data: &Data,
+    st: &mut KaitouState,
+    p: &mut Progress,
+    profile: &mut Profile,
+    action: RaidAction,
+    item: Option<&str>,
+) -> Result<Vec<AudioCmd>> {
+    use RaidAction::*;
     let t = &data.tables;
     let mut audio = Vec::new();
-    if a.target.starts_with("raid:") {
-        if matches!(st.script_owner, super::state::ScriptOwner::WeeklyEvent(_)) {
-            return Err("raid event still active".into());
+    match action {
+        Left | Right | PrevPage | NextPage | Launch | Execute | Retreat => {}
+        ConfirmCard => {
+            st.ui.cutin = None;
+            st.ui.cutin_motion = Default::default();
         }
-        st.ui.cutin = None;
-        st.ui.cutin_motion = Default::default();
-        if a.target != "raid:confirm_card" {
-            st.ui.hand_focus = None;
-        }
+        _ => clear_selection_ui(st),
     }
-    match a.target.as_str() {
-        "office:treasures" | "office:combos" => {
-            st.office.page = 0;
-            st.office.detail = None;
-            st.push_screen(if a.target == "office:treasures" {
-                Screen::TreasureList
-            } else {
-                Screen::ComboList
-            });
-        }
-        "raid:sort" | "raid:sort_type" => {
+    match action {
+        Launch => return start_launch(data, st, p, profile, super::flow::building_id(item)?),
+        Sort | SortType => {
             let r = st.campaign.raid.as_mut().ok_or("not in raid")?;
             r.hand.sort_by_cached_key(|card| {
                 let def = t.cards.iter().find(|d| d.id == card.card_id);
-                let (first, second) = if a.target == "raid:sort" {
+                let (first, second) = if action == Sort {
                     (def.map_or(0, |d| d.owner), 0)
                 } else {
                     def.map_or((0, 0), |d| (d.skill_flag, d.attr))
@@ -1158,8 +1194,8 @@ pub fn apply_action(
                 (first, second, card.card_id, card.instance_id.clone())
             });
         }
-        "raid:toggle_map" => st.campaign.route_view_visible = !st.campaign.route_view_visible,
-        "raid:clear_sel" => {
+        ToggleMap => st.campaign.route_view_visible = !st.campaign.route_view_visible,
+        Clear => {
             st.campaign
                 .raid
                 .as_mut()
@@ -1167,19 +1203,15 @@ pub fn apply_action(
                 .selected_cards
                 .clear();
         }
-        "nav:left" | "nav:right" => {
+        Left | Right => {
             let r = st.campaign.raid.as_ref().ok_or("not in raid")?;
             if r.pending_retreat_or_move {
                 let count = adjacent_rooms(r, t).len();
                 if count == 0 {
                     return Err("no adjacent room".into());
                 }
-                st.office.room = Some(super::flow::cycle(
-                    st.office.room,
-                    count,
-                    a.target == "nav:right",
-                ));
-                return Ok(Some(audio));
+                st.office.room = Some(super::flow::cycle(st.office.room, count, action == Right));
+                return Ok(audio);
             }
             let count = r
                 .hand
@@ -1189,13 +1221,9 @@ pub fn apply_action(
             if count == 0 {
                 return Err("empty hand".into());
             }
-            st.ui.hand_focus = Some(super::flow::cycle(
-                st.ui.hand_focus,
-                count,
-                a.target == "nav:right",
-            ));
+            st.ui.hand_focus = Some(super::flow::cycle(st.ui.hand_focus, count, action == Right));
         }
-        "raid:hand_page" | "nav:l" | "nav:r" => {
+        HandPage | PrevPage | NextPage => {
             st.ui.hand_focus = None;
             let pages = st
                 .campaign
@@ -1206,27 +1234,11 @@ pub fn apply_action(
                 .len()
                 .div_ceil(HAND);
             st.ui.hand_page =
-                super::flow::cycle(Some(st.ui.hand_page), pages.max(1), a.target != "nav:l");
+                super::flow::cycle(Some(st.ui.hand_page), pages.max(1), action != PrevPage);
         }
-        "raid:prev" => st.ui.result_page = st.ui.result_page.saturating_sub(1),
-        "raid:next" => st.ui.result_page += 1,
-        "raid:launch" => {
-            if st.screen != Screen::OfficeMapView || st.campaign.raid.is_some() {
-                return Err("invalid raid launch".into());
-            }
-            st.campaign.route_view_visible = true;
-            st.ui.vigilance_raised = false;
-            st.ui.hand_page = 0;
-            let bid: i32 = a
-                .item_id
-                .as_deref()
-                .and_then(|s| s.strip_prefix("bld_"))
-                .and_then(|n| n.parse().ok())
-                .ok_or("missing building id")?;
-            bind_target(data, st, p, bid)?;
-            audio = weekly_event(9, data, st, p, profile)?;
-        }
-        "raid:confirm_room" => {
+        Prev => st.ui.result_page = st.ui.result_page.saturating_sub(1),
+        Next => st.ui.result_page += 1,
+        ConfirmRoom => {
             let raid = st.campaign.raid.as_mut().ok_or("not in raid")?;
             let index = st.office.room.take().ok_or("missing room focus")?;
             let id = adjacent_rooms(raid, t).get(index).ok_or("missing room")?.id;
@@ -1234,11 +1246,9 @@ pub fn apply_action(
             enter_room(data, st, None);
             st.campaign.route_view_visible = false;
         }
-        "raid:move" => {
+        Move => {
             st.office.room = None;
-            let id = a
-                .item_id
-                .as_deref()
+            let id = item
                 .and_then(|x| x.strip_prefix("room_"))
                 .ok_or("missing room id")?
                 .parse()?;
@@ -1246,9 +1256,9 @@ pub fn apply_action(
             enter_room(data, st, None);
             st.campaign.route_view_visible = false;
         }
-        "raid:select_card" | "raid:confirm_card" => {
+        SelectCard | ConfirmCard => {
             let r = st.campaign.raid.as_mut().ok_or("not in raid")?;
-            let iid = if a.target == "raid:confirm_card" {
+            let iid = if action == ConfirmCard {
                 let i = st.ui.hand_focus.ok_or("missing hand focus")?;
                 r.hand
                     .get(st.ui.hand_page * HAND + i)
@@ -1256,7 +1266,7 @@ pub fn apply_action(
                     .instance_id
                     .clone()
             } else {
-                let raw = a.item_id.as_deref().ok_or("missing hand card")?;
+                let raw = item.ok_or("missing hand card")?;
                 raw.strip_prefix("slot_").unwrap_or(raw).to_owned()
             };
             if r.pending_retreat_or_move || !r.hand.iter().any(|x| x.instance_id == iid) {
@@ -1276,45 +1286,50 @@ pub fn apply_action(
                 .map(|id| format!("acc_c{id:02}"));
             audio.extend(tick(data, st, 0)?);
         }
-        p_act if p_act.starts_with("raid:prep:") => {
-            let idx: usize = p_act["raid:prep:".len()..].parse()?;
+        Prep(idx) => {
             let msg = apply_prepara_charge(&mut st.campaign, idx, &mut p.vm.rng)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             st.feedback = msg;
         }
-        "raid:execute" => {
-            if let Some(r) = &mut st.campaign.raid
-                && r.pending_retreat_or_move
-            {
-                st.office.room = None;
-                let id = default_move(r, t).ok_or("no route")?;
-                move_room(r, t, id)?;
-                enter_room(data, st, None);
-                st.campaign.route_view_visible = false;
-                return Ok(Some(audio));
+        RaidAction::Execute => {
+            let decision = st
+                .campaign
+                .raid
+                .as_ref()
+                .and_then(|r| execute_decision(r, t))
+                .ok_or("cannot execute")?;
+            clear_selection_ui(st);
+            let r = st.campaign.raid.as_mut().ok_or("not in raid")?;
+            match decision {
+                super::raid::Execute::Move(id) => {
+                    st.office.room = None;
+                    move_room(r, t, id)?;
+                    enter_room(data, st, None);
+                    st.campaign.route_view_visible = false;
+                }
+                super::raid::Execute::Encounter => {
+                    let guard = roll_guard(r, t, &mut p.vm.rng)?;
+                    if guard.is_some() {
+                        enter_room(data, st, guard);
+                    }
+                    p.vm.vars.set((2, 364), guard.unwrap_or(0));
+                    p.vm.vars.set((2, 350), if guard.is_some() { 2 } else { 1 });
+                    p.vm.vars.set((2, 940), 0);
+                    audio =
+                        weekly_event(if guard.is_some() { 35 } else { 36 }, data, st, p, profile)?;
+                }
             }
-            let guard = roll_guard(&st.campaign, t, &mut p.vm.rng)?;
-            if guard.is_some() {
-                enter_room(data, st, guard);
-            }
-            p.vm.vars.set((2, 364), guard.unwrap_or(0));
-            p.vm.vars.set((2, 350), if guard.is_some() { 2 } else { 1 });
-            p.vm.vars.set((2, 940), 0);
-            audio = weekly_event(if guard.is_some() { 35 } else { 36 }, data, st, p, profile)?;
         }
-        "raid:retreat" => {
+        Retreat => {
             retreat_raid(&mut st.campaign)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            clear_selection_ui(st);
             finish_raid(data, st, p, 2)?;
             audio = weekly_event(33, data, st, p, profile)?;
         }
-        "raid:finish" => {
-            if st.screen != Screen::BuildResult {
-                return Err("no raid result".into());
-            }
+        Finish => {
             audio = weekly_event(12, data, st, p, profile)?;
         }
-        _ => return Ok(None),
     }
     if let Some(raid) = &st.campaign.raid {
         st.ui.hand_page = st
@@ -1322,7 +1337,7 @@ pub fn apply_action(
             .hand_page
             .min(raid.hand.len().saturating_sub(1) / HAND);
     }
-    Ok(Some(audio))
+    Ok(audio)
 }
 
 #[test]

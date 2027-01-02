@@ -20,6 +20,8 @@ use tempfile::TempDir;
 pub enum Scenario {
     Weekly,
     Infiltration,
+    Backtrack,
+    Stranded,
     Alarm,
     Finale,
     Gallery,
@@ -213,6 +215,30 @@ fn fixture(case: Scenario) -> Data {
     }
     data.scripts.insert("bo0100.box".into(), weekly);
     match case {
+        Scenario::Stranded => data.tables.routes[0].edges.clear(),
+        Scenario::Backtrack => {
+            // The second room is a dead end. The last two are reached via the first.
+            data.tables.routes[1].edges = vec![(0, String::new())];
+            data.tables.routes[2].edges = vec![(3, String::new())];
+            data.tables.rooms[0].guard_name = "Watch".into();
+            data.tables.rooms[0].enc_rate = 100;
+            data.tables.room_types.push(RoomTypeDef {
+                id: 2,
+                name: "Watch".into(),
+                ..Default::default()
+            });
+            let mut setup = vec![(Opcode::Host(host::opcode(0x83).unwrap()), vec![])];
+            for slot in [9, 30, 35, 36, 31, 32, 33, 12, 15] {
+                let name = format!("slot{slot}.box");
+                setup.push((
+                    Opcode::Evntset,
+                    vec![Arg::Integer(slot), Arg::Text(name.clone())],
+                ));
+                data.scripts.insert(name, script("event", line()));
+            }
+            data.scripts
+                .insert("init.box".into(), script("setup", setup));
+        }
         Scenario::Infiltration => {
             for i in 1..=10 {
                 data.tables.stats.push(StatDef {
@@ -482,8 +508,7 @@ impl Run {
                 st.remove(key);
             }
         }
-        let mut canonical =
-            json!({"read":g.read,"unlocked":g.unlocked,"vars":g.vars,"global":g.title_global});
+        let mut canonical = json!({"next_auto":g.next_auto,"read":g.read,"unlocked":g.unlocked,"vars":g.vars,"global":g.title_global});
         canonical["progress"] = v;
         canonical
     }
@@ -545,7 +570,8 @@ impl Run {
     fn dispatch(&mut self, mut a: SemanticAction, screen: &str, accepted: bool) {
         a.expected_rev.get_or_insert(self.view.screen_rev);
         a.policy_gen = Some(self.view.policy_gen);
-        let old_week = self.state().campaign.week;
+        let before_state = self.state();
+        let old_week = before_state.campaign.week;
         let extra = matches!(self.case, Scenario::Gallery)
             && (self.view.projection.screen_id.starts_with("Extra")
                 || a.target.starts_with("extra:")
@@ -575,7 +601,11 @@ impl Run {
             assert_eq!(json!(c), old, "{}", a.target);
         }
         if !matches!(a.target.as_str(), "slot:commit" | "route:new_game") {
-            let advance = matches!(a.target.as_str(), "gather:pick" | "raid:finish")
+            let advance = a.target == "gather:pick"
+                || a.target == "raid:finish" && !matches!(self.case, Scenario::Backtrack)
+                || a.target == "advance"
+                    && before_state.script_owner
+                        == aoi_title_kaitou::state::ScriptOwner::WeeklyEvent(15)
                 || a.target == "modal:confirm" && self.view.projection.screen_id == "PreparaWnd";
             assert_eq!(
                 c.week,

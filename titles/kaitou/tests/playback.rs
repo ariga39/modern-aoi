@@ -77,6 +77,9 @@ impl Playback {
     }
     fn step(&mut self, target: &str, screen: &str) {
         for r in [&mut self.live, &mut self.cold] {
+            if target == "raid:execute" {
+                assert!(r.view.projection.available_actions.contains(target));
+            }
             match target {
                 "tick" => r.send(target, None, json!(3), screen, true),
                 "choose" => r.item(target, &format!("choice_{}", self.choice), screen),
@@ -121,6 +124,101 @@ impl Playback {
         }
         self
     }
+
+    fn resume_event(mut self, slot: i32, next: &str) -> Self {
+        use aoi_title_kaitou::state::ScriptOwner;
+        let state = self.live.state();
+        assert_eq!(state.script_owner, ScriptOwner::WeeklyEvent(slot));
+        assert!(state.nav_stack.is_empty());
+        assert!(
+            self.live
+                .view
+                .projection
+                .available_actions
+                .contains("advance")
+        );
+        assert_eq!(self.live.canonical()["next_auto"], 1);
+        assert!(
+            self.live.canonical()["progress"]["boundary"]
+                .get("Line")
+                .is_some()
+        );
+        self.cold.save();
+        // Reopen the profile with a fresh session and adapter.
+        self.cold = self.cold.reload(MESSAGE);
+        self.check("event reload");
+        self.cold.reject("raid:execute", false);
+        self.cold.reject("raid:retreat", false);
+        self.step("advance", next);
+        self
+    }
+}
+
+#[test]
+fn no_default_route_rejects_execute_at_the_published_revision() {
+    let mut r = office(Scenario::Stranded);
+    r.click("office:raid", "OfficeMapView");
+    r.click("map:confirm", RAID);
+    let id = r.view.projection.lists["hand_0"][0].instance_id.clone();
+    r.item("raid:select_card", &id, RAID);
+    r.click("raid:execute", RAID);
+    assert!(r.campaign().raid.unwrap().pending_retreat_or_move);
+    assert!(!r.view.projection.available_actions.contains("raid:execute"));
+    r.reject("raid:execute", false);
+    r.click("raid:retreat", RESULT);
+}
+
+#[test]
+fn cold_raid_backtracks_then_settles_once() {
+    for retreat in [false, true] {
+        let mut p = Playback::new(Scenario::Backtrack, 0, 0, 0);
+        p.step("route:new_game", MESSAGE);
+        p = p.tutorial(false);
+        p.step("office:raid", "OfficeMapView");
+        p.step("map:confirm", MESSAGE);
+        p = p.resume_event(9, MESSAGE);
+        p = p.resume_event(30, RAID);
+        assert_eq!(p.live.campaign().buildings[0].visited, 1);
+        for room in [1, 2, 3, 4] {
+            assert_eq!(p.live.campaign().raid.unwrap().current_room_id, room);
+            p.step("raid:select_card", RAID);
+            p.step("raid:execute", MESSAGE);
+            if room == 1 {
+                p = p.resume_event(35, MESSAGE);
+            }
+            p = p.resume_event(36, MESSAGE);
+            p = p.resume_event(31, MESSAGE);
+            p = p.resume_event(32, if room == 4 { MESSAGE } else { RAID });
+            if room == 3 && retreat {
+                p.step("raid:retreat", MESSAGE);
+                break;
+            }
+            let steps: &[i32] = match room {
+                1 => &[2],
+                2 => &[1, 3],
+                _ => &[],
+            };
+            for &destination in steps {
+                let before = p.live.canonical()["progress"]["vm"].clone();
+                p.step("raid:execute", RAID);
+                let raid = p.live.campaign().raid.unwrap();
+                assert_eq!(raid.current_room_id, destination);
+                assert_eq!(raid.cleared_rooms.len(), room as usize);
+                assert_eq!(p.live.canonical()["progress"]["vm"], before);
+            }
+        }
+        p = p.resume_event(33, RESULT);
+        let settled = p.live.campaign();
+        assert!(settled.raid.is_none());
+        assert_eq!(settled.loot_counts.get(&7), Some(&1));
+        p.step("raid:finish", MESSAGE);
+        p = p.resume_event(12, MESSAGE);
+        p = p.resume_event(15, MESSAGE);
+        p = p.tutorial(false);
+        assert_eq!(p.live.canonical()["next_auto"], 2);
+        assert_eq!(p.live.campaign().total_points, settled.total_points);
+        assert_eq!(p.live.campaign().loot_counts, settled.loot_counts);
+    }
 }
 
 fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
@@ -152,6 +250,10 @@ fn route(end: End, mask: u8, choice: usize, card: usize) -> u32 {
     p.step("office:raid", "OfficeMapView");
     p.step("map:confirm", RAID);
     for i in 1..=3 {
+        for r in [&mut p.live, &mut p.cold] {
+            assert!(!r.view.projection.available_actions.contains("raid:execute"));
+            r.reject("raid:execute", false);
+        }
         p.step("raid:select_card", RAID);
         p.step("raid:execute", RAID);
         if i < 3 {
