@@ -757,6 +757,17 @@ fn records(schema: &str, rows: &[&[(usize, &str)]]) -> Table {
     bytes.extend(((schema.len() * rows.len()) as u32).to_le_bytes());
     Table::parse(&bytes).unwrap()
 }
+const EDGE_RECIPE: &[(usize, &str)] = &[
+    (0, "3"),
+    (1, "Edge"),
+    (2, "1"),
+    (8, "2"),
+    (9, "21"),
+    (12, "Ore"),
+    (13, "3"),
+    (16, "5"),
+    (19, "4"),
+];
 fn campaign_fixture(root: &Path) -> Result<Data> {
     let mut data = Data::load(&fixture(root)?)?;
     let mut insert = |name: &str, rows: &[&[(usize, &str)]]| {
@@ -767,17 +778,7 @@ fn campaign_fixture(root: &Path) -> Result<Data> {
         "weapon.obj",
         &[
             &[(0, "2"), (1, "Blade"), (2, "1"), (7, "1"), (19, "5")],
-            &[
-                (0, "3"),
-                (1, "Edge"),
-                (2, "1"),
-                (8, "2"),
-                (9, "21"),
-                (12, "Ore"),
-                (13, "3"),
-                (16, "5"),
-                (19, "4"),
-            ],
+            EDGE_RECIPE,
         ],
     );
     insert(
@@ -1185,6 +1186,8 @@ fn dungeon_session(root: &Path, profile: &Path, encounter: Encounter) -> Result<
     if combat {
         combat_tables(&mut d);
     }
+    d.program.get_mut("pro.box").unwrap()[0].code =
+        std::mem::take(&mut d.program.get_mut("0m0.box").unwrap()[0].code);
     let mut init = vec![op(Opcode::Evntset, vec![N(0), T("0m0.box".into())])];
     for flag in [11, 12, 13, 15, 20, 21, 22, 23, 44, 91] {
         let mut set = op(Opcode::Set, vec![V(flag), N(1)]);
@@ -1639,18 +1642,21 @@ fn combat_tables(d: &mut Data) {
     );
     put(
         "weapon.obj",
-        &[&[
-            (0, "2"),
-            (1, "Blade"),
-            (2, "1"),
-            (19, "5"),
-            (44, "Strike"),
-            (45, "1"),
-            (46, "1"),
-            (56, "6"),
-            (63, "6"),
-            (49, "2"),
-        ]],
+        &[
+            &[
+                (0, "2"),
+                (1, "Blade"),
+                (2, "1"),
+                (19, "5"),
+                (44, "Strike"),
+                (45, "1"),
+                (46, "1"),
+                (56, "6"),
+                (63, "6"),
+                (49, "2"),
+            ],
+            EDGE_RECIPE,
+        ],
     );
     put(
         "item.obj",
@@ -2030,3 +2036,6 @@ fn defeat_uses_exit_events_once() -> Result<()> {
     assert_eq!(end.title_state["campaign"]["materials"]["4"]["count"], 7);
     Ok(())
 }
+
+#[path = "../tests/m4/mod.rs"]
+mod m4;

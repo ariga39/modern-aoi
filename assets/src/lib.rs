@@ -286,6 +286,7 @@ pub mod profile;
 
 pub mod aoimy01;
 pub mod obj;
+pub mod save_codec;
 pub mod script;
 pub mod spact;
 pub mod vfs_mount;

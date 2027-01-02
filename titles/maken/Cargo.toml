@@ -12,3 +12,4 @@ aoi-core = { path = "../../aoi-core" }
 
 [dev-dependencies]
 tempfile = "3"
+proptest = "1"
