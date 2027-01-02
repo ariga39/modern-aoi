@@ -559,3 +559,191 @@ fn extra() {
         |(events, masked)| run_extra(events, masked),
     );
 }
+
+#[test]
+fn clean_profile_earns_replay_and_starts_next_cycle() {
+    let mut r = Run::new(Scenario::PlayerPath);
+    assert!(!r.view.projection.available_actions.contains("open:extra"));
+    assert!(r.canonical()["vars"].as_object().unwrap().is_empty());
+    r.click("route:new_game", OFFICE);
+    r.click("office:gather", "OfficeGatherMap");
+    r.item("gather:pick", "bld_1", OFFICE);
+    r.click("office:prepara", "PreparaWnd");
+    r.click("prepara:pick:0", "PreparaWnd");
+    r.click("modal:confirm", MESSAGE);
+    assert_eq!(r.campaign().week, 2);
+    assert_eq!(r.campaign().prepara_stock[0], 1);
+    r.click("advance", "Title");
+    let earned = r.canonical();
+    assert_eq!(earned["global"]["ng_plus_carryover"], 2);
+    assert_eq!(earned["unlocked"], json!(["extra"]));
+    r = r.restart();
+    r.click("open:extra", "ExtraMain");
+    r.click("extra:evnt", "ExtraEvnt");
+    let rows = &r.view.projection.lists["event_page"];
+    assert!(rows.iter().any(|x| x.instance_id == "evnt_0" && x.enabled));
+    assert!(rows.iter().any(|x| x.instance_id == "evnt_1" && !x.enabled));
+    let before = r.canonical();
+    for key in ["read", "unlocked", "vars", "global"] {
+        assert_eq!(before[key], earned[key]);
+    }
+    let saves = r.files();
+    r.send(
+        "extra:evnt_play",
+        Some("evnt_1"),
+        Value::Null,
+        "ExtraEvnt",
+        false,
+    );
+    assert_eq!(r.canonical(), before);
+    assert_eq!(r.files(), saves);
+    r.item("extra:evnt_play", "evnt_0", MESSAGE);
+    assert_eq!(r.view.projection.values["dialogue"], "Memory");
+    assert!(!r.view.projection.available_actions.contains("open:save"));
+    r.click("advance", "ExtraEvnt");
+    compare(&r.canonical(), &before, "replay return");
+    assert_eq!(r.files(), saves);
+    r.click("extra:back", "ExtraMain");
+    r.click("extra:back", "Title");
+    r.click("route:new_game", MESSAGE);
+    r.item("choose", "choice_1", OFFICE);
+    assert_eq!(r.campaign().carryover_points, 2);
+    r.click("office:prepara", "PreparaWnd");
+    r.click("prepara:pick:0", "PreparaWnd");
+    r.click("modal:confirm", OFFICE);
+    assert_eq!(r.campaign().week, 1);
+    assert_eq!(r.campaign().prepara_stock[0], 1);
+    let checkpoint = r.canonical();
+    r.save();
+    r = r.reload(OFFICE);
+    compare(&r.canonical(), &checkpoint, "next cycle");
+}
+
+fn legacy_source(points: i32, stock: i32) -> tempfile::TempDir {
+    fn put(b: &mut [u8], at: usize, value: i32) {
+        b[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn packed(body: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 21];
+        let n = body.len() as i32;
+        for (at, v) in [(0, n), (4, n + 21), (8, n), (16, n)] {
+            put(&mut bytes, at, v);
+        }
+        bytes.extend_from_slice(body);
+        bytes
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = vec![0; 4008];
+    options[488 + 45] = 1;
+    options[488 + 11] = 1;
+    std::fs::write(dir.path().join("Kaitou.opt"), packed(&options)).unwrap();
+    let mut slot = vec![0; 134656];
+    for offset in [0, 22404 + 48] {
+        for (i, u) in "bo0100.box".encode_utf16().enumerate() {
+            slot[offset + 2 * i..offset + 2 * i + 2].copy_from_slice(&u.to_le_bytes());
+        }
+    }
+    const COUNTERS: usize = 106420;
+    for (i, v) in [
+        (0, i32::MAX),
+        (2, 1),
+        (5, 1),
+        (20, 4),
+        (30, 1),
+        (31, 1),
+        (32, 1),
+        (33, 1),
+        (34, 2),
+        (35, 1),
+        (40, points),
+        (45, 30),
+        (60, stock),
+        (198, 1),
+        (199, 1),
+        (200, -1),
+        (201, 1),
+        (250, 30),
+        (251, 12),
+    ] {
+        put(&mut slot, COUNTERS + 4 * i, v);
+    }
+    put(&mut slot, 123896, 1);
+    put(&mut slot, 123896 + 4, 12 << 6);
+    put(&mut slot, 125936, 1);
+    put(&mut slot, 125936 + 8, 3);
+    std::fs::write(dir.path().join("Kaitou01.dat"), packed(&slot)).unwrap();
+    put(&mut slot, COUNTERS + 4 * 35, 8);
+    std::fs::write(dir.path().join("Kaitou02.dat"), packed(&slot)).unwrap();
+    dir
+}
+
+#[test]
+fn imported_office_continues_across_season_and_cold_reloads() {
+    run_imported(80, 1, 7);
+}
+
+#[test]
+fn imported_checkpoint_parity() {
+    campaign((30i32..10000, 0i32..3, 1u8..8), |(points, stock, mask)| {
+        run_imported(points, stock, mask)
+    });
+}
+
+fn run_imported(points: i32, stock: i32, mask: u8) {
+    let source = legacy_source(points, stock);
+    let original = support::files(source.path());
+    let mut pair = Playback::new(Scenario::Imported, mask, 0, 0);
+    for r in [&mut pair.live, &mut pair.cold] {
+        let report = r.import(source.path());
+        assert_eq!(report.slots_imported, [1]);
+        assert_eq!(report.slots_skipped.len(), 1);
+        assert_eq!(report.slots_skipped[0].slot, 2);
+        assert_eq!(report.slots_skipped[0].reason, "calendar_mismatch");
+        assert_eq!(r.canonical()["unlocked"], json!(["extra", "scene:0"]));
+        r.click("open:load", "SaveLoadWnd");
+        r.click("slot:select:1", "SaveLoadWnd");
+        r.click("slot:commit", OFFICE);
+        let c = r.campaign();
+        assert_eq!(
+            (
+                c.week,
+                c.season,
+                c.player_rank,
+                c.total_points,
+                c.season_points,
+                c.prepara_stock[0]
+            ),
+            (1, 1, 1, points, 30, stock)
+        );
+        assert!(c.ranking_published);
+    }
+    pair.check("import");
+    for (week, season, published) in [(2, 1, true), (3, 2, false), (4, 2, true)] {
+        if week == 2 {
+            pair.step("office:prepara", "PreparaWnd");
+            pair.step("prepara:pick:0", "PreparaWnd");
+            pair.step("modal:confirm", OFFICE);
+        } else {
+            pair.step("office:gather", "OfficeGatherMap");
+            for r in [&mut pair.live, &mut pair.cold] {
+                r.item("gather:pick", "bld_1", OFFICE);
+            }
+            pair.check("gather");
+        }
+        let c = pair.live.campaign();
+        assert_eq!(
+            (c.week, c.season, c.ranking_published),
+            (week, season, published)
+        );
+        assert_eq!((c.total_points, c.prepara_stock[0]), (points, stock + 1));
+        assert_eq!(c.season_points, if season == 1 { 30 } else { 0 });
+        assert_eq!(c.player_rank == 50, !published);
+        assert_eq!(
+            pair.live.canonical()["unlocked"],
+            json!(["extra", "scene:0"])
+        );
+        pair = pair.checkpoint(OFFICE);
+    }
+    assert_eq!(pair.restarts, mask.count_ones());
+    assert_eq!(support::files(source.path()), original);
+}
