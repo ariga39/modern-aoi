@@ -1815,10 +1815,21 @@ fn combat_experience_thresholds_and_bonus_points() -> Result<()> {
                 &[
                     (0, "225"),
                     (2, "2"),
-                    (3, "9"),
+                    (3, "3"),
+                    (4, "4"),
+                    (5, "5"),
+                    (6, "6"),
+                    (7, "7"),
+                    (8, "8"),
                     (9, "9"),
                     (10, "2"),
                     (11, "4"),
+                    (12, "4"),
+                    (13, "4"),
+                    (14, "4"),
+                    (15, "4"),
+                    (16, "5"),
+                    (17, "7"),
                 ],
             ],
         ),
@@ -1834,6 +1845,25 @@ fn combat_experience_thresholds_and_bonus_points() -> Result<()> {
     d.gain_exp(&mut p, 1);
     assert_eq!(flow::number(&p, 110), 4);
     assert_eq!(flow::number(&p, 111), 0);
+
+    // The last threshold is 31 EXP. Levels eight and nine have different bonuses.
+    for (level, award, remainder, gains, points) in [
+        (8, 31, 0, 1, 7),
+        (8, 65, 3, 2, 14),
+        (9, 30, 30, 0, 0),
+        (9, 32, 1, 1, 7),
+    ] {
+        let mut p = Progress::default();
+        p.vm.vars.set((2, 110), level);
+        d.gain_exp(&mut p, award);
+        for (key, expected) in [(110, 9), (111, remainder), (359, gains), (139, points)] {
+            assert_eq!(
+                flow::number(&p, key),
+                expected,
+                "level {level}, award {award}, C{key}"
+            );
+        }
+    }
     Ok(())
 }
 

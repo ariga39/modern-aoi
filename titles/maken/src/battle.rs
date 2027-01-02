@@ -669,25 +669,26 @@ impl Data {
                     break;
                 }
             }
-            // A single award uses the same threshold until all levels are counted.
+            // The engine updates the level only after spending EXP. Division and
+            // remainder reproduce repeated deductions at the starting threshold.
             if threshold > 0 && total >= threshold {
                 let gained = total / threshold;
                 total %= threshold;
-                let new_level = level.saturating_add(gained).min(self.parameter(100, 1));
-                p.vm.vars.set((2, 110), new_level);
+                // Only the stored level is capped. Each paid threshold counts
+                // toward C359 and earns the bonus for its position in the award.
+                let earned_level = level.saturating_add(gained);
+                p.vm.vars
+                    .set((2, 110), earned_level.min(self.parameter(100, 1)));
                 p.vm.vars
                     .set((2, 359), number(p, 359).saturating_add(gained));
                 if let Some(bonus) = self.by_id("numdata.obj", 225) {
                     let mut points = number(p, 139);
-                    let mut start = new_level
-                        .saturating_sub(gained)
-                        .saturating_add(1)
-                        .max(int(bonus, 2));
+                    let mut start = next.max(int(bonus, 2));
                     for i in 2..=9 {
                         let end = if i == 9 {
-                            new_level
+                            earned_level
                         } else {
-                            new_level.min(int(bonus, i))
+                            earned_level.min(int(bonus, i))
                         };
                         if end >= start {
                             points = points.saturating_add(
