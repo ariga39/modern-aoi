@@ -11,6 +11,7 @@ pub mod flow;
 pub mod flow_extra;
 pub mod flow_office;
 pub mod flow_raid;
+mod flow_saveload;
 pub mod host;
 mod legacy_save;
 pub mod raid;
@@ -181,13 +182,13 @@ impl Data {
     }
 
     fn validate_slot(&self, p: &mut aoi_core::profile::Progress) -> Result<state::KaitouState> {
-        if !flow::save_allowed(p) {
+        let mut state = flow::validated_state(&p.title_state)?;
+        if !flow::can_save(p, &state) {
             return Err("invalid saved script boundary".into());
         }
         if !p.vm.valid_for(&self.scripts) {
             return Err("invalid saved VM location".into());
         }
-        let mut state = flow::validated_state(&p.title_state)?;
         let skills_changed = state.campaign.migrate_skill_cards(&self.tables)?;
         let boosts_changed = p.title_state["campaign"]["raid"]
             .get("hand_boosts")
@@ -205,6 +206,7 @@ impl Data {
             && matches!(p.boundary, aoi_core::vm::runtime::Boundary::Line(_))
             && p.title_state.get("script_owner").is_none()
         {
+            state.script_owner = state::ScriptOwner::CampaignWeek;
             p.title_state["script_owner"] = serde_json::to_value(state::ScriptOwner::CampaignWeek)?;
         }
         Ok(state)
@@ -446,9 +448,9 @@ impl TitleAdapter for Data {
         progress: &mut aoi_core::profile::Progress,
     ) -> Result<aoi_core::adapter::ImportReport> {
         let report = legacy_save::import(self, source, staged, options, read)?;
-        let mut state = state::KaitouState::from_progress(progress)?;
+        let mut state = state::KaitouState::take(progress)?;
         state::TitleGlobal::merge_into(&staged.global.title_global, &mut state.campaign)?;
-        progress.title_state = state.to_value()?;
+        progress.set_runtime(state);
         Ok(report)
     }
     fn initial_audio(
@@ -467,6 +469,15 @@ impl TitleAdapter for Data {
     fn blueprint(&self, screen_id: &str) -> Result<aoi_core::blueprint::ScreenBlueprint> {
         blueprints::screen_with_data(screen_id, self)
             .ok_or_else(|| format!("unknown screen {screen_id}").into())
+    }
+
+    fn prepare_progress(&self, p: &mut aoi_core::profile::Progress) -> Result<()> {
+        if let Some(st) = p.runtime::<state::KaitouState>() {
+            return flow::validate_runtime(st);
+        }
+        let st = flow::validated_state(&p.title_state)?;
+        p.set_runtime(st);
+        Ok(())
     }
 
     fn validate_state(&self, state: &serde_json::Value) -> Result<()> {

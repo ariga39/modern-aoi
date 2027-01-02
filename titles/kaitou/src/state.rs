@@ -144,10 +144,6 @@ pub enum ModalState {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OfficeState {
-    #[serde(skip)]
-    pub hovered: Option<i32>,
-    #[serde(skip)]
-    pub preparation_preview: bool,
     pub selected: Option<i32>,
     pub growth_stat: usize,
     pub card: Option<String>,
@@ -180,8 +176,6 @@ pub struct ScreenState {
     pub title_hover: Option<u8>,
     pub option_other: bool,
     pub event_b: bool,
-    #[serde(skip)]
-    pub backlog_scroll: usize,
     pub sound_paused: bool,
     pub key_tab: usize,
     pub applied_key_tab: usize,
@@ -357,8 +351,17 @@ pub enum ScriptOwner {
     ExtraReplay,
 }
 
+#[derive(Clone, Default)]
+pub struct TransientUi {
+    pub hovered: Option<i32>,
+    pub preparation_preview: bool,
+    pub backlog_scroll: usize,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct KaitouState {
+    #[serde(skip)]
+    pub transient: TransientUi,
     #[serde(default)]
     pub script_owner: ScriptOwner,
     #[serde(default = "default_schema_version")]
@@ -367,6 +370,7 @@ pub struct KaitouState {
     pub ui: ScreenState,
     #[serde(default)]
     pub office: OfficeState,
+    #[cfg_attr(test, serde(with = "state_io"))]
     pub screen: Screen,
     #[serde(default)]
     pub nav_stack: Vec<Screen>,
@@ -406,6 +410,7 @@ fn default_schema_version() -> u32 {
 impl Default for KaitouState {
     fn default() -> Self {
         Self {
+            transient: TransientUi::default(),
             schema_version: default_schema_version(),
             script_owner: ScriptOwner::None,
             screen: Screen::Logo,
@@ -465,21 +470,31 @@ impl KaitouState {
     }
 
     pub fn from_progress(p: &Progress) -> Result<Self> {
+        if let Some(st) = p.runtime::<Self>() {
+            return Ok(st.clone());
+        }
         let mut st = Self::from_value(&p.title_state)?;
         if !p.transient.is_null() {
             (
-                st.office.hovered,
-                st.ui.backlog_scroll,
-                st.office.preparation_preview,
+                st.transient.hovered,
+                st.transient.backlog_scroll,
+                st.transient.preparation_preview,
             ) = serde_json::from_value(p.transient.clone())?;
         }
         Ok(st)
     }
 
+    pub(crate) fn take(p: &mut Progress) -> Result<Self> {
+        match p.take_runtime::<Self>() {
+            Some(st) => Ok(st),
+            None => Self::from_progress(p),
+        }
+    }
+
     pub fn push_screen(&mut self, next: Screen) {
         if self.screen != next {
             let cur = std::mem::replace(&mut self.screen, next);
-            self.office.hovered = None;
+            self.transient.hovered = None;
             self.nav_stack.push(cur);
             self.ui.title_hover = None;
         }
@@ -492,7 +507,7 @@ impl KaitouState {
         {
             self.office.selected = None;
         }
-        self.office.hovered = None;
+        self.transient.hovered = None;
         self.office.detail = None;
         self.office.deck_before = None;
         self.office.growth_before = None;
@@ -506,7 +521,7 @@ impl KaitouState {
     }
 
     pub fn restore_nav(&mut self, root: Screen) {
-        self.office.hovered = None;
+        self.transient.hovered = None;
         self.nav_stack.clear();
         self.ui.title_hover = None;
         self.screen = root;
@@ -560,5 +575,29 @@ mod tests {
         assert_eq!(st.screen, Screen::OfficeWnd);
         st.pop_screen();
         assert_eq!(st.screen, Screen::Title);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod state_io {
+    use super::*;
+    thread_local! {
+        pub static COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    pub fn serialize<S: serde::Serializer>(
+        screen: &Screen,
+        s: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let (w, r) = COUNTS.get();
+        COUNTS.set((w + 1, r));
+        screen.serialize(s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Screen, D::Error> {
+        let (w, r) = COUNTS.get();
+        COUNTS.set((w, r + 1));
+        Screen::deserialize(d)
     }
 }

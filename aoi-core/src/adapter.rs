@@ -87,6 +87,10 @@ pub trait TitleAdapter: VmHost {
     ) -> Result<Option<Vec<crate::session::AudioCmd>>> {
         Ok(None)
     }
+    /// Hydrate cold progress and validate staged state before projection.
+    fn prepare_progress(&self, progress: &mut crate::profile::Progress) -> Result<()> {
+        self.validate_state(&progress.title_state)
+    }
     fn validate_state(&self, state: &serde_json::Value) -> Result<()> {
         if state.is_null() {
             Ok(())

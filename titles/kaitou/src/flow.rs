@@ -1,24 +1,20 @@
 use super::{
     Data,
     blueprints::option_buttons,
-    flow_extra, flow_office, flow_raid, script_flow,
+    flow_extra, flow_office, flow_raid, flow_saveload, script_flow,
     state::{KaitouState, ModalState, Screen, ScriptOwner, TitleGlobal, TitleSettings, extension},
 };
 use aoi_core::{
     adapter::Result,
     blueprint::MediaId,
-    profile::{Profile, Progress, SlotStatus, SlotSummary},
-    script_rt,
+    profile::{Profile, Progress},
     session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
     streamer::StreamerPolicy,
     text::Translations,
     vm::runtime::Boundary,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 flow_office::action_targets!(KeyAction {
     Back => "keyconfig:back",
@@ -76,12 +72,17 @@ fn nav_aliases(screen: &Screen) -> &'static [(&'static str, &'static str)] {
 
 pub(crate) const AUTO_SPEED: [u8; 5] = [10, 20, 30, 45, 65];
 
-pub(crate) fn save_allowed(p: &Progress) -> bool {
+#[cfg(test)]
+fn save_allowed(p: &Progress) -> bool {
+    KaitouState::from_progress(p).is_ok_and(|st| can_save(p, &st))
+}
+
+pub(crate) fn can_save(p: &Progress, st: &KaitouState) -> bool {
     p.route != "prologue"
         && p.route != "extra_replay"
         && matches!(
-            extension::<ScriptOwner>(&p.title_state["script_owner"]),
-            Ok(ScriptOwner::None | ScriptOwner::CampaignWeek | ScriptOwner::WeeklyEvent(_))
+            st.script_owner,
+            ScriptOwner::None | ScriptOwner::CampaignWeek | ScriptOwner::WeeklyEvent(_)
         )
         && match (&p.boundary, p.checkpoint.as_deref()) {
             (Boundary::Line(_), None) => true,
@@ -98,74 +99,24 @@ pub fn validate_state(v: &Value) -> Result<()> {
 
 pub(super) fn validated_state(v: &Value) -> Result<KaitouState> {
     let st = KaitouState::from_value(v)?;
-    if (st.script_owner == ScriptOwner::ExtraReplay) != st.replay_backup.is_some() {
-        return Err("invalid replay continuation".into());
-    }
+    validate_runtime(&st)?;
     Ok(st)
 }
 
-fn restore_bindings(st: &mut KaitouState, profile: &Profile) -> Result<()> {
+pub(super) fn validate_runtime(st: &KaitouState) -> Result<()> {
+    if (st.script_owner == ScriptOwner::ExtraReplay) != st.replay_backup.is_some() {
+        return Err("invalid replay continuation".into());
+    }
+    Ok(())
+}
+
+pub(super) fn restore_bindings(st: &mut KaitouState, profile: &Profile) -> Result<()> {
     if let Some(keys) = &profile.settings.key_bindings {
         st.ui.bindings = serde_json::from_value(keys.clone())?;
         st.ui.applied_key_tab = profile.settings.key_tab.min(2);
     }
     Ok(())
 }
-struct SlotPreview {
-    sequence: i32,
-    season: i32,
-    points: i32,
-    week: usize,
-    panel: BTreeMap<String, Value>,
-}
-
-fn slot_panel(data: &Data, c: &super::campaign::CampaignState) -> BTreeMap<String, Value> {
-    let mut values = BTreeMap::new();
-    flow_office::panel_values(c, &mut values);
-    values.insert("season_num_str".into(), format!("{:2}", c.season).into());
-    if !c.ranking_published {
-        values.insert("rank_str".into(), " 0".into());
-    }
-    let date = data.tables.weeks.get(c.week);
-    for (key, n) in [
-        ("year", date.map_or(0, |d| d.year % 100)),
-        ("month", date.map_or(0, |d| d.month)),
-        ("week", date.map_or(0, |d| d.week_of_month)),
-    ] {
-        values.insert(key.into(), format!("{n:2}").into());
-    }
-    values
-}
-
-fn slot_summary(data: &Data, profile: &Profile, slot: u8) -> SlotStatus<Arc<SlotPreview>> {
-    profile.slot_summary_with(slot, |p| {
-        let state = data.validate_slot(p).ok()?;
-        let c = &state.campaign;
-        Some(Arc::new(SlotPreview {
-            sequence: p
-                .vm
-                .vars
-                .scenario
-                .get(&((2 << 16) | 3))
-                .copied()
-                .unwrap_or_default(),
-            season: c.season,
-            points: c.season_points,
-            week: c.week,
-            panel: slot_panel(data, c),
-        }))
-    })
-}
-
-// Older manual saves used the internal route as the default note.
-fn manual_note(save: &SlotSummary<Arc<SlotPreview>>) -> &str {
-    if save.note == save.route {
-        ""
-    } else {
-        &save.note
-    }
-}
-
 fn cursor_target(
     st: &KaitouState,
     p: &Progress,
@@ -203,7 +154,7 @@ fn cursor_target(
             Screen::KeyConfig => "keyconfig:back".into(),
             Screen::OptionWnd if st.nav_stack.last() == Some(&Screen::Title) => "open:title".into(),
             Screen::OptionWnd => "back".into(),
-            Screen::SaveLoadWnd => format!("slot:select:{slot_row}"),
+            Screen::SaveLoadWnd => flow_saveload::select_target(slot_row),
             Screen::ExtraMain => [
                 "cg",
                 "evnt_a",
@@ -240,8 +191,14 @@ pub fn project_session(
     policy: &StreamerPolicy,
     translations: &Translations,
 ) -> TitleProjection {
-    let st = KaitouState::from_progress(p).unwrap_or_default();
-    let mut cursor_row = 0;
+    let cold;
+    let st = if let Some(state) = p.runtime::<KaitouState>() {
+        state
+    } else {
+        cold = KaitouState::from_progress(p).unwrap_or_default();
+        &cold
+    };
+    let save_allowed = can_save(p, st);
     let mut values: BTreeMap<String, Value> = BTreeMap::new();
     values.insert(
         "wait_active".into(),
@@ -329,41 +286,7 @@ pub fn project_session(
             avail.insert("modal:cancel".into());
             Some("confirm".into())
         }
-        ModalState::SaveNoteInput { slot, has_existing } => {
-            variants.insert("modal_kind".into(), "text_input".into());
-            let (prompt, note) = if policy.notes_hidden() {
-                (
-                    if zh {
-                        "请输入存档备注（留空保持原备注）"
-                    } else {
-                        "コメント入力（空欄で維持）"
-                    },
-                    String::new(),
-                )
-            } else {
-                let default = if *has_existing {
-                    match slot_summary(data, profile, *slot) {
-                        SlotStatus::Occupied(s) => Some(manual_note(&s).to_owned()),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                (
-                    if zh {
-                        "请输入存档备注"
-                    } else {
-                        "セーブコメントを入力"
-                    },
-                    default.unwrap_or_default(),
-                )
-            };
-            values.insert("popup_message".into(), prompt.into());
-            values.insert("popup_input_default".into(), note.into());
-            avail.insert("modal:confirm".into());
-            avail.insert("modal:cancel".into());
-            Some("text_input".into())
-        }
+        ModalState::SaveNoteInput { .. } => Some("text_input".into()),
     };
 
     let in_game = st.nav_stack.last() != Some(&Screen::Title);
@@ -413,7 +336,7 @@ pub fn project_session(
                     ] {
                         avail.insert(a.into());
                     }
-                    if save_allowed(p) {
+                    if save_allowed {
                         avail.insert("open:save".into());
                     }
                     if matches!(p.boundary, Boundary::Choices(_) | Boundary::PopSel { .. }) {
@@ -424,32 +347,14 @@ pub fn project_session(
                 }
             }
             Screen::BackLogWnd => {
-                if st.ui.backlog_scroll < p.history.len().saturating_sub(LOG_ROWS) {
+                if st.transient.backlog_scroll < p.history.len().saturating_sub(LOG_ROWS) {
                     avail.extend(["backlog:up", "nav:up", "nav:l"].map(String::from));
                 }
-                if st.ui.backlog_scroll > 0 {
+                if st.transient.backlog_scroll > 0 {
                     avail.extend(["backlog:down", "nav:down", "nav:r"].map(String::from));
                 }
                 for a in ["back", "ui:auto", "ui:skip"] {
                     avail.insert(a.into());
-                }
-            }
-            Screen::SaveLoadWnd => {
-                avail.insert("back".into());
-                avail.insert("saveload:toggle_auto".into());
-                avail.extend(
-                    [
-                        "nav:up",
-                        "nav:down",
-                        "nav:left",
-                        "nav:right",
-                        "nav:l",
-                        "nav:r",
-                    ]
-                    .map(String::from),
-                );
-                for i in 0..10 {
-                    avail.insert(format!("page:{i}"));
                 }
             }
             Screen::OptionWnd => {
@@ -468,7 +373,7 @@ pub fn project_session(
                 ] {
                     avail.insert(a.into());
                 }
-                if save_allowed(p) {
+                if save_allowed {
                     avail.insert("open:save".into());
                 }
             }
@@ -674,7 +579,7 @@ pub fn project_session(
             let end = p
                 .history
                 .len()
-                .saturating_sub(st.ui.backlog_scroll)
+                .saturating_sub(st.transient.backlog_scroll)
                 .max(LOG_ROWS.min(p.history.len()));
             let log_items: Vec<ListItem> = p.history[..end]
                 .iter()
@@ -696,151 +601,6 @@ pub fn project_session(
                 })
                 .collect();
             lists.insert("backlog".into(), log_items);
-        }
-        Screen::SaveLoadWnd => {
-            variants.insert(
-                "saveload_mode".into(),
-                if st.saveload_save_mode {
-                    "save".into()
-                } else {
-                    "load".into()
-                },
-            );
-            let base = if st.saveload_auto_mode {
-                100u8
-            } else {
-                st.saveload_page * 10
-            };
-            values.insert("cursor_page".into(), base.into());
-            let mut rows = Vec::new();
-            let mut selected = None;
-            let (slot_label, auto_label, route_label, no_data, corrupt, season_label) = if zh {
-                ("存档", "自动", "正篇", "暂无数据", "数据损坏", "赛季")
-            } else {
-                (
-                    "セーブ",
-                    "自動",
-                    "本編",
-                    "データなし",
-                    "破損データ",
-                    "シーズン",
-                )
-            };
-            let mut newest = None;
-            let mut preview = format!("{}  {no_data}", if zh { "当前" } else { "現在" });
-            for i in 0..10u8 {
-                let slot = base + i;
-                let name = if slot >= 100 {
-                    format!("{auto_label} {:02}", slot - 100)
-                } else {
-                    format!("{slot_label} {slot:02}")
-                };
-                let result = slot_summary(data, profile, slot);
-                let manual = st.saveload_save_mode && !st.saveload_auto_mode;
-                let (label, enabled) = match &result {
-                    SlotStatus::Occupied(save) => {
-                        let sequence = save.details.sequence;
-                        let priority = (options.last_manual_slot == Some(slot), sequence);
-                        if newest.is_none_or(|n| priority > n) {
-                            newest = Some(priority);
-                            cursor_row = i;
-                        }
-                        let label = if policy.notes_hidden() {
-                            format!("{name} [{}]", if zh { "已隐藏" } else { "非表示" })
-                        } else if slot >= 100 || manual_note(save).is_empty() {
-                            format!("{name} ({route_label})")
-                        } else {
-                            format!("{name}: {}", save.note)
-                        };
-                        (label, true)
-                    }
-                    SlotStatus::Empty => (format!("{name} - {no_data}"), manual),
-                    SlotStatus::Corrupt => (format!("{name} [{corrupt}]"), false),
-                };
-                let mut row = ListItem::new(format!("slot_{slot}"), "slot", &label);
-                row.enabled = enabled;
-                row.selected = st.selected_slot == Some(slot);
-                if modal.is_none() && !matches!(result, SlotStatus::Corrupt) {
-                    avail.insert(format!("slot:select:{i}"));
-                    if row.selected {
-                        let occupied = matches!(result, SlotStatus::Occupied(_));
-                        if (manual && save_allowed(p)) || (!st.saveload_save_mode && occupied) {
-                            avail.insert("slot:commit".into());
-                        }
-                        if !st.saveload_auto_mode && occupied {
-                            avail.insert("slot:delete".into());
-                        }
-                    }
-                }
-                if row.selected
-                    && let SlotStatus::Occupied(save) = result
-                {
-                    preview =
-                        if !policy.notes_hidden() && slot < 100 && !manual_note(&save).is_empty() {
-                            format!("{name}: {route_label} — {}", save.note)
-                        } else {
-                            label.clone()
-                        };
-                    if let Some(time) = save
-                        .saved_at
-                        .and_then(|s| jiff::Timestamp::from_second(s).ok())
-                    {
-                        let local = time.to_zoned(jiff::tz::TimeZone::system());
-                        preview = format!("{}  {preview}", local.strftime("%Y-%m-%d %H:%M"));
-                    }
-                    selected = Some(save.details);
-                }
-                rows.push(row);
-                values.insert(format!("slot_label_{i}"), label.into());
-            }
-            lists.insert("slots".into(), rows);
-            let saved = selected.as_ref();
-            let current = st.saveload_save_mode && !st.saveload_auto_mode;
-            values.insert("filled_slot".into(), saved.is_some().into());
-            values.insert(
-                "deletable_slot".into(),
-                (saved.is_some() && !st.saveload_auto_mode).into(),
-            );
-            variants.insert(
-                "campaign_details".into(),
-                if current || saved.is_some() {
-                    "on"
-                } else {
-                    "off"
-                }
-                .into(),
-            );
-            let last_auto = 100 + (profile.global.next_auto % 10 + 9) % 10;
-            let summary = match slot_summary(data, profile, last_auto) {
-                SlotStatus::Occupied(auto) => {
-                    let c = &auto.details;
-                    let date = data
-                        .tables
-                        .weeks
-                        .get(c.week)
-                        .map(|d| format!("{} / {} / {}", d.year, d.month, d.week_of_month))
-                        .unwrap_or_default();
-                    format!(
-                        "{auto_label} {:02}\n\n{season_label} {}\n\n{} P\n\n{}",
-                        last_auto - 100,
-                        c.season,
-                        c.points,
-                        date
-                    )
-                }
-                SlotStatus::Empty => no_data.into(),
-                SlotStatus::Corrupt => format!("[{corrupt}]"),
-            };
-            values.insert("auto_summary".into(), summary.into());
-            if current && saved.is_none() {
-                preview = if zh { "当前" } else { "現在" }.into();
-            }
-            if current {
-                values.extend(slot_panel(data, &st.campaign));
-            } else if let Some(saved) = saved {
-                values.extend(saved.panel.clone());
-            }
-            values.insert("selected_slot_info".into(), preview.into());
         }
         Screen::OptionWnd => {
             for (_, _, target) in option_buttons() {
@@ -930,7 +690,7 @@ pub fn project_session(
     values.insert("key_bindings".into(), bindings);
     values.insert("show_message_box".into(), (!st.hide_box).into());
     values.insert("route".into(), p.route.clone().into());
-    values.insert("save_allowed".into(), save_allowed(p).into());
+    values.insert("save_allowed".into(), save_allowed.into());
     values.insert("history_len".into(), (p.history.len() as u64).into());
 
     let mut proj = TitleProjection {
@@ -943,18 +703,30 @@ pub fn project_session(
         feedback: st.feedback.clone(),
         tracks,
     };
+    let cursor_row = flow_saveload::populate_projection(
+        data,
+        st,
+        profile,
+        flow_saveload::ViewOptions {
+            zh,
+            last_manual: options.last_manual_slot,
+            hide_notes: policy.notes_hidden(),
+            can_save: save_allowed,
+        },
+        &mut proj,
+    );
     flow_office::populate_projection(
         data,
-        &st,
+        st,
         &p.vm.vars,
         modal.is_some(),
         translations,
         &mut proj,
     );
-    flow_raid::populate_projection(data, &st, modal.is_some(), translations, &mut proj);
+    flow_raid::populate_projection(data, st, modal.is_some(), translations, &mut proj);
     flow_extra::populate_projection(
         data,
-        &st,
+        st,
         profile,
         policy,
         modal.is_some(),
@@ -963,7 +735,7 @@ pub fn project_session(
     );
     if options.auto_mouse
         && let Some(target) =
-            cursor_target(&st, p, profile, &proj, cursor_row, options.last_manual_slot)
+            cursor_target(st, p, profile, &proj, cursor_row, options.last_manual_slot)
     {
         if target == "office:select:21" {
             proj.values.insert("cursor_offset".into(), json!([150, 51]));
@@ -978,7 +750,7 @@ pub fn project_session(
     proj
 }
 
-fn sound(channel: &str, cue: impl ToString) -> AudioCmd {
+pub(super) fn sound(channel: &str, cue: impl ToString) -> AudioCmd {
     AudioCmd {
         source: None,
         channel: channel.into(),
@@ -1019,7 +791,7 @@ fn active_bgm(st: &KaitouState, p: &Progress) -> Option<i32> {
 }
 
 pub fn initial_audio(p: &Progress) -> Vec<AudioCmd> {
-    let Ok(st) = KaitouState::from_value(&p.title_state) else {
+    let Ok(st) = KaitouState::from_progress(p) else {
         return vec![];
     };
     if st.screen == Screen::Logo {
@@ -1032,6 +804,24 @@ pub fn initial_audio(p: &Progress) -> Vec<AudioCmd> {
         .collect()
 }
 
+// Direct fixture callers inspect and edit the wire representation between actions.
+#[cfg(test)]
+pub(crate) fn apply_inspected(
+    data: &Data,
+    p: &mut Progress,
+    profile: &mut Profile,
+    policy: &StreamerPolicy,
+    a: &SemanticAction,
+) -> Result<Option<Vec<AudioCmd>>> {
+    let result = apply_session(data, p, profile, policy, a)?;
+    if let Some(st) = p.take_runtime::<KaitouState>() {
+        let ui = &st.transient;
+        p.transient = json!((ui.hovered, ui.backlog_scroll, ui.preparation_preview));
+        p.title_state = st.to_value()?;
+    }
+    Ok(result)
+}
+
 pub fn apply_session(
     data: &Data,
     p: &mut Progress,
@@ -1039,7 +829,7 @@ pub fn apply_session(
     policy: &StreamerPolicy,
     a: &SemanticAction,
 ) -> Result<Option<Vec<AudioCmd>>> {
-    let mut st = KaitouState::from_progress(p)?;
+    let mut st = KaitouState::take(p)?;
     let mut active = active_bgm(&st, p);
     let was_logo = st.screen == Screen::Logo;
     st.feedback.clear();
@@ -1059,7 +849,9 @@ pub fn apply_session(
         a
     };
     use flow_office::OfficeAction;
-    let office = if st.screen == Screen::InfiltrationWnd && a.target.starts_with("nav:") {
+    let office = if st.screen == Screen::SaveLoadWnd
+        || (st.screen == Screen::InfiltrationWnd && a.target.starts_with("nav:"))
+    {
         None
     } else {
         OfficeAction::parse(&a.target)
@@ -1072,6 +864,9 @@ pub fn apply_session(
         _ => &a.target,
     };
     match target {
+        _ if let Some(action) = flow_saveload::SaveLoadAction::for_screen(&st, target)? => {
+            audio = flow_saveload::apply(data, &mut st, p, profile, policy, action, &a.value)?;
+        }
         t if t.starts_with("keyconfig:") => {
             match KeyAction::parse(t).ok_or("invalid key action")? {
                 KeyAction::Back | KeyAction::Apply => {
@@ -1193,11 +988,12 @@ pub fn apply_session(
             {
                 st.pop_screen();
             } else {
+                p.set_runtime(st);
                 return Ok(None);
             }
         }
         "open:backlog" => {
-            st.ui.backlog_scroll = 0;
+            st.transient.backlog_scroll = 0;
             st.push_screen(Screen::BackLogWnd);
         }
         "open:option" => st.push_screen(Screen::OptionWnd),
@@ -1208,21 +1004,6 @@ pub fn apply_session(
             st.ui.draft = st.ui.bindings.clone();
             st.ui.key_row = None;
             st.push_screen(Screen::KeyConfig);
-        }
-        "open:load" => {
-            st.saveload_save_mode = false;
-            st.saveload_auto_mode = false;
-            st.selected_slot = None;
-            st.push_screen(Screen::SaveLoadWnd);
-        }
-        "open:save" => {
-            if !save_allowed(p) {
-                return Err("saving disabled here".into());
-            }
-            st.saveload_save_mode = true;
-            st.saveload_auto_mode = false;
-            st.selected_slot = None;
-            st.push_screen(Screen::SaveLoadWnd);
         }
         "open:title" => {
             st.modal = ModalState::Confirm {
@@ -1249,7 +1030,7 @@ pub fn apply_session(
             } else {
                 1
             };
-            let scroll = &mut st.ui.backlog_scroll;
+            let scroll = &mut st.transient.backlog_scroll;
             *scroll = if matches!(target, "backlog:up" | "nav:l") {
                 scroll
                     .saturating_add(step)
@@ -1257,28 +1038,6 @@ pub fn apply_session(
             } else {
                 scroll.saturating_sub(step)
             };
-        }
-        "nav:up" | "nav:down" if st.screen == Screen::SaveLoadWnd => {
-            let base = if st.saveload_auto_mode {
-                100
-            } else {
-                10 * st.saveload_page
-            };
-            let row = cycle(
-                st.selected_slot.map(|i| usize::from(i % 10)),
-                10,
-                target == "nav:down",
-            );
-            st.selected_slot = Some(base + row as u8);
-        }
-        "nav:left" | "nav:right" | "nav:l" | "nav:r" if st.screen == Screen::SaveLoadWnd => {
-            st.saveload_page = cycle(
-                Some(st.saveload_page.into()),
-                10,
-                matches!(target, "nav:right" | "nav:r"),
-            ) as u8;
-            st.saveload_auto_mode = false;
-            st.selected_slot = None;
         }
         "ui:fullscreen" => {
             profile.settings.fullscreen = !profile.settings.fullscreen;
@@ -1296,71 +1055,6 @@ pub fn apply_session(
                     cue: line.voice.clone(),
                 });
             }
-        }
-        "saveload:toggle_auto" => {
-            st.saveload_auto_mode = !st.saveload_auto_mode;
-            st.selected_slot = None;
-        }
-        t if t.starts_with("page:") => {
-            let page: u8 = t["page:".len()..].parse()?;
-            if page >= 10 {
-                return Err("invalid page".into());
-            }
-            st.saveload_auto_mode = false;
-            st.saveload_page = page;
-            st.selected_slot = None;
-        }
-        t if t.starts_with("slot:select:") => {
-            let idx: u8 = t["slot:select:".len()..].parse()?;
-            if idx >= 10 {
-                return Err("invalid slot index".into());
-            }
-            let base = if st.saveload_auto_mode {
-                100
-            } else {
-                st.saveload_page * 10
-            };
-            st.selected_slot = Some(base + idx);
-        }
-        "slot:commit" => {
-            let slot = st.selected_slot.ok_or("no slot selected")?;
-            if st.saveload_save_mode {
-                if slot >= 100 {
-                    return Err("cannot modify autosave slot".into());
-                }
-                if !save_allowed(p) || st.saveload_auto_mode {
-                    return Err("cannot save to this slot".into());
-                }
-                let has_existing = data.load_slot(profile, slot)?.is_some();
-                st.modal = ModalState::SaveNoteInput { slot, has_existing };
-            } else {
-                let mut save = data.load_slot(profile, slot)?.ok_or("empty slot")?;
-                script_rt::preserve_media_watermark(&mut save.progress, p.media_request_id)?;
-                *p = save.progress;
-                st = KaitouState::from_value(&p.title_state)?;
-                super::state::TitleGlobal::merge_into(
-                    &profile.global.title_global,
-                    &mut st.campaign,
-                )?;
-                restore_bindings(&mut st, profile)?;
-                st.restore_nav(match &p.boundary {
-                    Boundary::Custom(name) if name == "OfficeWnd" => Screen::OfficeWnd,
-                    _ => Screen::MessageWnd,
-                });
-                audio.push(
-                    p.vm.bgm
-                        .map_or_else(|| sound("stop-bgm", ""), |id| sound("bgm", id)),
-                );
-                st.feedback = format!("loaded:{slot}");
-            }
-        }
-        "slot:delete" => {
-            let slot = st.selected_slot.ok_or("no slot selected")?;
-            if slot >= 100 || st.saveload_auto_mode {
-                return Err("cannot modify autosave slot".into());
-            }
-            profile.delete(slot)?;
-            st.feedback = format!("deleted:{slot}");
         }
         "modal:cancel" => st.modal = ModalState::None,
         "modal:confirm" => match st.modal.clone() {
@@ -1380,31 +1074,7 @@ pub fn apply_session(
                     audio = flow_office::execute_preparation(data, &mut st, p, profile, idx)?;
                 }
             }
-            ModalState::SaveNoteInput { slot, .. } => {
-                if !save_allowed(p) || slot >= 100 {
-                    return Err("cannot save to this slot".into());
-                }
-                let existing = data.load_slot(profile, slot)?;
-                let note = match a.value.as_str() {
-                    Some(text) if !text.is_empty() || !policy.notes_hidden() => text.to_owned(),
-                    _ => existing.map(|s| s.note).unwrap_or_default(),
-                };
-                st.modal = ModalState::None;
-                st.feedback = format!("saved:{slot}");
-                let mut saved_st = st.clone();
-                saved_st.restore_nav(match &p.boundary {
-                    Boundary::Custom(name) if name == "OfficeWnd" => Screen::OfficeWnd,
-                    _ => Screen::MessageWnd,
-                });
-                let mut saved_progress = p.clone();
-                saved_progress.title_state = saved_st.to_value()?;
-                profile.save(slot, note, &saved_progress)?;
-                let mut settings: TitleSettings = extension(&profile.settings.title_settings)?;
-                settings.last_manual_slot = Some(slot);
-                profile.settings.title_settings = serde_json::to_value(settings)?;
-                profile.settings_changed()?;
-                profile.flush()?;
-            }
+            ModalState::SaveNoteInput { .. } => unreachable!("handled by save window"),
             ModalState::None => return Err("no active modal".into()),
         },
         t if t.starts_with("opt:") => {
@@ -1422,11 +1092,11 @@ pub fn apply_session(
             } else if let Some(a_out) = flow_extra::apply_action(data, &mut st, p, profile, a)? {
                 audio = a_out;
             } else {
+                p.set_runtime(st);
                 return Ok(None);
             }
         }
     }
-
     if was_logo && st.screen == Screen::Title {
         audio.push(sound("stop-se", ""));
     }
@@ -1448,12 +1118,7 @@ pub fn apply_session(
     {
         audio.push(sound("bgm", id));
     }
-    p.transient = json!((
-        st.office.hovered,
-        st.ui.backlog_scroll,
-        st.office.preparation_preview
-    ));
-    p.title_state = st.to_value()?;
+    p.set_runtime(st);
     Ok(Some(audio))
 }
 
@@ -1527,6 +1192,7 @@ mod tests {
     };
     use super::*;
     use crate::script_flow::{enter_office_with_autosave, finish_campaign};
+    use aoi_core::session::GameSession;
     use aoi_core::vm::{
         Instruction, Opcode, Operand, Value as Arg, runtime::Script, runtime::Stage,
     };
@@ -1605,7 +1271,7 @@ mod tests {
             value: Value,
             item: Option<&str>,
         ) -> Result<Vec<AudioCmd>> {
-            apply_session(
+            apply_inspected(
                 &self.data,
                 &mut self.p,
                 &mut self.profile,
@@ -1996,6 +1662,7 @@ mod tests {
         let mut st = KaitouState::default();
         enter_office_with_autosave(&mut st, &mut r.p, &mut r.profile).unwrap();
         assert!(r.profile.load(100).unwrap().is_none());
+        r.p.set_runtime(st.clone());
         r.click("office:option");
         r.click("opt:autosave:on");
         r.click("ui:fullscreen");
@@ -3063,7 +2730,6 @@ mod tests {
 
     #[test]
     fn office_events_error_and_rollback_when_registered_target_missing() -> Result<()> {
-        use aoi_core::session::GameSession;
         use std::{collections::BTreeMap, fs};
 
         for (slot, owner, action, screen) in [
@@ -3695,7 +3361,6 @@ mod tests {
 
     #[test]
     fn cached_slot_selection_revalidates_on_restore() -> Result<()> {
-        use aoi_core::session::GameSession;
         let mut r = Run::new(Screen::MessageWnd);
         r.script(vec![instruction(Opcode::Cr)]);
         r.click("advance");
@@ -3746,7 +3411,6 @@ mod tests {
 
     #[test]
     fn hidden_notes_survive_empty_confirmations() -> Result<()> {
-        use aoi_core::session::GameSession;
         let mut r = Run::new(Screen::MessageWnd);
         r.script(vec![instruction(Opcode::Cr)]);
         r.click("advance");
@@ -3842,7 +3506,6 @@ mod tests {
 
     #[test]
     fn natural_gallery_flags_survive_reopen_and_replay_is_isolated() -> Result<()> {
-        use aoi_core::session::GameSession;
         let dir = tempfile::tempdir()?;
         let open = || -> Result<GameSession> {
             let mut r = Run::new(Screen::Title);
@@ -4073,5 +3736,102 @@ mod tests {
         r.click("office:option");
         r.click("option:keyconfig");
         assert_eq!(r.view().values["binding_1"], "Escape");
+    }
+
+    fn synthetic_game() -> Result<(tempfile::TempDir, GameSession)> {
+        let dir = tempfile::tempdir()?;
+        let mut data = Data::default();
+        let code = (0..160)
+            .map(|pc| {
+                if pc % 2 == 0 {
+                    op(pc, Opcode::Text, vec![Arg::Text("Sample".into())])
+                } else {
+                    op(pc, Opcode::Cr, vec![])
+                }
+            })
+            .collect();
+        data.scripts.insert(
+            "pro.box".into(),
+            vec![Script {
+                path: "sample".into(),
+                code,
+            }],
+        );
+        let g = GameSession::new(
+            Box::new(data),
+            Profile::open(dir.path())?,
+            Default::default(),
+            Default::default(),
+        )?;
+        Ok((dir, g))
+    }
+    fn send(g: &mut GameSession, target: &str) {
+        let step = g.dispatch(SemanticAction {
+            target: target.into(),
+            value: json!(1),
+            ..Default::default()
+        });
+        assert!(step.diag.accepted, "{target} {}", step.diag.reason);
+    }
+    #[test]
+    #[ignore]
+    fn synthetic_dispatch_cost() -> Result<()> {
+        for (target, setup) in [
+            ("tick", &[][..]),
+            ("advance", &["logo:skip", "route:prologue"]),
+            ("nav:right", &["logo:skip", "open:load"]),
+        ] {
+            let mut samples = Vec::new();
+            for _ in 0..21 {
+                let (_dir, mut g) = synthetic_game()?;
+                for a in setup {
+                    send(&mut g, a)
+                }
+                for _ in 0..10 {
+                    send(&mut g, target)
+                }
+                let start = std::time::Instant::now();
+                for _ in 0..60 {
+                    send(&mut g, target)
+                }
+                samples.push(start.elapsed().as_nanos() / 60);
+                let view = g.observe().projection;
+                match target {
+                    "tick" => assert_eq!(view.values["logo_frame"], 23),
+                    "advance" => assert_eq!(view.screen_id, "MessageWnd"),
+                    "nav:right" => assert_eq!(view.values["cursor_page"], 0),
+                    _ => unreachable!(),
+                }
+            }
+            samples.sort();
+            eprintln!("{target} {} ns", samples[10]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_dispatch_avoids_state_json() -> Result<()> {
+        use crate::state::state_io::COUNTS;
+        let (_dir, mut g) = synthetic_game()?;
+        COUNTS.set((0, 0));
+        for a in [
+            "tick",
+            "logo:skip",
+            "title:hover:1",
+            "open:load",
+            "nav:right",
+            "back",
+            "route:prologue",
+            "advance",
+        ] {
+            send(&mut g, a)
+        }
+        assert_eq!(COUNTS.get(), (0, 0));
+        let mut progress = Progress::default();
+        progress.set_runtime(KaitouState::default());
+        let wire = json!(progress);
+        KaitouState::from_value(&wire["title_state"])?;
+        assert_eq!(COUNTS.get(), (1, 1));
+        Ok(())
     }
 }

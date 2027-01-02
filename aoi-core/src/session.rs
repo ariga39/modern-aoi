@@ -147,6 +147,7 @@ impl GameSession {
             s.progress = save.progress;
             script_rt::preserve_media_watermark(&mut s.progress, 0)?;
         }
+        s.adapter.prepare_progress(&mut s.progress)?;
         s.projection = s.validated_projection(&s.progress, &s.profile)?;
         s.initial_audio = s.adapter.initial_audio(&s.progress, &s.profile, &s.policy);
         s.initial_audio.retain(|cmd| cmd.allowed(&s.policy));
@@ -191,10 +192,11 @@ impl GameSession {
             staged.settings_changed()?;
         }
         for slot in &report.slots_imported {
-            let save = staged.load(*slot)?.ok_or("missing imported slot")?;
+            let mut save = staged.load(*slot)?.ok_or("missing imported slot")?;
             if !save.progress.vm.valid_for(self.adapter.program()) {
                 return Err("invalid imported script position".into());
             }
+            self.adapter.prepare_progress(&mut save.progress)?;
             self.validated_projection(&save.progress, &staged)?;
         }
         progress.was_read |= current_read;
@@ -221,7 +223,6 @@ impl GameSession {
         self.adapter.bgm(cue)
     }
     fn validated_projection(&self, p: &Progress, profile: &Profile) -> Result<TitleProjection> {
-        self.adapter.validate_state(&p.title_state)?;
         let proj = self
             .adapter
             .project(p, profile, &self.policy, &self.translations);
@@ -234,7 +235,8 @@ impl GameSession {
         Ok(proj)
     }
 
-    fn commit(&mut self, progress: Progress, staged: Profile) -> Result<()> {
+    fn commit(&mut self, mut progress: Progress, staged: Profile) -> Result<()> {
+        self.adapter.prepare_progress(&mut progress)?;
         let candidate = self.validated_projection(&progress, &staged)?;
         let counts = |profile: &Profile| (profile.global.read.len(), profile.global.unlocked.len());
         let before = counts(&staged);
@@ -605,6 +607,10 @@ mod tests {
                 }
                 _ => {}
             }
+            if let Some(mut counter) = p.take_runtime::<usize>() {
+                counter += 1;
+                p.set_runtime(counter);
+            }
             p.route = a.target.clone();
             profile.global.unlocked.insert("item".into());
             profile.flush()?;
@@ -883,6 +889,7 @@ mod tests {
         };
         let before = contents();
         assert_eq!(before.len(), 3);
+        session.progress.set_runtime(41usize);
         for target in ["fail", "invalid", "commit"] {
             if target == "commit" {
                 std::fs::create_dir(dir.path().join("slot_03.json"))?;
@@ -893,6 +900,7 @@ mod tests {
             assert_eq!(json!(step.view), view);
             assert_eq!(json!(session.observe()), view);
             assert_eq!(calls.get(), usize::from(target != "fail"));
+            assert_eq!(session.progress.runtime::<usize>(), Some(&41));
             assert_eq!(session.screen_rev, 2);
             assert_eq!(session.progress.route, "");
             assert_eq!(
