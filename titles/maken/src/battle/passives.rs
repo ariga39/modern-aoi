@@ -139,6 +139,8 @@ impl Data {
             .saturating_add(sample(236, 112))
             .saturating_add(sample(276, 116))
             .saturating_add(stats.curse_limit);
+        // Recovery and ratios use normal capacity. Only the accumulated
+        // amounts use player_limit, so overflow can exceed 100%.
         p.vm.vars
             .set((2, 107), fatigue.min(self.parameter(100, 5)).max(0));
         p.vm.vars

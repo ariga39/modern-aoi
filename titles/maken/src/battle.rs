@@ -209,9 +209,10 @@ impl Data {
                 combat_log(p, "Path blocked".into());
                 return Ok(false);
             };
-            self.trigger_charge(p, tables::ChargeTrigger::Move, number(p, 220))?;
+            let now = number(p, 220);
+            reactions::consume_charge(p, "move", now);
+            self.trigger_charge(p, tables::ChargeTrigger::Move, now)?;
             animate(p, Phase::Move, 'b');
-            reactions::consume_charge(p, "move", number(p, 220));
             p.vm.vars.set((2, 211), (i % SIDE) as i32);
             p.vm.vars.set((2, 212), (i / SIDE) as i32);
             p.vm.vars.set((2, 213), step.facing);
@@ -543,8 +544,13 @@ fn animate(p: &mut Progress, phase: Phase, pose: char) {
 
 impl Actor {
     fn skill_level(&self, p: &Progress, u: &[Cell], col: usize, s: &[Cell]) -> i32 {
+        let bonus = match self.summon_level {
+            Some(bonus) => bonus,
+            None if int(u, 6) == 1 => number(p, 501),
+            None => 0,
+        };
         int(u, col + 1)
-            .saturating_add(self.summon_level.unwrap_or_else(|| number(p, 501)))
+            .saturating_add(bonus)
             .clamp(1, int(s, 12).max(1))
     }
 }
@@ -1533,7 +1539,7 @@ impl Data {
                     && area.contains(actor.tile)
                 {
                     let amount = self.damage(p, strike, unit, Some(actor), s)?;
-                    let effect = self.inflict(p, s, cmd.level, unit, amount)?;
+                    let effect = self.inflict(p, s, cmd.level, unit, Some(actor), amount)?;
                     let amount = amount.saturating_add(self.elemental_damage(p, unit, &effect));
                     hits.push(Hit {
                         slot: *slot,
@@ -1596,15 +1602,14 @@ impl Data {
                 let source = position(p).ok_or("missing leader")?;
                 let start = actor.tile;
                 actor.tile = displace(board, p, source, start, push, unit);
-                if int(unit, 6) == 3
-                    && distance(start, actor.tile) < push as usize
+                if distance(start, actor.tile) < push as usize
                     && board.map.points[source].height >= board.map.points[start].height
                 {
                     let delta =
                         [-(SIDE as i32), 1, SIDE as i32, -1][facing(source, start) as usize];
                     let next = (actor.tile as i32 + delta) as usize;
                     if next < COUNT && distance(actor.tile, next) == 1 {
-                        collision = Some((actor.tile, next));
+                        collision = Some(next);
                     }
                 }
                 p.title_state["actors"][slot.to_string()]["tile"] = json!(actor.tile);
@@ -1629,8 +1634,8 @@ impl Data {
                 }
             }
             let defeated = actor.hp <= 0 && self.loot(p, &mut c, unit, actor)?;
-            if let Some((from, next)) = collision
-                && let Some(hit) = self.impact_hit(p, &mut actors, unit, from, next)?
+            if let Some(next) = collision
+                && let Some(hit) = self.impact_hit(p, &mut actors, unit, slot, next)?
             {
                 hits.push_front(hit);
             }
@@ -1928,7 +1933,7 @@ impl Data {
                         .map(|bonus| self.summon_stats(unit, bonus));
                     let unit = stats.as_deref().unwrap_or(unit);
                     let amount = self.damage(p, strike, unit, Some(ally), s)?;
-                    let effect = self.inflict(p, s, level, unit, amount)?;
+                    let effect = self.inflict(p, s, level, unit, Some(ally), amount)?;
                     let amount = amount.saturating_add(self.elemental_damage(p, unit, &effect));
                     let push = ally.effects.receive(effect);
                     if push > 0 {
@@ -1951,7 +1956,7 @@ impl Data {
                     if amount > 0 {
                         animate(p, Phase::Hit, 'c');
                     }
-                    let effect = self.inflict(p, s, level, leader, amount)?;
+                    let effect = self.inflict(p, s, level, leader, None, amount)?;
                     let amount = amount.saturating_add(self.elemental_damage(p, leader, &effect));
                     set_hp(p, number(p, 100) - amount);
                     let mut effects = Effects::leader(p)?;

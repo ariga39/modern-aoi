@@ -178,14 +178,14 @@ impl Data {
         Ok(())
     }
 
-    pub(super) fn fixed_push(&self, u: &[Cell]) -> Option<i32> {
+    pub(super) fn fixed_push(&self, p: &Progress, actor: &Actor, u: &[Cell]) -> Option<i32> {
         [63, 66, 69, 72]
             .into_iter()
             .filter_map(|col| {
                 let s = self
                     .named_skill(name(u, col))
                     .filter(|s| tables::fixed_push(s))?;
-                let level = int(u, col + 1).clamp(1, int(s, 12).max(1));
+                let level = actor.skill_level(p, u, col, s);
                 Some(self.curve_between(
                     [int(s, 85), int(s, 89)],
                     name(s, 93),
@@ -203,28 +203,29 @@ impl Data {
         p: &mut Progress,
         actors: &mut BTreeMap<u16, Actor>,
         u: &[Cell],
-        from: usize,
+        source: u16,
         blocked: usize,
     ) -> Result<Option<Hit>> {
-        let Some((&slot, target)) = actors
-            .iter_mut()
-            .find(|(_, a)| a.hp > 0 && a.tile == blocked)
-        else {
-            return Ok(None);
-        };
-        let row = self
-            .by_id("unit.obj", target.unit)
-            .ok_or("missing collision target")?;
-        if int(row, 6) != 1 {
-            return Ok(None);
-        }
+        let actor = actors.get(&source).ok_or("missing impact source")?;
         for col in [63, 66, 69, 72] {
             let Some(s) = self.named_skill(name(u, col)).filter(|s| tables::impact(s)) else {
                 continue;
             };
-            let level = int(u, col + 1).clamp(1, int(s, 12).max(1));
-            if self.area(p, s, level, from, blocked).is_none() {
+            let level = actor.skill_level(p, u, col, s);
+            if self.area(p, s, level, actor.tile, blocked).is_none() {
                 continue;
+            }
+            let Some((&slot, target)) = actors
+                .iter_mut()
+                .find(|(_, a)| a.hp > 0 && a.tile == blocked)
+            else {
+                return Ok(None);
+            };
+            let row = self
+                .by_id("unit.obj", target.unit)
+                .ok_or("missing collision target")?;
+            if int(row, 6) != 1 {
+                return Ok(None);
             }
             let strike = self.strike(p, u, None, s, level)?;
             let amount = self.damage(p, strike, row, Some(target), s)?;
@@ -262,7 +263,8 @@ impl Data {
             }
             let strike = self.strike(p, u, None, s, level)?;
             let amount = self.damage(p, strike, row, Some(foe), s)?;
-            foe.effects.receive(self.inflict(p, s, level, row, amount)?);
+            foe.effects
+                .receive(self.inflict(p, s, level, row, Some(foe), amount)?);
             foe.hp = foe.hp.saturating_sub(amount).max(0);
             actor.hp = 0;
             actor.animate(Phase::Defeat, 'd');

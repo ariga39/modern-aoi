@@ -1145,6 +1145,8 @@ enum Encounter {
     Tactics,
     Reinforcement,
     Push,
+    EnemyPush,
+    Recovery,
     Weaken,
     Shove,
     Rise,
@@ -1725,6 +1727,12 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
             .1;
         d.tables.insert(table.into(), records(schema, rows));
     };
+    let stone_class = if encounter == Encounter::EnemyPush {
+        "1"
+    } else {
+        "3"
+    };
+    let recovery = encounter == Encounter::Recovery;
     put(
         "unit.obj",
         &[
@@ -1732,7 +1740,7 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
             &[
                 (0, "9"),
                 (1, "Stone"),
-                (6, "3"),
+                (6, stone_class),
                 (24, "40"),
                 (25, "4"),
                 (26, "4"),
@@ -1976,10 +1984,11 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
     }
     let mut sweep = skill.to_vec();
     sweep.push((19, "100"));
-    if matches!(encounter, Encounter::Push | Encounter::Weaken) {
+    let push = matches!(encounter, Encounter::Push | Encounter::EnemyPush);
+    if push || encounter == Encounter::Weaken {
         sweep[4] = (
             37,
-            if encounter == Encounter::Push {
+            if push {
                 "ノックバック"
             } else {
                 "各種減少"
@@ -1988,14 +1997,7 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
         sweep.extend([
             (4, "攻撃"),
             (42, "100"),
-            (
-                43,
-                if encounter == Encounter::Push {
-                    "1"
-                } else {
-                    "60"
-                },
-            ),
+            (43, if push { "1" } else { "60" }),
         ]);
     }
     if matches!(encounter, Encounter::Uphill | Encounter::HighArea) {
@@ -2047,7 +2049,14 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
             },
         );
         sweep[5] = (38, "100");
-        sweep[6] = (39, "0");
+        sweep[6] = (
+            39,
+            if encounter == Encounter::MoveCharge {
+                "100"
+            } else {
+                "0"
+            },
+        );
         sweep[7] = (40, "0");
         sweep.push((41, "150"));
     }
@@ -2075,13 +2084,18 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
                 (12, "2"),
                 (84, "固定ノックバック"),
                 (85, "3"),
-                (89, "3"),
+                (89, "4"),
             ],
             &[
                 (0, "14"),
                 (1, "Impact"),
                 (12, "2"),
                 (37, "飛ばされ攻撃"),
+                (46, "150"),
+                (47, "150"),
+                (48, "100"),
+                (60, "1"),
+                (61, "1"),
                 (38, "100"),
                 (39, "100"),
                 (40, "100"),
@@ -2202,8 +2216,16 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
             &[(0, "113")],
             &[(0, "235")],
             &[(0, "236")],
-            &[(0, "275"), (3, "999"), (10, "10")],
-            &[(0, "276"), (3, "999"), (10, "20")],
+            &[
+                (0, "275"),
+                (3, "999"),
+                (10, if recovery { "90" } else { "10" }),
+            ],
+            &[
+                (0, "276"),
+                (3, "999"),
+                (10, if recovery { "90" } else { "20" }),
+            ],
             &[(0, "121"), (3, "999"), (10, "100"), (16, "100")],
             &[(0, "600"), (2, "10")],
             &[(0, "230")],
@@ -2218,7 +2240,12 @@ fn combat_tables(d: &mut Data, encounter: Encounter) {
             &[(0, "283")],
             &[(0, "284")],
             &[(0, "285")],
-            &[(0, "300"), (5, "2")],
+            &[
+                (0, "300"),
+                (3, if recovery { "25" } else { "0" }),
+                (4, if recovery { "50" } else { "0" }),
+                (5, "2"),
+            ],
         ],
     );
     d.tables.insert(
@@ -2334,6 +2361,29 @@ fn combat_experience_thresholds_and_bonus_points() -> Result<()> {
                 "level {level}, award {award}, C{key}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_overflow_recovery_uses_normal_limits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Recovery)?;
+    select(&mut game, 113);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(flow::number(&p, 279), 1);
+    // The raw gauges cap at 200/100. Clearing restores 25% of 20 and 50% of 10.
+    for (key, expected) in [
+        (104, 20),
+        (107, 10),
+        (103, 195),
+        (106, 95),
+        (105, 975),
+        (108, 950),
+    ] {
+        assert_eq!(flow::number(&p, key), expected, "C{key}");
     }
     Ok(())
 }
@@ -2749,20 +2799,33 @@ fn combat_motion_and_cold_reload() -> Result<()> {
 
 #[test]
 fn combat_fixed_push_hurts_blocker_once() -> Result<()> {
+    check_impact(Encounter::Push, 0, 116, 8)?;
+    check_impact(Encounter::Push, 1, 116, 8)
+}
+
+#[test]
+fn combat_enemy_push_and_impact_use_level_offset() -> Result<()> {
+    check_impact(Encounter::EnemyPush, 0, 116, 8)?;
+    check_impact(Encounter::EnemyPush, 1, 117, 6)
+}
+
+fn check_impact(encounter: Encounter, bonus: i32, blocker: i32, hp: i32) -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
-    let mut game = start_encounter(root.path(), dir.path(), Encounter::Push)?;
+    let mut game = start_encounter(root.path(), dir.path(), encounter)?;
     let mut p = checkpoint(&mut game, dir.path())?;
     drop(game);
-    p.title_state["actors"]["1"]["tile"] = json!(116);
+    p.vm.vars.set((2, 501), bonus);
+    p.title_state["actors"]["1"]["busy"] = json!(1000);
+    p.title_state["actors"]["1"]["tile"] = json!(blocker);
     p.title_state["actors"]["2"] = json!({"unit":9,"tile":113,"facing":1,"hp":40});
     p.title_state["campaign"]["units"]["2"] = json!(9);
-    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Push, &p)?;
+    let mut game = resume_encounter(root.path(), dir.path(), encounter, &p)?;
     select(&mut game, 113);
     let v = send(&mut game, "board:skill", 0, "Dungeon");
     let actors = &v.values["board"]["actors"];
-    assert_eq!(actors["2"]["tile"], 115);
-    assert_eq!(actors["1"]["hp"], 8);
+    assert_eq!(actors["2"]["tile"], blocker - 1);
+    assert_eq!(actors["1"]["hp"], hp);
     Ok(())
 }
 
@@ -3011,6 +3074,29 @@ fn combat_auto_cure_cannot_reuse_exhausted_item() -> Result<()> {
     let saved = checkpoint(&mut game, dir.path())?;
     assert_eq!(flow::number(&saved, 100), 3);
     assert_eq!(saved.title_state["battle"]["used"]["6"], 1);
+    Ok(())
+}
+
+#[test]
+fn combat_move_charge_survives_until_next_move() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::MoveCharge)?;
+    for _ in 0..2 {
+        send(&mut game, "board:wait", 0, "Dungeon");
+    }
+    select(&mut game, 127);
+    select(&mut game, 127);
+    let p = checkpoint(&mut game, dir.path())?;
+    assert_eq!(p.title_state["battle"]["charge"]["move"], 100);
+    drop(game);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::MoveCharge, &p)?;
+    select(&mut game, 112);
+    let v = select(&mut game, 112);
+    assert_eq!(v.values["board"]["player"], 112);
+    let after = checkpoint(&mut game, dir.path())?;
+    assert_eq!(flow::number(&after, 220) - flow::number(&p, 220), 1);
+    assert!(after.title_state["battle"]["charge"]["move"].is_null());
     Ok(())
 }
 

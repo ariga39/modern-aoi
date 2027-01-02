@@ -107,6 +107,7 @@ impl Data {
         s: &[Cell],
         level: i32,
         target: &[Cell],
+        actor: Option<&Actor>,
         amount: i32,
     ) -> Result<Effects> {
         let mut result = Effects::default();
@@ -115,7 +116,8 @@ impl Data {
                 let resist = self.status_resistance(p, target, index);
                 let col = tables::status_column(s, index);
                 if index == 7
-                    && let Some(push) = self.fixed_push(target)
+                    && let Some(actor) = actor
+                    && let Some(push) = self.fixed_push(p, actor, target)
                 {
                     if p.vm.rng.aoi_random_percent(100, 100) {
                         result.apply(Some((7, push)));
