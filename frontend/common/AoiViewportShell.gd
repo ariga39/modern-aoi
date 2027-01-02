@@ -33,6 +33,9 @@ var _skip_keys: Array[Key] = []
 var _skip_elapsed: float = 0.0
 var _tick_elapsed: float = 0.0
 var _focused: bool = true
+var _cursor_screen: String = ""
+var _cursor_modal: Variant
+var _cursor_page: Variant
 var _idle: float = 0.0
 var _fullscreen: Variant = null
 var _dialogue: AoiTextBox
@@ -98,6 +101,19 @@ func boot_shell(game_dir: String, profile_dir: String, tsv_path: String, hd_dir:
 func _sync_page() -> void:
 	var values: Dictionary = loader.view["values"]
 	movie.sync(values)
+	var button: AoiSpriteButton = _entry_button(values)
+	if (button != null and _focused and get_window().has_focus()
+			and not settings.backdrop.visible and movie.active_request_id < 0
+			and DisplayServer.get_name() != "headless"):
+		var viewport: Viewport = get_viewport()
+		var bounds: Rect2 = viewport.get_visible_rect()
+		var point: Vector2 = button.size * 0.5
+		if values.has("cursor_offset"):
+			var offset: Array = values["cursor_offset"]
+			point = Vector2(BlueprintData.number(offset[0]), BlueprintData.number(offset[1]))
+		var at: Vector2 = button.get_global_transform_with_canvas() * point
+		if bounds.has_point(viewport.get_mouse_position()) and bounds.has_point(at):
+			viewport.warp_mouse(at)
 	settings.banner.visible = show_title_banner and loader.view["screen_id"] == title_screen_id
 	var changed: bool = _line_id != values.get("line_id") or _history_len != values.get("history_len")
 	if changed and _line_id != null and not loader.audio.keep_voice_on_advance:
@@ -112,6 +128,26 @@ func _sync_page() -> void:
 		var cps: float = BlueprintData.number(values.get("text_speed_cps", 0.0))
 		box.start_reveal(0.0 if skip_held or BlueprintData.flag(values.get("skip_mode", false)) else cps)
 	_dialogue = box
+
+# Consume entry even when disabled or unfocused. Hover and tick renders must never recenter.
+func _entry_button(values: Dictionary) -> AoiSpriteButton:
+	var screen: String = loader.view["screen_id"]
+	var modal: Variant = loader.view.get("modal")
+	var page: Variant = values.get("cursor_page")
+	var entering: bool = screen != _cursor_screen or page != _cursor_page or (modal != null and modal != _cursor_modal)
+	_cursor_page = page
+	_cursor_screen = screen
+	_cursor_modal = modal
+	if not entering or not values.has("cursor_target"):
+		return null
+	for node: Node in loader.find_children("*", "AoiSpriteButton", true, false):
+		var button: AoiSpriteButton = node as AoiSpriteButton
+		if button.disabled or not button.is_visible_in_tree():
+			continue
+		var args: Array = button.action.get_bound_arguments()
+		if args.size() >= 2 and args[1] == values["cursor_target"]:
+			return button
+	return null
 
 func _process(delta: float) -> void:
 	if loader == null or loader.view.is_empty():
