@@ -801,7 +801,7 @@ pub(super) fn resolve_play(
     let target = difficulty(c, r, t, rt, room, &fx).total();
     let cards = effective_cards(r, t, rt, &fx);
     let (total_power, combos) = score_cards(r, t, &fx, &cards);
-    let margin = total_power.saturating_sub(target);
+    let margin: i32 = total_power - target;
     let success = total_power >= target;
     let score = turn_score(c, r, t, rt, margin);
     let r = c.raid.as_mut().unwrap();
@@ -2175,6 +2175,34 @@ mod raid_tests {
         assert_eq!(r.visited_rooms, BTreeSet::from([40, 43, 50]));
         select(c, 1);
         assert!(execute_play(c, &data.tables, &mut rng).unwrap());
+    }
+
+    #[test]
+    fn play_room_selects_loss_motion_for_negative_margin() {
+        let (mut campaign, tables, _) = fixture();
+        campaign.raid.as_mut().unwrap().difficulty_override = Some(8);
+        let mut data = Data {
+            tables,
+            ..Default::default()
+        };
+        for name in ["ra00a00a", "ra00a00z", "ra00a00y"] {
+            let script = aoi_assets::spact::script(
+                b";SpAct\nVER 100\nOFFSET 0 0\nTLMAX 1\nTL 0 1 1\nWAIT 1",
+            )
+            .unwrap();
+            data.motions.insert(("unit".into(), name.into()), script);
+        }
+        let mut st = KaitouState {
+            campaign,
+            ..Default::default()
+        };
+        flow_raid::play_room(&data, &mut st, &mut Progress::default()).unwrap();
+        let turn = st.campaign.raid.as_ref().unwrap().played_history[0]
+            .result
+            .as_ref()
+            .unwrap();
+        assert_eq!((turn.power, turn.target, turn.success), (3, 8, false));
+        assert_eq!(st.ui.unit_motion.action.as_deref(), Some("ra00a00y"));
     }
 
     #[test]
