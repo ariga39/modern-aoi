@@ -10,6 +10,7 @@ use aoi_core::{
     profile::{Profile, Progress},
     session::{AudioCmd, ListItem, SemanticAction, TitleProjection},
     streamer::StreamerPolicy,
+    text::Translations,
 };
 
 fn unlocked(profile: &Profile, file: &str, flag: u16) -> bool {
@@ -81,6 +82,7 @@ pub fn populate_projection(
     profile: &Profile,
     policy: &StreamerPolicy,
     modal_open: bool,
+    translations: &Translations,
     proj: &mut TitleProjection,
 ) {
     let avail = &mut proj.available_actions;
@@ -266,11 +268,8 @@ pub fn populate_projection(
                 .iter()
                 .enumerate()
                 .map(|(i, h)| {
-                    ListItem::new(
-                        format!("hint_{i}"),
-                        "hint",
-                        format!("#{:02} {}", i + 1, h.replace('|', "\n")),
-                    )
+                    let hint = super::flow_office::description(translations, "exhint.obj", h);
+                    ListItem::new(format!("hint_{i}"), "hint", format!("#{:02} {hint}", i + 1))
                 })
                 .collect();
             lists.insert("extra_hints".into(), rows);
@@ -480,7 +479,15 @@ fn gallery_catalog_and_page_have_distinct_actionable_ids() {
             ..Default::default()
         };
         let mut proj = TitleProjection::default();
-        populate_projection(&data, &st, &profile, &Default::default(), false, &mut proj);
+        populate_projection(
+            &data,
+            &st,
+            &profile,
+            &Default::default(),
+            false,
+            &Default::default(),
+            &mut proj,
+        );
         let ids = [
             &proj.lists[all][0].instance_id,
             &proj.lists[page][0].instance_id,

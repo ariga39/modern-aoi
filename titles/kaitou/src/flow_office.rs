@@ -176,7 +176,7 @@ pub(super) fn panel_values(
 }
 
 // Table line breaks are presentation controls. Resolve the complete cell first.
-fn description(tr: &Translations, table: &str, source: &str) -> String {
+pub(super) fn description(tr: &Translations, table: &str, source: &str) -> String {
     aoi_core::text::spans(tr.label(table, source))
         .into_iter()
         .map(|s| s.text)
@@ -1777,13 +1777,14 @@ fn populate_widgets(
             for i in 0..COMBOS {
                 k.insert(format!("combo_{i}"), String::new());
             }
+            let (prefix, table) = match tab {
+                "res" => ("rc", "rescmbo.obj"),
+                "trea" => ("tc", "treacmbo.obj"),
+                _ => ("cc", "cardcmbo.obj"),
+            };
             for (idx, (id, name, desc, points, counts)) in rows.into_iter().enumerate() {
                 let hits = counts.get(&id).copied().unwrap_or(0);
-                let prefix = match tab {
-                    "res" => "rc",
-                    "trea" => "tc",
-                    _ => "cc",
-                };
+                let name = description(translations, table, name);
                 list.push(ListItem::new(
                     format!("{prefix}_{id}"),
                     "combo",
@@ -1809,6 +1810,7 @@ fn populate_widgets(
                     if matches!(o.detail, Some(Detail::Combo(n)) if n == i) {
                         k.insert("combo_details".into(), "on".into());
                         v.insert("combo_hits".into(), hits.into());
+                        let desc = description(translations, table, desc);
                         v.insert("combo_text".into(), format!("{name}\n{desc}").into());
                         v.insert("bonus".into(), points.into());
                     }
