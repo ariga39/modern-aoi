@@ -784,7 +784,8 @@ impl Data {
                 .by_id("unit.obj", actor.unit)
                 .ok_or("missing room unit")?;
             match int(row, 6) {
-                1 => counts[0] += 1,
+                // Friendly summons cannot keep the room in combat.
+                1 if actor.summon_level.is_none() => counts[0] += 1,
                 2 | 4 => counts[1] += 1,
                 3 | 5 => counts[2] += 1,
                 _ => (),

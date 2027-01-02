@@ -2997,6 +2997,46 @@ fn combat_stationary_summons_react_to_contact_or_hit() -> Result<()> {
 }
 
 #[test]
+fn combat_friendly_class_one_summon_does_not_block_last_kill() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut game = start_encounter(root.path(), dir.path(), Encounter::Single)?;
+    let mut p = checkpoint(&mut game, dir.path())?;
+    drop(game);
+    p.vm.vars.set((2, 100), 20);
+    p.title_state["actors"]["1"]["busy"] = json!(1000);
+    // Same unit class as the enemy, with a zero-level summon bonus.
+    p.title_state["actors"]["2"] = json!({
+        "unit":7, "tile":114, "facing":3, "hp":12, "summon_level":0,
+        "busy":1000, "effects":{"20":100}
+    });
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Single, &p)?;
+    select(&mut game, 113);
+    send(&mut game, "board:skill", 0, "Dungeon");
+    let mut cleared = checkpoint(&mut game, dir.path())?;
+    drop(game);
+    assert!(cleared.title_state["actors"]["2"]["hp"].as_i64().unwrap() > 0);
+    for (key, n) in [(270, 0), (273, 1), (279, 1), (718, 1), (719, 1), (100, 22)] {
+        assert_eq!(flow::number(&cleared, key), n, "C{key}");
+    }
+    assert!(flow::enabled(&cleared, 99));
+
+    cleared.title_state["actors"]["2"]["effects"]["20"] = json!(1);
+    let mut game = resume_encounter(root.path(), dir.path(), Encounter::Single, &cleared)?;
+    send(&mut game, "board:wait", 0, "Dungeon");
+    let expired = checkpoint(&mut game, dir.path())?;
+    assert!(expired.title_state["actors"].get("2").is_none());
+    for key in [270, 273, 279, 718, 719, 100] {
+        assert_eq!(
+            flow::number(&expired, key),
+            flow::number(&cleared, key),
+            "C{key}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn combat_summon_empty_tile_and_replay_expiry() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
