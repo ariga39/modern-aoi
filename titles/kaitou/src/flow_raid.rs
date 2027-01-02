@@ -5,8 +5,8 @@ use super::{
     campaign::{RaidOutcome, RaidState},
     raid::{
         adjacent_rooms, apply_prepara_charge, building_rooms, current_room, default_move,
-        move_room, resolve_play, retreat_raid, roll_guard, room_display_name,
-        selected_power_and_combos, settle_raid, start_raid, target_difficulty,
+        move_room, preview_difficulty, preview_power, resolve_play, retreat_raid, roll_guard,
+        room_display_name, settle_raid, start_raid,
     },
     script_flow::{bind_target, weekly_event},
     state::{KaitouState, Screen},
@@ -312,7 +312,7 @@ pub fn populate_projection(
                     }
                 }
                 for i in 0..9 {
-                    if c.prepara_stock.get(i).copied().unwrap_or(0) > 0 {
+                    if super::raid::can_prepare(c, i) {
                         avail.insert(format!("raid:prep:{i}"));
                     }
                 }
@@ -357,8 +357,9 @@ pub fn populate_projection(
                     );
                     values.insert(format!("raid_prep_cell_{i}"), (i * 2).into());
                 }
-                let target = target_difficulty(c, r, t);
-                let (power, combos) = selected_power_and_combos(r, t);
+                let breakdown = preview_difficulty(c, r, t);
+                let target = breakdown.total();
+                let (power, combos) = preview_power(r, t, &c.deck);
                 let b = c.buildings.iter().find(|x| x.id == r.build_id);
                 let bdef = t.buildings.iter().find(|x| x.id == r.build_id);
                 let rooms = building_rooms(t, r.build_id);
@@ -403,7 +404,7 @@ pub fn populate_projection(
                     format!("{strength} {power} / {difficulty} {target}").into(),
                 );
                 let map = c.route_view_visible || r.pending_retreat_or_move;
-                let powers = super::raid::hand_powers(r, t, map);
+                let powers = super::raid::hand_powers(r, t, map, &c.deck);
                 let hand_items: Vec<ListItem> = r
                     .hand
                     .iter()
@@ -496,23 +497,25 @@ pub fn populate_projection(
                     values.insert(key.into(), n.into());
                 }
                 let category = rt.map_or(1, |d| d.category_id.clamp(1, 5));
-                for (i, (bar, value)) in [
-                    (
-                        category,
-                        current_room(r, t).map_or(0, |room| room.base_diff.max(1))
-                            + rt.map_or(0, |d| d.diff_base),
-                    ),
-                    (5, b.map_or(0, |s| s.vigilance)),
-                    (5, r.alarms_triggered),
-                    (
-                        5,
-                        b.and_then(|s| t.rivals.iter().find(|d| i32::from(d.id) == s.rival_id))
-                            .map_or(0, |d| d.difficulty),
-                    ),
+                values.insert(
+                    "held_adjustment".into(),
+                    if breakdown.held == 0 {
+                        String::new()
+                    } else {
+                        format!("{:+}", breakdown.held)
+                    }
+                    .into(),
+                );
+                for (i, value) in [
+                    breakdown.base,
+                    breakdown.vigilance,
+                    breakdown.alarm,
+                    breakdown.rival,
                 ]
                 .into_iter()
                 .enumerate()
                 {
+                    let bar = if i == 0 { category } else { 5 };
                     v.insert(
                         format!("obstacle_row_{i}"),
                         if value > 0 { "on" } else { "" }.into(),
@@ -808,7 +811,7 @@ pub(super) fn play_room(data: &Data, st: &mut KaitouState, p: &mut Progress) -> 
         });
     let guard_id = (p.vm.vars.get((2, 350)) == 2).then(|| p.vm.vars.get((2, 364)));
     let guard = guard_id.and_then(|id| t.room_types.iter().find(|g| g.id == id));
-    let bonus = selected_power_and_combos(before, t).1.point_bonus;
+    let bonus = preview_power(before, t, &st.campaign.deck).1.point_bonus;
     let building = st
         .campaign
         .buildings
@@ -1052,13 +1055,13 @@ pub fn apply_action(
             if r.pending_retreat_or_move || !r.hand.iter().any(|x| x.instance_id == iid) {
                 return Err("invalid card selection".into());
             }
-            let previous = selected_power_and_combos(r, t).1.triggered_ids;
+            let previous = preview_power(r, t, &st.campaign.deck).1.triggered_ids;
             if let Some(pos) = r.selected_cards.iter().position(|x| x == &iid) {
                 r.selected_cards.remove(pos);
             } else {
                 r.selected_cards.push(iid);
             }
-            st.ui.cutin = selected_power_and_combos(r, t)
+            st.ui.cutin = preview_power(r, t, &st.campaign.deck)
                 .1
                 .triggered_ids
                 .into_iter()

@@ -413,8 +413,30 @@ pub struct ActPointInput {
 }
 
 pub fn compute_act_point(inp: &ActPointInput) -> i32 {
+    act_point_parts(inp).total()
+}
+
+#[derive(Default)]
+pub(super) struct Difficulty {
+    pub base: i32,
+    pub vigilance: i32,
+    pub alarm: i32,
+    pub rival: i32,
+    pub held: i32,
+}
+
+impl Difficulty {
+    pub fn total(&self) -> i32 {
+        (self.base + self.vigilance + self.alarm + self.rival + self.held).max(0)
+    }
+}
+
+pub(super) fn act_point_parts(inp: &ActPointInput) -> Difficulty {
     if let Some(ovr) = inp.forced_override {
-        return ovr.max(0);
+        return Difficulty {
+            base: ovr.max(0),
+            ..Default::default()
+        };
     }
     let raw_sum = inp.room_base_diff + inp.obstacle_diff + inp.act_extra_diff;
     let pct_add = ((inp.pct_mod * raw_sum) / 100 + inp.flat_mod).max(0);
@@ -428,7 +450,13 @@ pub fn compute_act_point(inp: &ActPointInput) -> i32 {
     } else {
         0
     };
-    (raw_sum + pct_add + vigil_add + alarm_add + inp.rival_diff).max(0)
+    Difficulty {
+        base: raw_sum + pct_add,
+        vigilance: vigil_add,
+        alarm: alarm_add,
+        rival: inp.rival_diff,
+        held: 0,
+    }
 }
 
 /// Percentage choice roll using `aoi_random_percent(percent, 100)`.
@@ -594,7 +622,7 @@ pub fn eval_card_combo_type(
         return false;
     }
     let mut exact_count = false;
-    let mut use_pair_count = false;
+    let mut count = n;
     let cond = match kind {
         CardComboKind::AllSameKind => {
             let mut key: Option<(bool, i32)> = None;
@@ -620,12 +648,17 @@ pub fn eval_card_combo_type(
         CardComboKind::AllActor1 => selected.iter().all(|c| c.owner == 1),
         CardComboKind::AllActor2 => selected.iter().all(|c| c.owner == 2),
         CardComboKind::EqualActorPairs => {
-            use_pair_count = true;
-            let t = selected.iter().filter(|c| c.owner == 1).count();
-            let m = selected.iter().filter(|c| c.owner == 2).count();
-            t > 0 && t == m && t + m == n
+            let normal = selected.iter().filter(|c| c.skill_flag == -1);
+            count = normal.clone().count();
+            let first = normal.clone().filter(|c| c.owner == 1).count();
+            let second = normal.filter(|c| c.owner == 2).count();
+            first == second
         }
-        CardComboKind::Powers1Or5 => selected.iter().all(|c| c.power == 1 || c.power == 5),
+        CardComboKind::Powers1Or5 => {
+            selected.iter().all(|c| matches!(c.power, 1 | 5))
+                && selected.iter().any(|c| c.power == 1)
+                && selected.iter().any(|c| c.power == 5)
+        }
         CardComboKind::Sum10 => selected.iter().map(|c| c.power).sum::<i32>() == 10,
         CardComboKind::AnyCards => true,
         CardComboKind::AllDistinct => {
@@ -656,7 +689,7 @@ pub fn eval_card_combo_type(
     if !cond {
         return false;
     }
-    let count = if use_pair_count { n / 2 } else { n };
+
     if exact_count {
         count == min_cards
     } else {
@@ -1273,7 +1306,7 @@ mod tests {
             power,
             skill_flag: sk,
         };
-        // Verified oracle distinction: Powers1Or5 means every card is 1 or 5, NOT sum==15!
+
         let only15 = [mk(1, 1, 1, 1, -1), mk(2, 1, 2, 5, -1), mk(6, 2, 3, 1, -1)];
         let sum15 = [mk(1, 1, 1, 5, -1), mk(2, 1, 2, 5, -1), mk(6, 2, 3, 5, -1)];
         assert!(eval_card_combo_type(
@@ -1282,7 +1315,7 @@ mod tests {
             &only15,
             5
         ));
-        assert!(eval_card_combo_type(
+        assert!(!eval_card_combo_type(
             CardComboKind::Powers1Or5,
             3,
             &sum15,
