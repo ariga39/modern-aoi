@@ -10,6 +10,7 @@ use aoi_core::{
         runtime::{Program, Script, Vm, VmHost},
     },
 };
+use aoi_runtime_crux::Session;
 use aoi_title_kaitou::{Data, campaign::CampaignState, host, state::KaitouState, tables::*};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
@@ -387,7 +388,7 @@ impl TitleAdapter for Observed {
 pub struct Run {
     dir: TempDir,
     case: Scenario,
-    game: GameSession,
+    game: Session,
     observation: Observation,
     pub view: SemanticSnapshot,
     pub audio: Value,
@@ -415,7 +416,7 @@ impl Run {
             sensitive: ["scene#3", "bgm/3"].map(String::from).into(),
             ..Default::default()
         };
-        let mut game = GameSession::new(
+        let mut game = Session::new(
             Box::new(Observed(fixture(case), observation.clone())),
             Profile::open(dir.path()).unwrap(),
             policy,

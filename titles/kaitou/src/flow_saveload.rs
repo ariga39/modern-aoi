@@ -474,7 +474,8 @@ pub(super) fn populate_projection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aoi_core::session::{GameSession, SemanticAction};
+    use aoi_core::session::SemanticAction;
+    use aoi_runtime_crux::Session;
     use serde_json::json;
 
     #[test]
@@ -518,7 +519,7 @@ mod tests {
         }
     }
 
-    fn event(game: &mut GameSession, target: &str, accepted: bool) -> Value {
+    fn event(game: &mut Session, target: &str, accepted: bool) -> Value {
         let before = json!(game.observe());
         let action: SemanticAction = serde_json::from_value(
             json!({"target":target,"expected_rev":before["screen_rev"],"value":""}),
@@ -556,7 +557,7 @@ mod tests {
         profile.save(1, "private memo".into(), &p)?;
         std::fs::write(dir.path().join("slot_02.json"), b"{")?;
         let open = || {
-            GameSession::new(
+            Session::new(
                 Box::new(Data::default()),
                 Profile::open(dir.path())?,
                 StreamerPolicy {

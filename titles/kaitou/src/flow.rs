@@ -1192,10 +1192,10 @@ mod tests {
     };
     use super::*;
     use crate::script_flow::{enter_office_with_autosave, finish_campaign};
-    use aoi_core::session::GameSession;
     use aoi_core::vm::{
         Instruction, Opcode, Operand, Value as Arg, runtime::Script, runtime::Stage,
     };
+    use aoi_runtime_crux::Session;
 
     struct Run {
         data: Data,
@@ -2739,7 +2739,7 @@ mod tests {
             let mut r = office_events();
             let name = format!("event{slot}.box");
             r.data.scripts.remove(&name).unwrap();
-            let mut session = GameSession::new(
+            let mut session = Session::new(
                 Box::new(r.data),
                 r.profile,
                 Default::default(),
@@ -3367,7 +3367,7 @@ mod tests {
         r.profile
             .save_with_timestamp(1, "memo".into(), &r.p, Some(1234567890))?;
         std::fs::write(r._dir.path().join("slot_02.json"), b"{")?;
-        let mut session = GameSession::new(
+        let mut session = Session::new(
             Box::new(r.data),
             r.profile,
             Default::default(),
@@ -3415,7 +3415,7 @@ mod tests {
         r.script(vec![instruction(Opcode::Cr)]);
         r.click("advance");
         r.profile.save(1, "SecretNote".into(), &r.p)?;
-        let mut session = GameSession::new(
+        let mut session = Session::new(
             Box::new(r.data),
             r.profile,
             StreamerPolicy {
@@ -3507,7 +3507,7 @@ mod tests {
     #[test]
     fn natural_gallery_flags_survive_reopen_and_replay_is_isolated() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let open = || -> Result<GameSession> {
+        let open = || -> Result<Session> {
             let mut r = Run::new(Screen::Title);
             install_campaign(&mut r, op(0, Opcode::Calc, vec![Arg::Text("FG5=1".into())]));
             r.data.tables.weeks.truncate(1);
@@ -3552,14 +3552,14 @@ mod tests {
                     thumb: "*".into(),
                 });
             }
-            GameSession::new(
+            Session::new(
                 Box::new(r.data),
                 Profile::open(dir.path())?,
                 Default::default(),
                 Default::default(),
             )
         };
-        let send = |s: &mut GameSession, target: &str, item: Option<&str>| {
+        let send = |s: &mut Session, target: &str, item: Option<&str>| {
             let step = s.dispatch(SemanticAction {
                 target: target.into(),
                 item_id: item.map(str::to_owned),
@@ -3581,7 +3581,7 @@ mod tests {
             assert!(!before.vars.contains_key(&((68 << 16) | flag)));
         }
         let mut s = open()?;
-        let check_gallery = |s: &mut GameSession| {
+        let check_gallery = |s: &mut Session| {
             let gallery = send(s, "extra:cg", None);
             assert_eq!(
                 gallery.lists["cg_page"]
@@ -3738,7 +3738,7 @@ mod tests {
         assert_eq!(r.view().values["binding_1"], "Escape");
     }
 
-    fn synthetic_game() -> Result<(tempfile::TempDir, GameSession)> {
+    fn synthetic_game() -> Result<(tempfile::TempDir, Session)> {
         let dir = tempfile::tempdir()?;
         let mut data = Data::default();
         let code = (0..160)
@@ -3757,7 +3757,7 @@ mod tests {
                 code,
             }],
         );
-        let g = GameSession::new(
+        let g = Session::new(
             Box::new(data),
             Profile::open(dir.path())?,
             Default::default(),
@@ -3765,7 +3765,7 @@ mod tests {
         )?;
         Ok((dir, g))
     }
-    fn send(g: &mut GameSession, target: &str) {
+    fn send(g: &mut Session, target: &str) {
         let step = g.dispatch(SemanticAction {
             target: target.into(),
             value: json!(1),

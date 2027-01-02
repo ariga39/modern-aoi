@@ -1,16 +1,17 @@
-#[path = "support/orbit.rs"]
+#[path = "../../aoi-core/tests/support/orbit.rs"]
 mod orbit;
 use aoi_core::{
     profile::{Profile, Progress},
     script_rt::{self, SlotInvokeMode, SlotStart},
-    session::{GameSession, SemanticAction, StepResult},
+    session::{SemanticAction, StepResult},
 };
+use aoi_runtime_crux::Session;
 use orbit::TestScriptTitle;
 use serde_json::{Value, json};
 use std::path::Path;
 
-fn open(root: &Path, id: &str, title: TestScriptTitle) -> GameSession {
-    GameSession::new(
+fn open(root: &Path, id: &str, title: TestScriptTitle) -> Session {
+    Session::new(
         Box::new(title),
         Profile::open_title(root, id).unwrap(),
         Default::default(),
@@ -26,19 +27,19 @@ fn action(target: &str, value: Value) -> SemanticAction {
         ..Default::default()
     }
 }
-fn send(s: &mut GameSession, target: &str, value: Value) -> StepResult {
+fn send(s: &mut Session, target: &str, value: Value) -> StepResult {
     let step = s.dispatch(action(target, value));
     assert!(step.diag.accepted, "{target}: {}", step.diag.reason);
     step
 }
-fn reject(s: &mut GameSession, target: &str, value: Value) -> String {
+fn reject(s: &mut Session, target: &str, value: Value) -> String {
     let before = json!(s.observe());
     let step = s.dispatch(action(target, value));
     assert!(!step.diag.accepted && step.audio.is_empty());
     assert_eq!(before, json!(step.view));
     step.diag.reason
 }
-fn field(s: &GameSession, key: &str) -> Value {
+fn field(s: &Session, key: &str) -> Value {
     s.observe().projection.values[key].clone()
 }
 
@@ -52,7 +53,7 @@ fn initial_audio_is_filtered_after_autoload_and_drained_once() {
     };
     p.vm.bgm = Some(7);
     profile.save(0, String::new(), &p).unwrap();
-    let mut session = GameSession::new(
+    let mut session = Session::new(
         Box::<TestScriptTitle>::default(),
         profile,
         aoi_core::streamer::StreamerPolicy {
@@ -210,6 +211,8 @@ fn consecutive_movies_reject_late_completions() {
         send(&mut s, "tick", json!(100));
         assert!(reject(&mut s, "movie:complete", first).contains("stale"));
         reject(&mut s, "movie:skip", json!("invalid"));
+        reject(&mut s, "movie:complete", Value::Null);
+        assert_eq!(s.movie_request_id(), second.as_u64());
         assert_eq!(field(&s, "history"), json!([]));
         send(&mut s, "movie:complete", second);
         assert_eq!(field(&s, "history"), json!(["Credits"]));

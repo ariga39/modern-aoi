@@ -3,7 +3,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
 };
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct StreamerPolicy {
     pub active: bool,
     pub policy_gen: u64,

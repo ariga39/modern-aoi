@@ -1,5 +1,6 @@
 use super::*;
 use aoi_core::adapter::ImportOptions;
+use aoi_runtime_crux::Session;
 use proptest::prelude::*;
 
 fn put(b: &mut [u8], at: usize, n: i32) {
@@ -29,7 +30,7 @@ fn original_profile_round_trip() -> Result<()> {
     let saves = root.path().join("modern-aoi/saves");
     let original = root.path().join("Maken.sav");
     fs::create_dir(&original)?;
-    let open = || -> Result<GameSession> {
+    let open = || -> Result<Session> {
         let mut d = Data::load(&mount)?;
         let schema = tables::CAMPAIGN
             .iter()
@@ -40,7 +41,7 @@ fn original_profile_round_trip() -> Result<()> {
             "unit.obj".into(),
             records(schema, &[&[(0, "7"), (1, "Scout"), (10, "1")]]),
         );
-        GameSession::new(
+        Session::new(
             Box::new(d),
             Profile::open(&saves)?,
             StreamerPolicy {
@@ -193,7 +194,7 @@ fn imported_slot_globals_survive_cold_load_and_cg_unlock() -> Result<()> {
         put(&mut slot, 0x25b38 + 50 * 4, funds);
         fs::write(source.path().join(file), packed(&slot))?;
     }
-    let mut game = GameSession::new(
+    let mut game = Session::new(
         Box::new(Data::load(&mount)?),
         Profile::open(saves.path())?,
         Default::default(),

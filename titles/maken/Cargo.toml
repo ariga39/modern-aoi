@@ -11,5 +11,6 @@ aoi-assets = { path = "../../assets" }
 aoi-core = { path = "../../aoi-core" }
 
 [dev-dependencies]
+aoi-runtime-crux = { path = "../../runtime-crux" }
 tempfile = "3"
 proptest = "1"

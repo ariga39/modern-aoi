@@ -13,7 +13,7 @@ pub use {serde, serde_json};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ImportOptions {
     pub overwrite_existing_slots: bool,
     pub import_options: bool,
@@ -74,7 +74,7 @@ pub trait TitleAdapter: VmHost {
         Err(format!("unknown screen {screen_id}").into())
     }
     /// Return `Ok(Some(audio))` when the title handled the action completely, or `Ok(None)`
-    /// to delegate to `GameSession`. Its default actions are `begin`, `advance`, `choose`, `tick`,
+    /// to delegate to the runtime. Its default actions are `begin`, `advance`, `choose`, `tick`,
     /// `movie:complete`, `movie:skip`, `save`, and `restore`.
     /// When replacing Progress, call [`crate::script_rt::preserve_media_watermark`]
     /// with the previous request ID before resuming playback.

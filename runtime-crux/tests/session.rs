@@ -6,6 +6,7 @@ use aoi_core::{
     text::Translations,
     vm::runtime::{Boundary, Program, Vm, VmHost},
 };
+use aoi_runtime_crux::Session;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 #[derive(Default)]
@@ -86,8 +87,8 @@ impl TitleAdapter for Fixture {
         }]))
     }
 }
-fn open(dir: &std::path::Path) -> Result<GameSession> {
-    GameSession::new(
+fn open(dir: &std::path::Path) -> Result<Session> {
+    Session::new(
         Box::<Fixture>::default(),
         Profile::open_title(dir, "test")?,
         Default::default(),
@@ -117,7 +118,7 @@ fn vm_host_state_survives_boundaries() {
     };
     let fixture = Fixture([("sample".into(), vec![script])].into());
     let dir = tempfile::tempdir().unwrap();
-    let mut game = GameSession::new(
+    let mut game = Session::new(
         Box::new(fixture),
         Profile::open_title(dir.path(), "sample").unwrap(),
         Default::default(),
@@ -297,7 +298,7 @@ impl TitleAdapter for Timeline {
     }
 }
 
-fn timeline(dir: &std::path::Path) -> (GameSession, ObservedProgress) {
+fn timeline(dir: &std::path::Path) -> (Session, ObservedProgress) {
     use aoi_core::vm::{Instruction, Opcode, Operand, Value as Arg, runtime::Script};
     let code = [
         (Opcode::Wait, vec![Arg::Integer(5)]),
@@ -336,7 +337,7 @@ fn timeline(dir: &std::path::Path) -> (GameSession, ObservedProgress) {
         code,
     };
     let observed = ObservedProgress::default();
-    let game = GameSession::new(
+    let game = Session::new(
         Box::new(Timeline(
             [("sample".into(), vec![script])].into(),
             observed.clone(),
@@ -360,6 +361,10 @@ fn run_session(events: Vec<(u8, bool, u64)>) {
         let before = game.set_streamer(on);
         let view = &before.projection;
         let id = view.values["request"].as_u64().unwrap();
+        if view.screen_id == "movie" {
+            assert!(!view.values.contains_key("media_request_id"));
+            assert_eq!(game.movie_request_id(), Some(id));
+        }
         let ok = !stale
             && view.available_actions.contains(target)
             && (target != "save" || matches!(view.screen_id.as_str(), "movie" | "line"))
