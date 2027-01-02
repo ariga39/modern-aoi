@@ -21,6 +21,8 @@ pub enum Scenario {
     Alarm,
     Finale,
     Gallery,
+    PlayerPath,
+    Imported,
 }
 
 fn script(path: &str, ops: Vec<(Opcode, Vec<Arg>)>) -> Vec<Script> {
@@ -207,7 +209,98 @@ fn fixture(case: Scenario) -> Data {
         weekly[0].code[4].operands[0].tag = 2;
     }
     data.scripts.insert("bo0100.box".into(), weekly);
+    match case {
+        Scenario::PlayerPath => install_player_path(&mut data),
+        Scenario::Imported => {
+            for (i, week) in data.tables.weeks.iter_mut().enumerate() {
+                week.season = if i < 3 { 1 } else { 2 };
+            }
+            data.tables.ex_evnts_a[0].flag = 45;
+            data.scripts.insert(
+                "bo0100.box".into(),
+                script("week", vec![(Opcode::Exit, vec![])]),
+            );
+        }
+        _ => {}
+    }
     data
+}
+
+fn install_player_path(data: &mut Data) {
+    use Opcode::*;
+    let calc = |expr: &str| (Calc, vec![Arg::Text(expr.into())]);
+    let branch = |expr: &str, pc| (If, vec![Arg::Expression(expr.into()), Arg::Integer(pc)]);
+    let call = |id| (Host(host::opcode(id).unwrap()), vec![]);
+    let exit = (Exit, vec![]);
+    for (slot, expr) in [(7, "C700+=1"), (8, "C701+=1")] {
+        data.scripts.insert(
+            format!("action{slot}.box"),
+            script("action", vec![calc(expr)]),
+        );
+    }
+    let setup = [(7, "action7.box"), (8, "action8.box"), (19, "mode.box")]
+        .into_iter()
+        .map(|(slot, name)| (Evntset, vec![Arg::Integer(slot), Arg::Text(name.into())]))
+        .collect();
+    data.scripts
+        .insert("init.box".into(), script("setup", setup));
+    let mut mode = script(
+        "mode",
+        vec![
+            branch("C600==0", 6),
+            calc("C600=1"),
+            branch("CG020>0", 6),
+            (
+                Popsel,
+                vec![Arg::Text("Fresh\nInherit".into()), Arg::Variable(601)],
+            ),
+            branch("C601==1", 6),
+            call(0x83),
+            (Exit, vec![]),
+        ],
+    );
+    mode[0].code[3].operands[1].tag = 2;
+    data.scripts.insert("mode.box".into(), mode);
+    // Only the ending reached by completing both actions awards the replay.
+    data.scripts.insert(
+        "bo0100.box".into(),
+        script(
+            "week",
+            vec![
+                branch("C030>=2 && C700>0 && C701>0", 6),
+                calc("FG45=1"),
+                calc("CG020=C700+C701"),
+                (Text, vec![Arg::Text("Complete".into())]),
+                (Cr, vec![]),
+                (Gotitle, vec![]),
+                exit,
+            ],
+        ),
+    );
+    data.tables.ex_evnts_a[0].flag = 45;
+    data.tables.ex_evnts_a.push(ExEvntDef {
+        title: "Another".into(),
+        archive: "other".into(),
+        entry: 0,
+        flag: 46,
+        thumb: String::new(),
+    });
+    data.scripts
+        .insert("other.box".into(), script("other", vec![(Exit, vec![])]));
+    data.scripts.insert(
+        "scene.box".into(),
+        script(
+            "replay",
+            vec![
+                calc("FG46=1"),
+                call(0x83),
+                calc("CG020=99"),
+                (Text, vec![Arg::Text("Memory".into())]),
+                (Cr, vec![]),
+                (Exit, vec![]),
+            ],
+        ),
+    );
 }
 
 // Observe the real adapter at its projection boundary without adding a session debug API.
@@ -215,6 +308,17 @@ type Observation = Rc<RefCell<(Progress, Global)>>;
 struct Observed(Data, Observation);
 impl VmHost for Observed {}
 impl TitleAdapter for Observed {
+    fn import_legacy_saves(
+        &self,
+        source: &std::path::Path,
+        staged: &mut Profile,
+        options: &aoi_core::adapter::ImportOptions,
+        read: &mut BTreeSet<String>,
+        progress: &mut Progress,
+    ) -> Result<aoi_core::adapter::ImportReport> {
+        self.0
+            .import_legacy_saves(source, staged, options, read, progress)
+    }
     fn autoload_slot0(&self) -> bool {
         self.0.autoload_slot0()
     }
@@ -320,6 +424,17 @@ impl Run {
         );
         run.send("tick", None, json!(90), "Title", true);
         run
+    }
+    pub fn import(&mut self, source: &std::path::Path) -> aoi_core::adapter::ImportReport {
+        let (report, view) = self
+            .game
+            .import_legacy_saves(source, &Default::default())
+            .unwrap();
+        self.view = view;
+        report
+    }
+    pub fn files(&self) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+        files(self.dir.path())
     }
     pub fn choice(&self) -> i32 {
         self.observation.borrow_mut().0.vm.vars.get((0, 8))
@@ -534,4 +649,14 @@ impl Run {
         assert_eq!(fresh.audio, json!([{"channel":"stop-bgm","cue":""}]));
         fresh
     }
+}
+
+pub fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let e = entry.unwrap();
+            (e.file_name(), std::fs::read(e.path()).unwrap())
+        })
+        .collect()
 }
